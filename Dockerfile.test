@@ -1,0 +1,19 @@
+FROM golang:1.22-bookworm@sha256:3d699e4d15d0f8f13c9195c0632a16702b8cbdece2955af1c23b37ae5d55a253
+
+WORKDIR /src
+ENV HOME=/home/acm \
+    GOCACHE=/tmp/go-cache \
+    GOTMPDIR=/tmp
+
+RUN useradd --create-home --home-dir /home/acm --shell /usr/sbin/nologin acm \
+    && mkdir -p /tmp/go-cache \
+    && chown acm:acm /tmp/go-cache
+
+COPY go.mod ./
+COPY cmd ./cmd
+COPY internal ./internal
+
+RUN chown -R acm:acm /src
+USER acm
+
+CMD ["go", "test", "./..."]

@@ -116,9 +116,23 @@ Use the matching archive for your platform:
 - `acm_<version>_windows_amd64.zip`
 - `acm_<version>_windows_arm64.zip`
 
-## Status
+## Commands
 
-acm is under development. No commands are available yet.
+```sh
+acm list [agent]
+acm doctor
+```
+
+`acm list` prints Codex, Claude, Gemini, and Grok. Each line says `not installed` until a later command records a client install. Saved account names under `~/.acm/configs/<agent>/<name>/` are listed under that client. `acm doctor` checks the ACM root and each agent's default config directory.
+
+## Development
+
+```sh
+go test ./...
+go run ./cmd/acm help
+go run ./cmd/acm doctor
+go run ./cmd/acm list
+```
 
 ## Releases
 

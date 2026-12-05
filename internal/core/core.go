@@ -1,0 +1,141 @@
+package core
+
+import (
+	"errors"
+	"fmt"
+	"sort"
+	"strings"
+)
+
+var (
+	Version   = "0.1.0-dev"
+	Commit    = "unknown"
+	BuildDate = "unknown"
+)
+
+var ErrHelp = errors.New("help requested")
+var ErrVersion = errors.New("version requested")
+
+type CommandSpec struct {
+	Name    string
+	Usage   string
+	Summary string
+}
+
+type Plan struct {
+	Command   string
+	Args      []string
+	Summary   string
+	NextSteps []string
+	Mutates   bool
+}
+
+var commandSpecs = map[string]CommandSpec{
+	"list": {
+		Name:    "list",
+		Usage:   "acm list [agent]",
+		Summary: "List saved accounts and client status.",
+	},
+	"doctor": {
+		Name:    "doctor",
+		Usage:   "acm doctor",
+		Summary: "Check ACM paths and supported agent default config paths.",
+	},
+}
+
+func Specs() []CommandSpec {
+	specs := make([]CommandSpec, 0, len(commandSpecs))
+	for _, spec := range commandSpecs {
+		specs = append(specs, spec)
+	}
+	sort.Slice(specs, func(i, j int) bool {
+		return specs[i].Name < specs[j].Name
+	})
+	return specs
+}
+
+func PlanCommand(args []string) (Plan, error) {
+	if len(args) == 0 {
+		return Plan{}, ErrHelp
+	}
+
+	command := args[0]
+	if command == "-h" || command == "--help" || command == "help" {
+		return Plan{}, ErrHelp
+	}
+	if command == "-v" || command == "--version" || command == "version" {
+		return Plan{}, ErrVersion
+	}
+
+	spec, ok := commandSpecs[command]
+	if !ok {
+		return Plan{}, fmt.Errorf("unknown command %q", command)
+	}
+
+	return Plan{
+		Command:   command,
+		Args:      append([]string(nil), args[1:]...),
+		Summary:   spec.Summary,
+		Mutates:   mutatesConfig(command),
+		NextSteps: nextStepsFor(command),
+	}, nil
+}
+
+func HelpText() string {
+	var builder strings.Builder
+	builder.WriteString("acm - Agent Config Manager\n\n")
+	builder.WriteString("Usage:\n")
+	builder.WriteString("  acm <command> [args]\n\n")
+	builder.WriteString("Commands:\n")
+
+	for _, spec := range Specs() {
+		builder.WriteString(fmt.Sprintf("  %-8s %s\n", spec.Name, spec.Summary))
+	}
+
+	builder.WriteString("\nExamples:\n")
+	builder.WriteString("  acm list\n")
+	builder.WriteString("  acm doctor\n")
+
+	return builder.String()
+}
+
+func Usage(command string) (string, bool) {
+	spec, ok := commandSpecs[command]
+	if !ok {
+		return "", false
+	}
+	return spec.Usage, true
+}
+
+func VersionText() string {
+	text := "acm " + Version
+	if Commit != "unknown" || BuildDate != "unknown" {
+		text += " ("
+		if Commit != "unknown" {
+			text += "commit " + Commit
+		}
+		if Commit != "unknown" && BuildDate != "unknown" {
+			text += ", "
+		}
+		if BuildDate != "unknown" {
+			text += "built " + BuildDate
+		}
+		text += ")"
+	}
+	return text
+}
+
+func mutatesConfig(command string) bool {
+	return false
+}
+
+func nextStepsFor(command string) []string {
+	switch command {
+	case "list":
+		return []string{"List saved switch accounts and the current account for each client."}
+	case "doctor":
+		return []string{"Check the ACM root.", "Check supported agent default config directories."}
+	default:
+		return nil
+	}
+}
