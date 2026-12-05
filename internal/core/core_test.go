@@ -8,8 +8,9 @@ import (
 
 func TestSpecsIncludesInitialCommandSurface(t *testing.T) {
 	want := map[string]bool{
-		"list":   false,
-		"doctor": false,
+		"list":    false,
+		"doctor":  false,
+		"upgrade": false,
 	}
 
 	for _, spec := range Specs() {

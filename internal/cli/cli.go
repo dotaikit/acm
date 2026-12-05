@@ -1,10 +1,15 @@
 package cli
 
 import (
+	"bufio"
+	"context"
+	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"strings"
+	"time"
 
 	"acm/internal/core"
 )
@@ -15,6 +20,15 @@ type Options struct {
 	Getenv     func(string) string
 	Stdin      io.Reader
 	IsTerminal func() bool
+	Upgrade    UpgradeOptions
+}
+
+type UpgradeOptions struct {
+	APIBaseURL string
+	GOOS       string
+	GOARCH     string
+	Executable string
+	Client     *http.Client
 }
 
 func Run(args []string, stdout, stderr io.Writer) int {
@@ -29,6 +43,8 @@ func RunWithOptions(args []string, stdout, stderr io.Writer, options Options) in
 			return runList(args[1:], stdout, stderr, options)
 		case "doctor":
 			return runDoctor(args[1:], stdout, stderr, options)
+		case "upgrade":
+			return runUpgrade(args[1:], stdout, stderr, options)
 		}
 	}
 
@@ -50,6 +66,228 @@ func RunWithOptions(args []string, stdout, stderr io.Writer, options Options) in
 		fmt.Fprintln(stderr, "Run `acm help` to see available commands.")
 		return 2
 	}
+}
+
+func runUpgrade(args []string, stdout, stderr io.Writer, options Options) int {
+	if len(args) > 0 && args[0] == "channel" {
+		return runUpgradeChannel(args[1:], stdout, stderr, options)
+	}
+	args, assumeYes := consumeYes(args)
+	checkOnly := false
+	pre := false
+	for _, arg := range args {
+		switch arg {
+		case "--check":
+			checkOnly = true
+		case "--pre":
+			pre = true
+		default:
+			fmt.Fprintln(stderr, "acm: usage: acm upgrade [--check] [--pre] [--yes]")
+			return 2
+		}
+	}
+
+	diagnostics, finishDiagnostics := upgradeDiagnostics(stderr)
+	defer finishDiagnostics()
+	report := func(line string) { fmt.Fprintln(diagnostics, line) }
+
+	channel := ""
+	if pre {
+		channel = "pre"
+	} else {
+		saved, err := core.ReadUpdateChannel(homeDir(options))
+		if err != nil {
+			return upgradeFailed(report, err, false)
+		}
+		channel = saved
+	}
+	upgradeOptions := core.UpgradeOptions{
+		APIBaseURL:   options.Upgrade.APIBaseURL,
+		Channel:      channel,
+		GOOS:         options.Upgrade.GOOS,
+		GOARCH:       options.Upgrade.GOARCH,
+		Executable:   options.Upgrade.Executable,
+		Client:       options.Upgrade.Client,
+		QueryPending: func() { report("acm: checking the published version…") },
+	}
+	if file, ok := stderr.(*os.File); ok && isTerminalFile(file) {
+		upgradeOptions.DownloadPending = func(name string) {
+			report("acm: downloading " + name + "…")
+		}
+	}
+	check, err := core.CheckUpgrade(context.Background(), upgradeOptions)
+	if err != nil {
+		return upgradeFailed(report, err, pre)
+	}
+	printUpgradeCheck(stdout, check)
+	if checkOnly || check.AlreadyLatest {
+		return 0
+	}
+	if check.PackageManager != "" {
+		fmt.Fprintln(stdout, "package-managed install detected; use the package manager command above to upgrade.")
+		return 0
+	}
+	if !assumeYes && !confirmDangerous(stdout, diagnostics, options.Stdin, fmt.Sprintf("replace the current acm binary with version %s", check.LatestVersion)) {
+		report("acm: cancelled")
+		return 1
+	}
+
+	result, err := core.InstallUpgrade(context.Background(), upgradeOptions, check)
+	if err != nil {
+		if err == core.ErrPackageManagedInstall {
+			printUpgradeCheck(stdout, result)
+			fmt.Fprintln(stdout, "package-managed install detected; use the package manager command above to upgrade.")
+			return 0
+		}
+		if err == core.ErrSelfUpdateUnsupported {
+			report("acm: self-update is not supported on Windows yet. Current version kept. Run acm upgrade --check, then install the release asset manually.")
+			return 1
+		}
+		return upgradeFailed(report, err, pre)
+	}
+	if result.Updated {
+		fmt.Fprintf(stdout, "updated acm to %s\n", result.LatestVersion)
+		fmt.Fprintf(stdout, "executable: %s\n", result.Executable)
+	}
+	return 0
+}
+
+func runUpgradeChannel(args []string, stdout, stderr io.Writer, options Options) int {
+	if len(args) > 1 {
+		fmt.Fprintln(stderr, "acm: usage: acm upgrade channel [pre|stable]")
+		return 2
+	}
+	home := homeDir(options)
+	channel := ""
+	if len(args) == 1 {
+		switch args[0] {
+		case "pre", "stable":
+			channel = args[0]
+		default:
+			fmt.Fprintln(stderr, "acm: usage: acm upgrade channel [pre|stable]")
+			return 2
+		}
+		if err := core.WriteUpdateChannel(home, channel); err != nil {
+			fmt.Fprintf(stderr, "acm: %v\n", err)
+			return 1
+		}
+	} else {
+		saved, err := core.ReadUpdateChannel(home)
+		if err != nil {
+			fmt.Fprintf(stderr, "acm: %v\n", err)
+			return 1
+		}
+		channel = saved
+	}
+	if channel == "" {
+		channel = "stable"
+	}
+	fmt.Fprintf(stdout, "channel: %s\n", channel)
+	return 0
+}
+
+// Serialize progress and failure output, allowing the command to return even
+// when stderr is blocked. A run can emit one query, two assets and one failure.
+type upgradeOutput chan string
+
+func (out upgradeOutput) Write(data []byte) (int, error) {
+	out <- string(data)
+	return len(data), nil
+}
+
+func upgradeDiagnostics(stderr io.Writer) (upgradeOutput, func()) {
+	lines := make(upgradeOutput, 5)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for {
+			line := <-lines
+			if line == "" {
+				return
+			}
+			io.WriteString(stderr, line)
+		}
+	}()
+	return lines, func() {
+		lines <- ""
+		timer := time.NewTimer(100 * time.Millisecond)
+		defer timer.Stop()
+		select {
+		case <-done:
+		case <-timer.C:
+		}
+	}
+}
+
+func upgradeFailed(report func(string), err error, pre bool) int {
+	if errors.Is(err, core.ErrUpgradeInstall) {
+		report(fmt.Sprintf("acm: %s. Check the executable and its .old backup, then run acm upgrade --check.", err))
+		return 1
+	}
+	command, check := "acm upgrade", "acm upgrade --check"
+	if pre {
+		command += " --pre"
+		check += " --pre"
+	}
+	var next string
+	switch {
+	case errors.Is(err, core.ErrUpgradeChannel):
+		next = "Reset the channel with acm upgrade channel stable or acm upgrade channel pre."
+	case errors.Is(err, core.ErrUpgradeVerification):
+		next = "The release files may be invalid. Report the failure before attempting another installation."
+	case errors.Is(err, core.ErrNoStableRelease):
+		next = "Check the pre-release channel with acm upgrade --pre --check."
+	case errors.Is(err, core.ErrUpgradeDownload), errors.Is(err, core.ErrUpgradeNetwork), errors.Is(err, core.ErrUpgradeQueryDeadline):
+		next = "Check the network connection, then retry " + command + "."
+	default:
+		next = "Check for an available release with " + check + "."
+	}
+	report(fmt.Sprintf("acm: %s. Current version kept. %s", err, next))
+	return 1
+}
+
+func printUpgradeCheck(stdout io.Writer, result core.UpgradeResult) {
+	fmt.Fprintf(stdout, "current: %s\n", result.CurrentVersion)
+	fmt.Fprintf(stdout, "channel: %s\n", result.Channel)
+	fmt.Fprintf(stdout, "latest: %s\n", result.LatestVersion)
+	if result.AlreadyLatest {
+		fmt.Fprintln(stdout, "status: up-to-date")
+		return
+	}
+	fmt.Fprintln(stdout, "status: update available")
+	fmt.Fprintf(stdout, "asset: %s\n", result.AssetName)
+	if result.PackageManager != "" {
+		fmt.Fprintf(stdout, "managed-by: %s\n", result.PackageManager)
+		fmt.Fprintf(stdout, "upgrade-command: %s\n", result.UpgradeCommand)
+	}
+}
+
+func consumeYes(args []string) ([]string, bool) {
+	filtered := make([]string, 0, len(args))
+	assumeYes := false
+	for _, arg := range args {
+		if arg == "--yes" || arg == "-y" {
+			assumeYes = true
+			continue
+		}
+		filtered = append(filtered, arg)
+	}
+	return filtered, assumeYes
+}
+
+func confirmDangerous(stdout, stderr io.Writer, stdin io.Reader, action string) bool {
+	fmt.Fprintf(stdout, "This will %s.\n", action)
+	fmt.Fprintln(stdout, "A safety backup will be created first when an existing default config is present.")
+	fmt.Fprint(stdout, "Continue? [y/N] ")
+
+	reader := bufio.NewReader(stdin)
+	answer, err := reader.ReadString('\n')
+	if err != nil && len(answer) == 0 {
+		fmt.Fprintf(stderr, "acm: read confirmation: %v\n", err)
+		return false
+	}
+	answer = strings.ToLower(strings.TrimSpace(answer))
+	return answer == "y" || answer == "yes"
 }
 
 func runList(args []string, stdout, stderr io.Writer, options Options) int {

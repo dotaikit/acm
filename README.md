@@ -20,6 +20,13 @@ Install a pinned version:
 curl -fsSL https://raw.githubusercontent.com/dotaikit/acm/main/install.sh | env ACM_VERSION=0.1.0 sh
 ```
 
+`releases/latest` is the stable channel. `ACM_CHANNEL=pre` installs from the pre-release channel and saves that channel for later `acm upgrade` runs:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/dotaikit/acm/main/install.sh | env ACM_CHANNEL=pre sh
+curl -fsSL https://raw.githubusercontent.com/dotaikit/acm/main/install.sh | env ACM_VERSION=v0.1.0-pre.2 sh
+```
+
 Install somewhere else:
 
 ```sh
@@ -121,9 +128,50 @@ Use the matching archive for your platform:
 ```sh
 acm list [agent]
 acm doctor
+acm upgrade [--check] [--pre] [--yes]
+acm upgrade channel [pre|stable]
 ```
 
 `acm list` prints Codex, Claude, Gemini, and Grok. Each line says `not installed` until a later command records a client install. Saved account names under `~/.acm/configs/<agent>/<name>/` are listed under that client. `acm doctor` checks the ACM root and each agent's default config directory.
+
+## Updates
+
+If installed with the shell installer, PowerShell installer, manual release download, or a copied binary, check the saved channel. The default channel is stable. `acm upgrade --pre` checks the pre-release channel once and does not change the saved channel.
+
+```sh
+acm upgrade --check
+acm upgrade --pre --check
+acm upgrade channel pre
+```
+
+Install the selected release over the currently running binary:
+
+```sh
+acm upgrade
+acm upgrade --pre
+```
+
+`upgrade` asks for confirmation before replacing the current `acm` binary. Use `--yes` or `-y` for intentional scripts:
+
+```sh
+acm upgrade --yes
+```
+
+The updater downloads the platform-specific release artifact from `dotaikit/acm`, verifies it against `checksums.txt`, extracts the `acm` binary, and replaces the currently running executable. macOS and Linux self-update are supported. On Windows, `acm upgrade --check` works, but self-update currently reports that manual download is required.
+
+If `acm` detects that the running binary is managed by Homebrew or Scoop, it does not replace the binary itself. It prints the package-manager command instead:
+
+```text
+managed-by: homebrew
+upgrade-command: brew update && brew upgrade acm
+```
+
+or:
+
+```text
+managed-by: scoop
+upgrade-command: scoop update acm
+```
 
 ## Development
 
@@ -132,6 +180,7 @@ go test ./...
 go run ./cmd/acm help
 go run ./cmd/acm doctor
 go run ./cmd/acm list
+go run ./cmd/acm upgrade --check
 ```
 
 ## Releases
