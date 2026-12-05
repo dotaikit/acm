@@ -1,0 +1,256 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: Build and release
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Guard formal release ancestry
+        if: startsWith(github.ref, 'refs/tags/')
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: sh deploy/check-release-ref.sh "$RELEASE_TAG"
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Test
+        run: go test ./...
+
+      - name: Build artifacts
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          tag="${GITHUB_REF_NAME:-dev}"
+          version="${tag#v}"
+          commit="${GITHUB_SHA}"
+          build_date="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          ldflags="-s -w -X acm/internal/core.Version=${version} -X acm/internal/core.Commit=${commit} -X acm/internal/core.BuildDate=${build_date}"
+          repo="${GITHUB_REPOSITORY:-dotaikit/acm}"
+
+          mkdir -p dist
+
+          targets=(
+            "linux amd64"
+            "linux arm64"
+            "darwin amd64"
+            "darwin arm64"
+            "windows amd64"
+            "windows arm64"
+          )
+
+          for target in "${targets[@]}"; do
+            read -r goos goarch <<< "${target}"
+            name="acm_${version}_${goos}_${goarch}"
+            out_dir="dist/${name}"
+            mkdir -p "${out_dir}"
+
+            binary="acm"
+            if [[ "${goos}" == "windows" ]]; then
+              binary="acm.exe"
+            fi
+
+            GOOS="${goos}" GOARCH="${goarch}" CGO_ENABLED=0 go build \
+              -trimpath \
+              -ldflags "${ldflags}" \
+              -o "${out_dir}/${binary}" \
+              ./cmd/acm
+
+            cp README.md "${out_dir}/README.md"
+
+            if [[ "${goos}" == "windows" ]]; then
+              (cd dist && zip -qr "${name}.zip" "${name}")
+            else
+              tar -C dist -czf "dist/${name}.tar.gz" "${name}"
+            fi
+
+            rm -rf "${out_dir}"
+          done
+
+          (cd dist && sha256sum *.tar.gz *.zip > checksums.txt)
+
+          cp install.sh dist/install.sh
+          cp install.ps1 dist/install.ps1
+
+          checksum() {
+            awk -v file="$1" '$2 == file { print $1 }' dist/checksums.txt
+          }
+
+          darwin_amd64_sha="$(checksum "acm_${version}_darwin_amd64.tar.gz")"
+          darwin_arm64_sha="$(checksum "acm_${version}_darwin_arm64.tar.gz")"
+          linux_amd64_sha="$(checksum "acm_${version}_linux_amd64.tar.gz")"
+          linux_arm64_sha="$(checksum "acm_${version}_linux_arm64.tar.gz")"
+          windows_amd64_sha="$(checksum "acm_${version}_windows_amd64.zip")"
+          windows_arm64_sha="$(checksum "acm_${version}_windows_arm64.zip")"
+
+          cat > dist/acm.rb <<EOF
+          class Acm < Formula
+            desc "Agent Config Manager for shell-scoped AI agent profiles"
+            homepage "https://github.com/${repo}"
+            version "${version}"
+
+            on_macos do
+              if Hardware::CPU.arm?
+                url "https://github.com/${repo}/releases/download/v${version}/acm_${version}_darwin_arm64.tar.gz"
+                sha256 "${darwin_arm64_sha}"
+              else
+                url "https://github.com/${repo}/releases/download/v${version}/acm_${version}_darwin_amd64.tar.gz"
+                sha256 "${darwin_amd64_sha}"
+              end
+            end
+
+            on_linux do
+              if Hardware::CPU.arm?
+                url "https://github.com/${repo}/releases/download/v${version}/acm_${version}_linux_arm64.tar.gz"
+                sha256 "${linux_arm64_sha}"
+              else
+                url "https://github.com/${repo}/releases/download/v${version}/acm_${version}_linux_amd64.tar.gz"
+                sha256 "${linux_amd64_sha}"
+              end
+            end
+
+            def install
+              binary = File.exist?("acm") ? "acm" : Dir["acm_*/acm"].first
+              odie "acm binary not found" if binary.nil?
+              bin.install binary => "acm"
+            end
+
+            test do
+              assert_match "acm", shell_output("#{bin}/acm version")
+            end
+          end
+          EOF
+
+          sed -i 's/^          //' dist/acm.rb
+
+          cat > dist/scoop-acm.json <<EOF
+          {
+            "version": "${version}",
+            "description": "Agent Config Manager for shell-scoped AI agent profiles",
+            "homepage": "https://github.com/${repo}",
+            "architecture": {
+              "64bit": {
+                "url": "https://github.com/${repo}/releases/download/v${version}/acm_${version}_windows_amd64.zip",
+                "hash": "${windows_amd64_sha}",
+                "extract_dir": "acm_${version}_windows_amd64"
+              },
+              "arm64": {
+                "url": "https://github.com/${repo}/releases/download/v${version}/acm_${version}_windows_arm64.zip",
+                "hash": "${windows_arm64_sha}",
+                "extract_dir": "acm_${version}_windows_arm64"
+              }
+            },
+            "bin": "acm.exe"
+          }
+          EOF
+
+          sed -i 's/^          //' dist/scoop-acm.json
+
+      - name: Publish GitHub release
+        if: startsWith(github.ref, 'refs/tags/')
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+
+          tag="${GITHUB_REF_NAME}"
+          files=(dist/*.tar.gz dist/*.zip dist/checksums.txt dist/install.sh dist/install.ps1 dist/acm.rb dist/scoop-acm.json)
+
+          if gh release view "${tag}" >/dev/null 2>&1; then
+            gh release upload "${tag}" "${files[@]}" --clobber
+          else
+            gh release create "${tag}" "${files[@]}" --draft --title "${tag}" --generate-notes
+          fi
+          case "${tag}" in
+            *-pre.*) gh release edit "${tag}" --draft=false --prerelease --latest=false ;;
+            *) gh release edit "${tag}" --draft=false --latest ;;
+          esac
+
+      - name: Update Homebrew tap
+        if: startsWith(github.ref, 'refs/tags/') && !contains(github.ref_name, '-pre.')
+        shell: bash
+        env:
+          HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          HOMEBREW_TAP_REPO: ${{ vars.HOMEBREW_TAP_REPO }}
+        run: |
+          set -euo pipefail
+
+          if [[ -z "${HOMEBREW_TAP_TOKEN:-}" ]]; then
+            echo "HOMEBREW_TAP_TOKEN is not configured; skipping Homebrew tap update."
+            exit 0
+          fi
+
+          tap_repo="${HOMEBREW_TAP_REPO:-dotaikit/homebrew-tap}"
+          git config --global user.name "github-actions[bot]"
+          git config --global user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git clone "https://x-access-token:${HOMEBREW_TAP_TOKEN}@github.com/${tap_repo}.git" homebrew-tap
+          mkdir -p homebrew-tap/Formula
+          cp dist/acm.rb homebrew-tap/Formula/acm.rb
+
+          git -C homebrew-tap add Formula/acm.rb
+          if git -C homebrew-tap diff --cached --quiet; then
+            echo "Homebrew tap is already up to date."
+            exit 0
+          fi
+
+          git -C homebrew-tap commit -m "acm ${GITHUB_REF_NAME}"
+          git -C homebrew-tap push
+
+      - name: Update Scoop bucket
+        if: startsWith(github.ref, 'refs/tags/') && !contains(github.ref_name, '-pre.')
+        shell: bash
+        env:
+          SCOOP_BUCKET_TOKEN: ${{ secrets.SCOOP_BUCKET_TOKEN }}
+          SCOOP_BUCKET_REPO: ${{ vars.SCOOP_BUCKET_REPO }}
+        run: |
+          set -euo pipefail
+
+          if [[ -z "${SCOOP_BUCKET_TOKEN:-}" ]]; then
+            echo "SCOOP_BUCKET_TOKEN is not configured; skipping Scoop bucket update."
+            exit 0
+          fi
+
+          bucket_repo="${SCOOP_BUCKET_REPO:-dotaikit/scoop-bucket}"
+          git config --global user.name "github-actions[bot]"
+          git config --global user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git clone "https://x-access-token:${SCOOP_BUCKET_TOKEN}@github.com/${bucket_repo}.git" scoop-bucket
+          mkdir -p scoop-bucket/bucket
+          cp dist/scoop-acm.json scoop-bucket/bucket/acm.json
+
+          git -C scoop-bucket add bucket/acm.json
+          if git -C scoop-bucket diff --cached --quiet; then
+            echo "Scoop bucket is already up to date."
+            exit 0
+          fi
+
+          git -C scoop-bucket commit -m "acm ${GITHUB_REF_NAME}"
+          git -C scoop-bucket push
+
+      - name: Upload workflow artifacts
+        if: ${{ !startsWith(github.ref, 'refs/tags/') }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: acm-dev-artifacts
+          path: dist/*
