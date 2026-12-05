@@ -123,6 +123,10 @@ Use the matching archive for your platform:
 - `acm_<version>_windows_amd64.zip`
 - `acm_<version>_windows_arm64.zip`
 
+## Terminal restore
+
+Launching a managed client on a terminal restores that terminal when the client exits or is suspended. The alternate screen is left only when the terminal reports that it is on, and the mode reply is read before the shell prompt returns.
+
 ## Commands
 
 ```sh
