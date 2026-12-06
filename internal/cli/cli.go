@@ -22,6 +22,7 @@ type Options struct {
 	IsTerminal func() bool
 	Upgrade    UpgradeOptions
 	Client     core.ClientRuntime
+	Schema     core.SchemaRuntime
 }
 
 type UpgradeOptions struct {
@@ -46,6 +47,8 @@ func RunWithOptions(args []string, stdout, stderr io.Writer, options Options) in
 			return runDoctor(args[1:], stdout, stderr, options)
 		case "client":
 			return runClient(args[1:], stdout, stderr, options)
+		case "schema":
+			return runSchema(args[1:], stdout, stderr, options)
 		case "upgrade":
 			return runUpgrade(args[1:], stdout, stderr, options)
 		}

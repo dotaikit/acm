@@ -51,6 +51,11 @@ var commandSpecs = map[string]CommandSpec{
 		Usage:   "acm client [list|install|update|run|env|pin|unpin]",
 		Summary: "Install agent clients under ~/.acm and update those copies.",
 	},
+	"schema": {
+		Name:    "schema",
+		Usage:   "acm schema [list|update|source|import|show]",
+		Summary: "Fetch and store client config schemas.",
+	},
 }
 
 func Specs() []CommandSpec {

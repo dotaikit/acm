@@ -43,6 +43,7 @@ func runClient(args []string, stdout, stderr io.Writer, options Options) int {
 			return printSwitchError(stderr, err)
 		}
 		fmt.Fprintln(stdout, text)
+		warnSchemaFetch(home, args[1], stderr, options)
 		return 0
 	case "prompt":
 		if len(args) != 2 {
@@ -78,6 +79,12 @@ func runClient(args []string, stdout, stderr io.Writer, options Options) int {
 		lines, err := core.UpdateManagedClients(home, checkOnly, runtime)
 		for _, line := range lines {
 			fmt.Fprintln(stdout, line)
+			if !checkOnly && strings.HasPrefix(line, "updated ") {
+				fields := strings.Fields(line)
+				if len(fields) >= 2 {
+					warnSchemaFetch(home, fields[1], stderr, options)
+				}
+			}
 		}
 		if err != nil {
 			fmt.Fprintf(stderr, "acm: %v\n", err)
@@ -180,6 +187,12 @@ func emitClientPrompt(home, id string, stderr io.Writer) int {
 		core.StartClientNoticeRefresh(home, id)
 	}
 	return 0
+}
+
+func warnSchemaFetch(home, id string, stderr io.Writer, options Options) {
+	if _, err := core.SchemaUpdate(home, id, schemaRuntime(options)); err != nil {
+		fmt.Fprintf(stderr, "acm: schema: %v\n", err)
+	}
 }
 
 func clientRuntime(options Options) core.ClientRuntime {

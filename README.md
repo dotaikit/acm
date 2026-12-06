@@ -146,7 +146,10 @@ acm doctor
 acm upgrade [--check] [--pre] [--yes]
 acm upgrade channel [pre|stable]
 acm client [list|install|update|run|env|pin|unpin]
+acm schema [list|update|source|import|show]
 ```
+
+`acm schema` stores client config schemas under `~/.acm/schema`. Installing or updating a managed client fetches that client's schema and keeps the last good copy when a fetch fails.
 
 `acm list` prints Codex, Claude, Gemini, and Grok. Each line says `not installed` until a later command records a client install. Saved account names under `~/.acm/configs/<agent>/<name>/` are listed under that client. `acm doctor` checks the ACM root and each agent's default config directory.
 
