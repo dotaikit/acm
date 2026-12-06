@@ -46,6 +46,11 @@ var commandSpecs = map[string]CommandSpec{
 		Usage:   "acm upgrade [--check] [--pre] [--yes]",
 		Summary: "Check for or install an ACM release from the selected channel.",
 	},
+	"client": {
+		Name:    "client",
+		Usage:   "acm client [list|install|update|run|env|pin|unpin]",
+		Summary: "Install agent clients under ~/.acm and update those copies.",
+	},
 }
 
 func Specs() []CommandSpec {
@@ -101,6 +106,8 @@ func HelpText() string {
 	builder.WriteString("  acm list\n")
 	builder.WriteString("  acm doctor\n")
 	builder.WriteString("  acm upgrade --check\n")
+	builder.WriteString("  acm client list\n")
+	builder.WriteString("  acm client install codex\n")
 
 	return builder.String()
 }
@@ -133,7 +140,7 @@ func VersionText() string {
 
 func mutatesConfig(command string) bool {
 	switch command {
-	case "upgrade":
+	case "client", "upgrade":
 		return true
 	default:
 		return false
@@ -148,6 +155,8 @@ func nextStepsFor(command string) []string {
 		return []string{"Check the ACM root.", "Check supported agent default config directories."}
 	case "upgrade":
 		return []string{"Check the saved release channel, or the pre-release channel when --pre is set.", "Download, verify, and replace the current binary when confirmed."}
+	case "client":
+		return []string{"Inspect installed agent clients.", "Install a missing client or update installed clients."}
 	default:
 		return nil
 	}

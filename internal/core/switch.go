@@ -256,3 +256,8 @@ func SwitchOverview(home string) (string, error) {
 	}
 	return strings.Join(lines, "\n"), nil
 }
+
+// writePrivateFile replaces path with a 0600 file atomically.
+func writePrivateFile(path string, data []byte) error {
+	return writeFileAtomic(path, data, 0o600)
+}

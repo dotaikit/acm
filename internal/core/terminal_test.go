@@ -19,6 +19,16 @@ func TestParseKittyFlags(t *testing.T) {
 	}
 }
 
+func TestClientShimDelegatesTerminalLaunch(t *testing.T) {
+	for _, spec := range managedClientSpecs() {
+		id := spec.ID
+		body := clientShim(spec)
+		if !strings.Contains(body, "exec acm client run "+id+" -- \"$@\"") || !strings.Contains(body, "[ -t 0 ]") {
+			t.Fatalf("%s shim = %s", id, body)
+		}
+	}
+}
+
 func TestParsePrivateMode(t *testing.T) {
 	set, ok := parsePrivateMode([]byte("\x1b[?1049;1$y"), 1049)
 	if !ok || !set {

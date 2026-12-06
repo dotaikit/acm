@@ -127,6 +127,17 @@ Use the matching archive for your platform:
 
 Launching a managed client on a terminal restores that terminal when the client exits or is suspended. The alternate screen is left only when the terminal reports that it is on, and the mode reply is read before the shell prompt returns.
 
+## Clients
+
+`acm client` installs Codex, Claude, Gemini, and Grok under `~/.acm/clients` and writes shims in `~/.acm/bin`. It does not change system packages or shell rc files. `acm client env` prints a PATH line. `acm client run` launches the managed copy and restores the terminal when the client exits.
+
+```sh
+acm client install codex
+acm client list
+acm client update --check
+acm client env
+```
+
 ## Commands
 
 ```sh
@@ -134,6 +145,7 @@ acm list [agent]
 acm doctor
 acm upgrade [--check] [--pre] [--yes]
 acm upgrade channel [pre|stable]
+acm client [list|install|update|run|env|pin|unpin]
 ```
 
 `acm list` prints Codex, Claude, Gemini, and Grok. Each line says `not installed` until a later command records a client install. Saved account names under `~/.acm/configs/<agent>/<name>/` are listed under that client. `acm doctor` checks the ACM root and each agent's default config directory.

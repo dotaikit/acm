@@ -11,6 +11,7 @@ func TestSpecsIncludesInitialCommandSurface(t *testing.T) {
 		"list":    false,
 		"doctor":  false,
 		"upgrade": false,
+		"client":  false,
 	}
 
 	for _, spec := range Specs() {
