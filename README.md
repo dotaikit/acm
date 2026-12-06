@@ -138,6 +138,10 @@ acm client update --check
 acm client env
 ```
 
+## Config documents
+
+JSON and TOML account files are edited by key. Untouched JSON values keep their text. TOML is edited in place, line by line, and a TOML parser checks the result before it is kept. Comments in TOML and `.env` files stay.
+
 ## Commands
 
 ```sh

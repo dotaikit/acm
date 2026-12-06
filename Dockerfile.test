@@ -9,7 +9,8 @@ RUN useradd --create-home --home-dir /home/acm --shell /usr/sbin/nologin acm \
     && mkdir -p /tmp/go-cache \
     && chown acm:acm /tmp/go-cache
 
-COPY go.mod ./
+COPY go.mod go.sum ./
+COPY vendor ./vendor
 COPY cmd ./cmd
 COPY internal ./internal
 
