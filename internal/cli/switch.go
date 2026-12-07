@@ -42,8 +42,20 @@ func runSwitch(args []string, stdout, stderr io.Writer, options Options) int {
 	if args[0] == "edit" {
 		return runSwitchEdit(args[1:], stdout, stderr, options, home)
 	}
+	if args[0] == "diff" {
+		return runSwitchDiff(args[1:], stdout, stderr, home)
+	}
+	if args[0] == "apply" {
+		return runSwitchApply(args[1:], stdout, stderr, options, home)
+	}
+	if args[0] == "restore" {
+		return runSwitchRestore(args[1:], stdout, stderr, options, home)
+	}
+	if args[0] == "field" {
+		return runSwitchField(args[1:], stdout, stderr, home)
+	}
 	if args[0] == "status" || !core.KnownSwitchClient(args[0]) {
-		fmt.Fprintln(stderr, "usage: acm switch [codex|claude|gemini|grok|import|create|add|rm|show|edit]")
+		fmt.Fprintln(stderr, "usage: acm switch [codex|claude|gemini|grok|import|create|add|rm|show|edit|diff|apply|restore|field]")
 		return 2
 	}
 	client := args[0]
@@ -810,4 +822,26 @@ func savedSwitchNames(home, client string) []string {
 
 func switchTerminal(options Options) bool {
 	return createInputHidden(options)
+}
+
+func runSwitchField(args []string, stdout, stderr io.Writer, home string) int {
+	if len(args) != 4 || (args[1] != "add" && args[1] != "rm") {
+		fmt.Fprintln(stderr, "usage: acm switch field <codex|claude|gemini|grok> <add|rm> <file> <key>")
+		return 2
+	}
+	var err error
+	notice := ""
+	if args[1] == "add" {
+		notice, err = core.AddSwitchField(home, args[0], args[2], args[3])
+	} else {
+		err = core.RemoveSwitchField(home, args[0], args[2], args[3])
+	}
+	if err != nil {
+		return printSwitchError(stderr, err)
+	}
+	fmt.Fprintf(stdout, "updated %s field %s %s\n", args[0], args[2], args[3])
+	if notice != "" {
+		fmt.Fprintln(stdout, notice)
+	}
+	return 0
 }

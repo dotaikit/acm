@@ -4,6 +4,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -97,6 +98,42 @@ func TestStackTOMLRetainsCommentsAndWhitespace(t *testing.T) {
 			}
 			if got, err := os.ReadFile(live); string(got) != base || (base != "" && err != nil) {
 				t.Errorf("restore left config = %q, %v", got, err)
+			}
+		})
+	}
+}
+
+func TestStackSaveAndEditRequireSeen(t *testing.T) {
+	home := t.TempDir()
+	live := filepath.Join(home, ".claude", "settings.json")
+	saved := filepath.Join(home, ".acm", "configs", "claude", "a", "settings.json")
+	mustWrite(t, live, `{"model":"base"}`)
+	mustWrite(t, saved, `{"model":"saved"}`)
+	if _, err := ApplySwitch(home, "claude", "a"); err != nil {
+		t.Fatal(err)
+	}
+	// A missing stack.json is a pre-stack install and is adopted; one that
+	// cannot be read is no record.
+	mustWrite(t, filepath.Join(switchAppliedDir(home, "claude"), "stack.json"), "")
+	mustWrite(t, live, `{"model":"live"}`)
+	model := "edited"
+	for _, run := range []struct {
+		name string
+		call func() (string, error)
+	}{
+		{"save", func() (string, error) { return SaveSwitch(home, "claude", "a", true, true) }},
+		{"edit", func() (string, error) { return ApplySwitchEdit(home, "claude", "a", SwitchEdit{Model: &model}) }},
+		{"edit adopt", func() (string, error) { return ApplySwitchEditAdopt(home, "claude", "a", SwitchEdit{Model: &model}) }},
+	} {
+		t.Run(run.name, func(t *testing.T) {
+			if _, err := run.call(); err == nil || !strings.Contains(err.Error(), "no record of the last applied values") {
+				t.Errorf("%s error = %v", run.name, err)
+			}
+			if got := parseJSONDoc(mustRead(t, live))["model"]; got != `"live"` {
+				t.Errorf("live model = %s", got)
+			}
+			if got := parseJSONDoc(mustRead(t, saved))["model"]; got != `"saved"` {
+				t.Errorf("draft model = %s", got)
 			}
 		})
 	}
@@ -258,6 +295,100 @@ func TestStackSwitchRefreshPreservesExtraDraftAuthKeys(t *testing.T) {
 	}
 }
 
+func TestStackCustomFieldRemoval(t *testing.T) {
+	for _, scenario := range []string{"dirty", "restore", "switch"} {
+		t.Run(scenario, func(t *testing.T) {
+			home := t.TempDir()
+			live := filepath.Join(home, ".claude", "settings.json")
+			configs := filepath.Join(home, ".acm", "configs", "claude")
+			mustWrite(t, live, `{"ui":{"theme":"base"}}`)
+			mustWrite(t, filepath.Join(configs, "a", "settings.json"), `{"ui":{"theme":"saved"}}`)
+			mustWrite(t, filepath.Join(configs, "b", "settings.json"), `{"model":"other"}`)
+			if _, err := AddSwitchField(home, "claude", "settings.json", "ui.theme"); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := ApplySwitch(home, "claude", "a"); err != nil {
+				t.Fatal(err)
+			}
+			stackPath := filepath.Join(switchAppliedDir(home, "claude"), "stack.json")
+			before := string(mustRead(t, stackPath))
+			if scenario == "dirty" {
+				mustWrite(t, live, `{"ui":{"theme":"edited"}}`)
+				err := RemoveSwitchField(home, "claude", "settings.json", "ui.theme")
+				if err == nil || !strings.Contains(err.Error(), "Save or restore") {
+					t.Fatalf("remove dirty field = %v", err)
+				}
+				if got := string(mustRead(t, stackPath)); got != before {
+					t.Fatalf("remove changed stack: %s", got)
+				}
+				return
+			}
+			if err := RemoveSwitchField(home, "claude", "settings.json", "ui.theme"); err != nil {
+				t.Fatal(err)
+			}
+			// The field the current config covered goes back to its base value.
+			state := readTestStack(t, stackPath)
+			id := accountKeyID("settings.json", "ui.theme")
+			if _, ok := state.Covered[id]; ok || containsString(state.Custom, id) || state.Seen[id] != `"base"` {
+				t.Errorf("record after removal: covered=%v custom=%v seen=%q", state.Covered, state.Custom, state.Seen[id])
+			}
+			if got := parseJSONDoc(mustRead(t, live))["ui.theme"]; got != `"base"` {
+				t.Fatalf("live field after removal = %s", got)
+			}
+			if scenario == "restore" {
+				if text, err := RestoreSwitch(home, "claude", "a"); err != nil || text != nothingToRestore {
+					t.Fatalf("restore = %q %v", text, err)
+				}
+			} else {
+				if _, err := ApplySwitch(home, "claude", "b"); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := ApplySwitch(home, "claude", "a"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if got := parseJSONDoc(mustRead(t, live))["ui.theme"]; got != `"base"` {
+				t.Fatalf("live field = %s", got)
+			}
+		})
+	}
+}
+
+func TestStackCustomFieldAddKeepsPendingChanges(t *testing.T) {
+	for _, scenario := range []string{"saved field", "dirty base", "whole file"} {
+		t.Run(scenario, func(t *testing.T) {
+			home := t.TempDir()
+			live := filepath.Join(home, ".gemini")
+			config := filepath.Join(home, ".acm", "configs", "gemini", "a")
+			mustWrite(t, filepath.Join(live, "settings.json"), `{"ui":{"theme":"base"}}`)
+			saved := `{"model":{"name":"saved"}}`
+			if scenario == "saved field" {
+				saved = `{"model":{"name":"saved"},"ui":{"theme":"in-draft"}}`
+			}
+			mustWrite(t, filepath.Join(config, "settings.json"), saved)
+			mustWrite(t, filepath.Join(config, "oauth_creds.json"), `{"token":"saved"}`)
+			if _, err := ApplySwitch(home, "gemini", "a"); err != nil {
+				t.Fatal(err)
+			}
+			file, key := "settings.json", "ui.theme"
+			if scenario == "whole file" {
+				file, key = "oauth_creds.json", "token"
+				mustWrite(t, filepath.Join(live, file), `{"token":"edited"}`)
+			} else if scenario == "dirty base" {
+				mustWrite(t, filepath.Join(live, file), `{"model":{"name":"saved"},"ui":{"theme":"edited"}}`)
+			}
+			stackPath := filepath.Join(switchAppliedDir(home, "gemini"), "stack.json")
+			before := string(mustRead(t, stackPath))
+			if _, err := AddSwitchField(home, "gemini", file, key); err == nil {
+				t.Fatal("unsafe custom field addition succeeded")
+			}
+			if got := string(mustRead(t, stackPath)); got != before {
+				t.Fatalf("add changed stack: %s", got)
+			}
+		})
+	}
+}
+
 func TestStackSwitchOverlaysSetFieldsAndRestoresBase(t *testing.T) {
 	home := t.TempDir()
 	mustWrite(t, filepath.Join(home, ".codex", "config.toml"), "model = \"base\"\nsandbox_mode = \"read-only\"\n")
@@ -292,6 +423,29 @@ func TestStackSwitchOverlaysSetFieldsAndRestoresBase(t *testing.T) {
 	saved := string(mustRead(t, filepath.Join(home, ".acm", "configs", "codex", "a", "config.toml")))
 	if !strings.Contains(saved, "model = \"used\"") || strings.Contains(saved, "sandbox_mode") {
 		t.Fatalf("saved config = %q", saved)
+	}
+}
+
+func TestStackEditStopsWhenLiveAlsoChanged(t *testing.T) {
+	home := t.TempDir()
+	mustWrite(t, filepath.Join(home, ".codex", "config.toml"), "model = \"base\"\n")
+	mustWrite(t, filepath.Join(home, ".codex", "auth.json"), "{\"OPENAI_API_KEY\":\"auth\"}\n")
+	mustWrite(t, filepath.Join(home, ".acm", "configs", "codex", "a", "config.toml"), "model = \"a\"\n")
+	mustWrite(t, filepath.Join(home, ".acm", "configs", "codex", "a", "auth.json"), "{\"OPENAI_API_KEY\":\"auth\"}\n")
+	if _, err := ApplySwitch(home, "codex", "a"); err != nil {
+		t.Fatal(err)
+	}
+	mustWrite(t, filepath.Join(home, ".codex", "config.toml"), "model = \"used\"\n")
+	model := "acm"
+	_, err := ApplySwitchEdit(home, "codex", "a", SwitchEdit{Model: &model})
+	prompt, ok := IsSwitchPrompt(err)
+	if !ok || prompt.Kind != "edit" {
+		t.Fatalf("edit = %v", err)
+	}
+	live := string(mustRead(t, filepath.Join(home, ".codex", "config.toml")))
+	saved := string(mustRead(t, filepath.Join(home, ".acm", "configs", "codex", "a", "config.toml")))
+	if !strings.Contains(live, "model = \"used\"") || !strings.Contains(saved, "model = \"a\"") {
+		t.Fatalf("edit wrote despite the conflict live=%q saved=%q", live, saved)
 	}
 }
 
@@ -414,6 +568,126 @@ func claudeStackAB(t *testing.T) (home, live, draftA string) {
 		t.Fatal(err)
 	}
 	return home, live, draftA
+}
+
+func TestStackCommandsSettleInterruptedSwitch(t *testing.T) {
+	model := "edited"
+	entries := map[string]func(home string) error{
+		"diff":    func(home string) error { _, err := SwitchDiff(home, "claude", ""); return err },
+		"save":    func(home string) error { _, err := SaveSwitch(home, "claude", "", true, true); return err },
+		"status":  func(home string) error { _, err := SwitchStatusLine(home, "claude"); return err },
+		"review":  func(home string) error { _, err := SwitchNeedsReview(home, "claude"); return err },
+		"restore": func(home string) error { _, err := RestoreSwitch(home, "claude", ""); return err },
+		"field": func(home string) error {
+			_, err := AddSwitchField(home, "claude", "settings.json", "env.HTTPS_PROXY")
+			return err
+		},
+		"edit": func(home string) error {
+			_, err := ApplySwitchEdit(home, "claude", "b", SwitchEdit{Model: &model})
+			return err
+		},
+	}
+	for name, call := range entries {
+		t.Run(name, func(t *testing.T) {
+			home, _, draftA := claudeStackAB(t)
+			savedA := string(mustRead(t, draftA))
+			crashMidSwitch(t, home, "claude", "b")
+			if err := call(home); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := os.Stat(filepath.Join(switchAppliedDir(home, "claude"), "journal.json")); !os.IsNotExist(err) {
+				t.Fatalf("journal left: %v", err)
+			}
+			if got := stackCurrentName(home, "claude"); got != "b" {
+				t.Fatalf("current = %q", got)
+			}
+			if got := string(mustRead(t, draftA)); got != savedA {
+				t.Fatalf("draft a changed: %s", got)
+			}
+			if _, err := SaveSwitch(home, "claude", "a", true, true); err == nil || !strings.Contains(err.Error(), "this is not the current config") {
+				t.Fatalf("save a after settle = %v", err)
+			}
+		})
+	}
+}
+
+func TestStackInterruptedSwitchHasOneWayOut(t *testing.T) {
+	home, live, draftA := claudeStackAB(t)
+	savedA := string(mustRead(t, draftA))
+	beforeSwitch := string(mustRead(t, live))
+	crashMidSwitch(t, home, "claude", "b")
+	// The client rewrote its file after the crash, so the journal no longer
+	// matches either side.
+	edited := strings.Replace(string(mustRead(t, live)), `"dark"`, `"light"`, 1)
+	mustWrite(t, live, edited)
+	journalPath := filepath.Join(switchAppliedDir(home, "claude"), "journal.json")
+	want := unfinishedSwitch("claude").Error()
+	model := "mx"
+	for name, call := range map[string]func() error{
+		"diff":     func() error { _, err := SwitchDiff(home, "claude", ""); return err },
+		"save":     func() error { _, err := SaveSwitch(home, "claude", "", true, true); return err },
+		"save a":   func() error { _, err := SaveSwitch(home, "claude", "a", true, true); return err },
+		"status":   func() error { _, err := SwitchStatusLine(home, "claude"); return err },
+		"review":   func() error { _, err := SwitchNeedsReview(home, "claude"); return err },
+		"switch a": func() error { _, err := ApplySwitch(home, "claude", "a"); return err },
+		"switch b": func() error { _, err := ApplySwitch(home, "claude", "b"); return err },
+		"rm a":     func() error { _, err := SwitchRemove(home, "claude", "a"); return err },
+		"rm b":     func() error { _, err := SwitchRemove(home, "claude", "b"); return err },
+		"field add": func() error {
+			_, err := AddSwitchField(home, "claude", "settings.json", "env.HTTPS_PROXY")
+			return err
+		},
+		"edit a": func() error { _, err := ApplySwitchEdit(home, "claude", "a", SwitchEdit{Model: &model}); return err },
+	} {
+		if err := call(); err == nil || err.Error() != want {
+			t.Errorf("%s error = %v, want %q", name, err, want)
+		}
+	}
+	if overview, err := SwitchOverview(home); err != nil {
+		t.Fatal(err)
+	} else if !strings.Contains(overview, "last switch did not finish (run acm switch restore claude)") && !strings.Contains(overview, "not installed") {
+		t.Fatalf("overview = %q", overview)
+	}
+	if got := string(mustRead(t, live)); got != edited {
+		t.Fatalf("live changed: %s", got)
+	}
+	if got := string(mustRead(t, draftA)); got != savedA {
+		t.Fatalf("draft a changed: %s", got)
+	}
+	if _, err := os.Stat(journalPath); err != nil {
+		t.Fatalf("journal dropped: %v", err)
+	}
+	preview, err := RestorePreview(home, "claude", "")
+	if err != nil || !strings.Contains(preview, "last switch did not finish") || !strings.Contains(preview, live) {
+		t.Fatalf("preview = %q %v", preview, err)
+	}
+	text, err := RestoreSwitch(home, "claude", "")
+	if err != nil || !strings.Contains(text, "backed up: ") {
+		t.Fatalf("restore = %q %v", text, err)
+	}
+	if got := string(mustRead(t, live)); got != beforeSwitch {
+		t.Fatalf("live after restore = %s, want %s", got, beforeSwitch)
+	}
+	backups, _ := filepath.Glob(filepath.Join(home, ".acm", "backups", "switch", "claude", "*", "settings.json"))
+	found := false
+	for _, path := range backups {
+		found = found || string(mustRead(t, path)) == edited
+	}
+	if !found {
+		t.Fatal("restore did not back up the live file")
+	}
+	if _, err := os.Stat(journalPath); !os.IsNotExist(err) {
+		t.Fatalf("journal left: %v", err)
+	}
+	if status, err := SwitchStatusLine(home, "claude"); err != nil || status != "current config: a" {
+		t.Fatalf("status = %q %v", status, err)
+	}
+	if _, err := ApplySwitch(home, "claude", "b"); err != nil {
+		t.Fatal(err)
+	}
+	if got := parseJSONDoc(mustRead(t, live))["model"]; got != `"mb"` {
+		t.Fatalf("model after switch = %s", got)
+	}
 }
 
 func TestStackInterruptedSwitchToRemovedConfig(t *testing.T) {
@@ -581,7 +855,268 @@ func TestStackAbsorbsSameAccountCredentialRefresh(t *testing.T) {
 	})
 }
 
+func TestStackRemoveCoveredCustomFieldRestoresBase(t *testing.T) {
+	home := t.TempDir()
+	live := filepath.Join(home, ".claude", "settings.json")
+	configs := filepath.Join(home, ".acm", "configs", "claude")
+	mustWrite(t, live, `{"model":"opus","env":{"HTTPS_PROXY":"http://base-proxy"}}`)
+	if _, err := AddSwitchField(home, "claude", "settings.json", "env.HTTPS_PROXY"); err != nil {
+		t.Fatal(err)
+	}
+	mustWrite(t, filepath.Join(configs, "a", "settings.json"), `{"model":"ma"}`)
+	mustWrite(t, filepath.Join(configs, "p", "settings.json"), `{"model":"mp","env":{"HTTPS_PROXY":"http://p-proxy"}}`)
+	if _, err := ApplySwitch(home, "claude", "p"); err != nil {
+		t.Fatal(err)
+	}
+	if got := parseJSONDoc(mustRead(t, live))["env.HTTPS_PROXY"]; got != `"http://p-proxy"` {
+		t.Fatalf("proxy after switch = %s", got)
+	}
+	if err := RemoveSwitchField(home, "claude", "settings.json", "env.HTTPS_PROXY"); err != nil {
+		t.Fatal(err)
+	}
+	if got := parseJSONDoc(mustRead(t, live))["env.HTTPS_PROXY"]; got != `"http://base-proxy"` {
+		t.Fatalf("proxy after field rm = %s", got)
+	}
+	if review, err := SwitchNeedsReview(home, "claude"); err != nil || review {
+		t.Fatalf("review after field rm = %v %v", review, err)
+	}
+	if _, err := ApplySwitch(home, "claude", "a"); err != nil {
+		t.Fatal(err)
+	}
+	if got := parseJSONDoc(mustRead(t, live))["env.HTTPS_PROXY"]; got != `"http://base-proxy"` {
+		t.Fatalf("proxy after switch away = %s", got)
+	}
+}
+
+func TestStackFieldAddRejectsTrackedAndUnknownFields(t *testing.T) {
+	for _, run := range []struct{ client, file, key, want string }{
+		{"claude", "settings.json", "env", "overlaps"},
+		{"claude", "settings.json", "env.ANTHROPIC_BASE_URL", "already tracked"},
+		{"claude", "settings.json", "model.name", "overlaps"},
+		{"claude", "nosuch.json", "foo", "is not an account file for claude"},
+		{"codex", "config.toml", "model_reasoning_effort", "already tracked"},
+		{"grok", "config.toml", "foo", "already tracked"},
+		{"gemini", "settings.json", "security", "overlaps"},
+		{"gemini", ".env", "GEMINI_API_KEY", "already tracked"},
+	} {
+		home := t.TempDir()
+		_, err := AddSwitchField(home, run.client, run.file, run.key)
+		if err == nil || !strings.Contains(err.Error(), run.want) {
+			t.Errorf("add %s %s %s = %v", run.client, run.file, run.key, err)
+		}
+		if _, statErr := os.Stat(filepath.Join(switchAppliedDir(home, run.client), stackStateFile)); !os.IsNotExist(statErr) {
+			t.Errorf("add %s %s wrote a record", run.file, run.key)
+		}
+	}
+	if _, err := AddSwitchField(t.TempDir(), "claude", "settings.json", "env.HTTPS_PROXY"); err != nil {
+		t.Fatalf("plain custom field = %v", err)
+	}
+	if _, err := AddSwitchField(t.TempDir(), "codex", "config.toml", "mcp_servers.work.url"); err != nil {
+		t.Fatalf("codex custom field = %v", err)
+	}
+}
+
+func TestStackEditConflictLeavesDraftUntouched(t *testing.T) {
+	home, live, draftA := claudeStackAB(t)
+	dir := filepath.Dir(draftA)
+	if _, err := ApplySwitchEdit(home, "claude", "a", SwitchEdit{Description: ptr("old")}); err != nil {
+		t.Fatal(err)
+	}
+	mustWrite(t, live, strings.Replace(string(mustRead(t, live)), `"ma"`, `"used"`, 1))
+	snapshot := func() map[string]string {
+		out := map[string]string{}
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, entry := range entries {
+			out[entry.Name()] = string(mustRead(t, filepath.Join(dir, entry.Name())))
+		}
+		return out
+	}
+	mustWrite(t, filepath.Join(dir, "patch.json"), "{\"marker\": true}\n")
+	before := snapshot()
+	edit := SwitchEdit{Description: ptr("new"), Model: ptr("mx")}
+	_, err := ApplySwitchEdit(home, "claude", "a", edit)
+	if prompt, ok := IsSwitchPrompt(err); !ok || prompt.Kind != "edit" {
+		t.Fatalf("edit = %v", err)
+	}
+	after := snapshot()
+	if len(after) != len(before) {
+		t.Fatalf("draft files = %v, want %v", after, before)
+	}
+	for name, data := range before {
+		if after[name] != data {
+			t.Errorf("%s = %s, want %s", name, after[name], data)
+		}
+	}
+	if _, err := ApplySwitchEditAdopt(home, "claude", "a", edit); err != nil {
+		t.Fatal(err)
+	}
+	if meta, err := readSwitchMeta(filepath.Join(dir, switchMetaFile)); err != nil || meta.Description != "new" {
+		t.Fatalf("adopt description = %+v %v", meta, err)
+	}
+	if got := parseJSONDoc(mustRead(t, live))["model"]; got != `"mx"` {
+		t.Fatalf("adopt model = %s", got)
+	}
+}
+
 func ptr(text string) *string { return &text }
+
+func TestStackGrokLockBlocksLiveWrites(t *testing.T) {
+	home := t.TempDir()
+	live := filepath.Join(home, ".grok", "config.toml")
+	configs := filepath.Join(home, ".acm", "configs", "grok")
+	mustWrite(t, live, "[models]\ndefault = \"base\"\n")
+	for _, name := range []string{"a", "b"} {
+		if _, err := SwitchCreate(home, "grok", name, "", "https://"+name+".example", "grok-"+name, "sk-"+name); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := ApplySwitch(home, "grok", "a"); err != nil {
+		t.Fatal(err)
+	}
+	lock := filepath.Join(home, ".grok", "auth.json.lock")
+	mustWrite(t, lock, "")
+	draft := string(mustRead(t, filepath.Join(configs, "a", "config.toml")))
+	model := "grok-new"
+	check := func(name string, err error) {
+		t.Helper()
+		if err == nil || !strings.Contains(err.Error(), "Grok is running") {
+			t.Errorf("%s = %v", name, err)
+		}
+	}
+	_, err := ApplySwitchEdit(home, "grok", "a", SwitchEdit{Model: &model})
+	check("edit current", err)
+	_, err = ApplySwitchEditAdopt(home, "grok", "a", SwitchEdit{Model: &model})
+	check("edit adopt", err)
+	_, err = SwitchRemove(home, "grok", "a")
+	check("rm current", err)
+	_, err = ApplySwitch(home, "grok", "b")
+	check("switch", err)
+	if got := string(mustRead(t, filepath.Join(configs, "a", "config.toml"))); got != draft {
+		t.Fatalf("draft changed: %s", got)
+	}
+	switched := string(mustRead(t, live))
+	mustWrite(t, live, strings.Replace(switched, `default = "grok-a"`, `default = "edited"`, 1))
+	_, err = RestoreSwitch(home, "grok", "")
+	check("restore", err)
+	dropped := strings.Replace(switched, `default = "grok-a"`, "", 1)
+	mustWrite(t, live, dropped)
+	_, err = SaveSwitch(home, "grok", "", true, false)
+	check("apply dropping a field", err)
+	if got := string(mustRead(t, live)); got != dropped {
+		t.Fatalf("live written while locked: %q", got)
+	}
+	if err := os.Remove(lock); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := RestoreSwitch(home, "grok", ""); err != nil {
+		t.Fatal(err)
+	}
+	if got := parseTomlDoc(mustRead(t, live)); !maps.Equal(got, parseTomlDoc([]byte(switched))) {
+		t.Fatalf("restore = %v", got)
+	}
+}
+
+const codexB1Base = "model = \"gpt-5\"\n\n# trusted projects\n[projects.\"/work\"]\ntrust_level = \"trusted\"\n"
+
+// codexEndpointHome has a ChatGPT base saved as chatgpt and an API config
+// created with --endpoint, which adds a [model_providers.apikey] table.
+func codexEndpointHome(t *testing.T) (home, toml string) {
+	t.Helper()
+	home = t.TempDir()
+	live := filepath.Join(home, ".codex")
+	toml = filepath.Join(live, "config.toml")
+	mustWrite(t, toml, codexB1Base)
+	mustWrite(t, filepath.Join(live, "auth.json"), `{"tokens":{"account_id":"ws","refresh_token":"R","id_token":"`+testJWT(`{"sub":"u1"}`)+`"}}`)
+	if _, err := SwitchAdd(home, "codex", "chatgpt", "", ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := SwitchCreate(home, "codex", "apikey", "", "https://proxy.example/v1", "gpt-x", "sk-test-123"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ApplySwitch(home, "codex", "apikey"); err != nil {
+		t.Fatal(err)
+	}
+	if got := string(mustRead(t, toml)); !strings.Contains(got, "[model_providers.apikey]") {
+		t.Fatalf("apikey not applied:\n%s", got)
+	}
+	return home, toml
+}
+
+func TestStackTOMLDropsEmptiedTables(t *testing.T) {
+	steps := map[string]func(t *testing.T, home, toml string){
+		"switch back": func(t *testing.T, home, toml string) {
+			if _, err := ApplySwitch(home, "codex", "chatgpt"); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"remove current": func(t *testing.T, home, toml string) {
+			if _, err := SwitchRemove(home, "codex", "apikey"); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"discard and switch": func(t *testing.T, home, toml string) {
+			mustWrite(t, toml, strings.Replace(string(mustRead(t, toml)), "https://proxy.example/v1", "https://edited.example/v1", 1)+"[model_providers.extra]\nname = \"extra\"\n")
+			if _, err := ApplySwitch(home, "codex", "chatgpt"); err == nil {
+				t.Fatal("switch with edits did not ask")
+			}
+			if _, err := RestoreSwitch(home, "codex", "apikey"); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := ApplySwitch(home, "codex", "chatgpt"); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"restore then switch": func(t *testing.T, home, toml string) {
+			applied := string(mustRead(t, toml))
+			mustWrite(t, toml, applied+"\n[model_providers.extra]\nname = \"extra\"\n")
+			if _, err := RestoreSwitch(home, "codex", "apikey"); err != nil {
+				t.Fatal(err)
+			}
+			if got := string(mustRead(t, toml)); strings.Contains(got, "extra") {
+				t.Fatalf("restore left the added table:\n%s", got)
+			}
+			if _, err := ApplySwitch(home, "codex", "chatgpt"); err != nil {
+				t.Fatal(err)
+			}
+		},
+	}
+	for name, step := range steps {
+		t.Run(name, func(t *testing.T) {
+			home, toml := codexEndpointHome(t)
+			step(t, home, toml)
+			if got := string(mustRead(t, toml)); got != codexB1Base {
+				t.Fatalf("config.toml =\n%s\nwant\n%s", got, codexB1Base)
+			}
+		})
+	}
+}
+
+func TestStackTOMLDropsEmptiedGrokTables(t *testing.T) {
+	home := t.TempDir()
+	live := filepath.Join(home, ".grok")
+	toml := filepath.Join(live, "config.toml")
+	const base = "# grok\n[ui]\ntheme = \"dark\"\n"
+	mustWrite(t, toml, base)
+	mustWrite(t, filepath.Join(live, "auth.json"), `{"email":"me@example.com","token":"t"}`)
+	if _, err := SwitchAdd(home, "grok", "main", "", ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := SwitchCreate(home, "grok", "api", "", "https://grok.example/v1", "grok-x", "xai-key"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ApplySwitch(home, "grok", "api"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ApplySwitch(home, "grok", "main"); err != nil {
+		t.Fatal(err)
+	}
+	if got := string(mustRead(t, toml)); got != base {
+		t.Fatalf("config.toml =\n%s\nwant\n%s", got, base)
+	}
+}
 
 func TestRenderTomlDocDropsEmptiedTable(t *testing.T) {
 	cases := []struct {
@@ -614,6 +1149,136 @@ func legacySwitched(t *testing.T, home, client, name string, live map[string]str
 		mustWrite(t, filepath.Join(home, spec.liveDir, file), data)
 	}
 	mustWrite(t, filepath.Join(home, ".acm", "active.json"), `{"`+client+`":"`+name+`"}`)
+}
+
+func TestStackAdoptsLegacyActiveRecord(t *testing.T) {
+	t.Run("codex", func(t *testing.T) {
+		home, toml := codexEndpointHome(t)
+		// Start over as a pre-stack install with apikey applied whole.
+		if err := os.RemoveAll(switchAppliedDir(home, "codex")); err != nil {
+			t.Fatal(err)
+		}
+		apikey := filepath.Join(home, ".acm", "configs", "codex", "apikey")
+		legacySwitched(t, home, "codex", "apikey", map[string]string{
+			"config.toml": string(mustRead(t, filepath.Join(apikey, "config.toml"))) + "\n[projects.\"/work\"]\ntrust_level = \"trusted\"\n",
+			"auth.json":   string(mustRead(t, filepath.Join(apikey, "auth.json"))),
+		})
+		for _, target := range []string{"chatgpt", "apikey", "chatgpt"} {
+			if _, err := ApplySwitch(home, "codex", target); err != nil {
+				t.Fatalf("switch %s: %v", target, err)
+			}
+			if target != "chatgpt" {
+				continue
+			}
+			got := string(mustRead(t, toml))
+			for _, leftover := range []string{"model_provider", "base_url", "disable_response_storage", "preferred_auth_method"} {
+				if strings.Contains(got, leftover) {
+					t.Fatalf("%s stayed as base:\n%s", leftover, got)
+				}
+			}
+			if !strings.Contains(got, `model = "gpt-5"`) {
+				t.Fatalf("chatgpt model not applied:\n%s", got)
+			}
+			if text, err := SwitchDiff(home, "codex", ""); err != nil || strings.Count(text, "(none)") != 2 {
+				t.Fatalf("diff = %q, %v", text, err)
+			}
+		}
+	})
+	t.Run("claude", func(t *testing.T) {
+		home := t.TempDir()
+		configs := filepath.Join(home, ".acm", "configs", "claude")
+		work := `{"model":"relay-chat","env":{"ANTHROPIC_BASE_URL":"https://alt.example","ANTHROPIC_AUTH_TOKEN":"k1","ANTHROPIC_MODEL":"relay-chat","ANTHROPIC_DEFAULT_OPUS_MODEL":"relay-chat","ANTHROPIC_DEFAULT_SONNET_MODEL":"relay-chat","ANTHROPIC_DEFAULT_HAIKU_MODEL":"relay-chat"}}`
+		mustWrite(t, filepath.Join(configs, "work", "settings.json"), work)
+		mustWrite(t, filepath.Join(configs, "relay", "settings.json"), `{"model":"opus","env":{"ANTHROPIC_BASE_URL":"https://rb.example","ANTHROPIC_AUTH_TOKEN":"k2"}}`)
+		legacySwitched(t, home, "claude", "work", map[string]string{"settings.json": strings.Replace(work, `{"model"`, `{"theme":"dark","model"`, 1)})
+		if _, err := ApplySwitch(home, "claude", "relay"); err != nil {
+			t.Fatal(err)
+		}
+		live := string(mustRead(t, filepath.Join(home, ".claude", "settings.json")))
+		if strings.Contains(live, "relay-chat") || !strings.Contains(live, `"theme":"dark"`) {
+			t.Fatalf("settings.json = %s", live)
+		}
+		if status, err := SwitchStatusLine(home, "claude"); err != nil || status != "current config: relay" {
+			t.Fatalf("status = %q, %v", status, err)
+		}
+	})
+	t.Run("missing config", func(t *testing.T) {
+		home := t.TempDir()
+		configs := filepath.Join(home, ".acm", "configs", "claude")
+		mustWrite(t, filepath.Join(configs, "relay", "settings.json"), `{"model":"opus"}`)
+		const live = `{"model":"gone-model"}`
+		legacySwitched(t, home, "claude", "gone", map[string]string{"settings.json": live})
+		_, err := ApplySwitch(home, "claude", "relay")
+		if err == nil || !strings.Contains(err.Error(), "gone") {
+			t.Fatalf("switch = %v", err)
+		}
+		if got := string(mustRead(t, filepath.Join(home, ".claude", "settings.json"))); got != live {
+			t.Fatalf("live changed: %s", got)
+		}
+		if _, err := os.Stat(filepath.Join(switchAppliedDir(home, "claude"), "stack.json")); !os.IsNotExist(err) {
+			t.Fatalf("stack.json written: %v", err)
+		}
+		link := filepath.Join(home, ".acm", "clients", "claude", "current")
+		if err := os.MkdirAll(filepath.Dir(link), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink("1.0.0", link); err != nil {
+			t.Fatal(err)
+		}
+		if overview, err := SwitchOverview(home); err != nil {
+			t.Fatalf("overview = %v", err)
+		} else if !strings.Contains(overview, "gone") {
+			t.Fatalf("overview = %q", overview)
+		}
+	})
+}
+
+func TestStackFinishesSwitchStoppedBetweenFiles(t *testing.T) {
+	home, toml := codexEndpointHome(t)
+	auth := filepath.Join(home, ".codex", "auth.json")
+	apikeyAuth := string(mustRead(t, auth))
+	crashMidSwitch(t, home, "codex", "chatgpt")
+	chatgptAuth := string(mustRead(t, auth))
+	// Only config.toml was written when the switch stopped.
+	mustWrite(t, auth, apikeyAuth)
+	if status, err := SwitchStatusLine(home, "codex"); err != nil || status != "current config: chatgpt" {
+		t.Fatalf("status = %q, %v", status, err)
+	}
+	if got := string(mustRead(t, auth)); got != chatgptAuth {
+		t.Fatalf("auth.json not finished: %s", got)
+	}
+	if got := string(mustRead(t, toml)); got != codexB1Base {
+		t.Fatalf("config.toml = %s", got)
+	}
+	if _, err := os.Stat(filepath.Join(switchAppliedDir(home, "codex"), "journal.json")); !os.IsNotExist(err) {
+		t.Fatalf("journal left: %v", err)
+	}
+	if needs, err := SwitchNeedsReview(home, "codex"); err != nil || needs {
+		t.Fatalf("review = %v, %v", needs, err)
+	}
+}
+
+func TestSwitchBackKeepsTrailingUserComments(t *testing.T) {
+	home := t.TempDir()
+	live := filepath.Join(home, ".codex")
+	const base = "model = \"gpt-5\"\n\n[projects.\"/data/x\"]\ntrust_level = \"trusted\"\n# trailing note: keep me\n# second line\n"
+	mustWrite(t, filepath.Join(live, "config.toml"), base)
+	mustWrite(t, filepath.Join(live, "auth.json"), "{\"tokens\":{\"account_id\":\"ws\"}}\n")
+	if _, err := SwitchAdd(home, "codex", "base", "", ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := SwitchCreate(home, "codex", "proxy", "", "https://proxy.example/v1", "gpt-5.1", "sk-proxy"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ApplySwitch(home, "codex", "proxy"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ApplySwitch(home, "codex", "base"); err != nil {
+		t.Fatal(err)
+	}
+	if got := string(mustRead(t, filepath.Join(live, "config.toml"))); got != base {
+		t.Fatalf("config.toml =\n%s\nwant\n%s", got, base)
+	}
 }
 
 func TestOverviewIsolatesOneClient(t *testing.T) {
@@ -672,6 +1337,51 @@ func liveSnapshot(t *testing.T, paths ...string) map[string]string {
 	return files
 }
 
+func TestCodexInlineTableConflictIsRefused(t *testing.T) {
+	home := t.TempDir()
+	live := filepath.Join(home, ".codex")
+	const base = "model = \"gpt-5\"\nmodel_providers = { mine = { name = \"Mine\", base_url = \"https://mine.example/v1\" } }\n\n[mcp_servers.docs]\ncommand = \"docs\"\n"
+	mustWrite(t, filepath.Join(live, "config.toml"), base)
+	mustWrite(t, filepath.Join(live, "auth.json"), "{\"OPENAI_API_KEY\":\"sk-a\"}\n")
+	if _, err := SwitchAdd(home, "codex", "a", "", ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := SwitchCreate(home, "codex", "k", "", "https://p.example/v1", "m", "sk-k"); err != nil {
+		t.Fatal(err)
+	}
+	files := liveSnapshot(t, filepath.Join(live, "config.toml"), filepath.Join(live, "auth.json"))
+	_, err := ApplySwitch(home, "codex", "k")
+	requireRefusedUnchanged(t, err, files, "model_providers", "inline table", "[model_providers.")
+	if _, err := os.Stat(filepath.Join(switchAppliedDir(home, "codex"), "journal.json")); !os.IsNotExist(err) {
+		t.Fatalf("journal left after a refused switch: %v", err)
+	}
+}
+
+// Audit3 reproduction A: an inline table followed by more top-level keys.
+func TestInlineTableBeforeTopLevelKeysIsRefused(t *testing.T) {
+	home := t.TempDir()
+	live := filepath.Join(home, ".codex")
+	const base = "model = \"gpt-5\"\nmodel_providers = { mine = { name = \"mine\", base_url = \"http://mine/v1\" } }\napproval_policy = \"never\"\nsandbox_mode = \"danger-full-access\"\n\n[projects.\"/data/x\"]\ntrust_level = \"trusted\"\n"
+	mustWrite(t, filepath.Join(live, "config.toml"), base)
+	mustWrite(t, filepath.Join(live, "auth.json"), "{\"OPENAI_API_KEY\":\"sk-a\"}\n")
+	if _, err := SwitchAdd(home, "codex", "base", "", ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := SwitchCreate(home, "codex", "relay", "r", "https://relay/v1", "m1", "sk-relay"); err != nil {
+		t.Fatal(err)
+	}
+	files := liveSnapshot(t, filepath.Join(live, "config.toml"), filepath.Join(live, "auth.json"))
+	_, err := ApplySwitch(home, "codex", "relay")
+	requireRefusedUnchanged(t, err, files, "model_providers", "inline table", "[model_providers.relay]")
+	if _, err := ApplySwitch(home, "codex", "base"); err != nil {
+		t.Fatal(err)
+	}
+	if got := string(mustRead(t, filepath.Join(live, "config.toml"))); got != base {
+		t.Fatalf("config.toml =\n%s\nwant\n%s", got, base)
+	}
+}
+
+// Audit3 reproduction B: inline providers inside [model_providers].
 func TestInlineTableInsideSectionIsRefused(t *testing.T) {
 	home := t.TempDir()
 	live := filepath.Join(home, ".codex")
@@ -758,6 +1468,42 @@ func TestGrokSwapsInlineAndTableWhenReplaced(t *testing.T) {
 
 // Audit3 Blocking 3: the user's comment block at the end of the file, set
 // off by a blank line, stays when acm's appended table is dropped.
+func TestSwitchBackKeepsSeparatedTrailingComments(t *testing.T) {
+	for _, step := range []string{"switch back", "remove current"} {
+		t.Run(step, func(t *testing.T) {
+			home := t.TempDir()
+			live := filepath.Join(home, ".codex")
+			const base = "model = \"gpt-5\"\n\n[projects.\"/data/x\"]\ntrust_level = \"trusted\"\n\n# my notes\n# model_provider = \"old\"\n"
+			toml := filepath.Join(live, "config.toml")
+			mustWrite(t, toml, base)
+			mustWrite(t, filepath.Join(live, "auth.json"), "{\"OPENAI_API_KEY\":\"sk-a\"}\n")
+			if _, err := SwitchAdd(home, "codex", "base", "", ""); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := SwitchCreate(home, "codex", "relay", "r", "https://relay/v1", "m1", "sk-r"); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := ApplySwitch(home, "codex", "relay"); err != nil {
+				t.Fatal(err)
+			}
+			got := string(mustRead(t, toml))
+			if !strings.Contains(got, "# model_provider = \"old\"\n\n[model_providers.relay]") {
+				t.Fatalf("appended table not set off by a blank line:\n%s", got)
+			}
+			if step == "switch back" {
+				if _, err := ApplySwitch(home, "codex", "base"); err != nil {
+					t.Fatal(err)
+				}
+			} else if _, err := SwitchRemove(home, "codex", "relay"); err != nil {
+				t.Fatal(err)
+			}
+			if got := string(mustRead(t, toml)); got != base {
+				t.Fatalf("config.toml =\n%q\nwant\n%q", got, base)
+			}
+		})
+	}
+}
+
 func plantRemovalJournal(t *testing.T, home, name string) string {
 	t.Helper()
 	dir := switchConfigDir(home, "codex", name)
@@ -768,6 +1514,28 @@ func plantRemovalJournal(t *testing.T, home, name string) string {
 	}
 	mustWrite(t, filepath.Join(switchAppliedDir(home, "codex"), "journal.json"), string(data)+"\n")
 	return dir
+}
+
+func TestRemovalJournalDoesNotBlockOnStagedDir(t *testing.T) {
+	home := t.TempDir()
+	live := filepath.Join(home, ".codex")
+	mustWrite(t, filepath.Join(live, "auth.json"), "{\"OPENAI_API_KEY\":\"sk-old\"}\n")
+	mustWrite(t, filepath.Join(live, "config.toml"), "model = \"old\"\n")
+	dir := plantRemovalJournal(t, home, "k")
+	mustWrite(t, filepath.Join(stagedStackConfig(dir), "auth.json"), "{\"OPENAI_API_KEY\":\"sk-old\"}\n")
+	if _, err := SwitchCreate(home, "codex", "k", "", "https://p.example/v1", "m", "sk-NEW"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := SwitchStatusLine(home, "codex"); err != nil {
+		t.Fatal(err)
+	}
+	saved := string(mustRead(t, filepath.Join(dir, "auth.json")))
+	if !strings.Contains(saved, "sk-NEW") {
+		t.Fatalf("new config was removed or replaced: %s", saved)
+	}
+	if _, err := os.Stat(stagedStackConfig(dir)); !os.IsNotExist(err) {
+		t.Fatalf("staged dir = %v", err)
+	}
 }
 
 func TestRemovalJournalKeepsConfigAfterRecordCleared(t *testing.T) {
@@ -783,6 +1551,27 @@ func TestRemovalJournalKeepsConfigAfterRecordCleared(t *testing.T) {
 	}
 	if saved := string(mustRead(t, filepath.Join(dir, "auth.json"))); !strings.Contains(saved, "sk-NEW") {
 		t.Fatalf("config created after the record was cleared was deleted: %s", saved)
+	}
+}
+
+func TestRemovalJournalDoesNotDeleteRecreatedConfig(t *testing.T) {
+	home := t.TempDir()
+	live := filepath.Join(home, ".codex")
+	mustWrite(t, filepath.Join(live, "auth.json"), "{\"OPENAI_API_KEY\":\"sk-old\"}\n")
+	mustWrite(t, filepath.Join(live, "config.toml"), "model = \"old\"\n")
+	dir := plantRemovalJournal(t, home, "k")
+	if _, err := SwitchCreate(home, "codex", "k", "", "https://p.example/v1", "m", "sk-NEW"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := SwitchStatusLine(home, "codex"); err != nil {
+		t.Fatal(err)
+	}
+	saved := string(mustRead(t, filepath.Join(dir, "auth.json")))
+	if !strings.Contains(saved, "sk-NEW") {
+		t.Fatalf("recreated config was deleted: %s", saved)
+	}
+	if _, err := os.Stat(filepath.Join(switchAppliedDir(home, "codex"), "journal.json")); !os.IsNotExist(err) {
+		t.Fatalf("journal left behind: %v", err)
 	}
 }
 
@@ -814,6 +1603,35 @@ func TestRemoveAdoptedCurrentKeepsLiveAccount(t *testing.T) {
 	status, err := SwitchStatusLine(home, "codex")
 	if err != nil || !strings.Contains(status, "base changed") {
 		t.Fatalf("status = %q, %v", status, err)
+	}
+}
+
+func TestRemoveCurrentStillRestoresCoveredBase(t *testing.T) {
+	home := t.TempDir()
+	live := filepath.Join(home, ".codex")
+	mustWrite(t, filepath.Join(live, "auth.json"), "{\"OPENAI_API_KEY\":\"sk-base\"}\n")
+	mustWrite(t, filepath.Join(live, "config.toml"), "model = \"gpt-5\"\n")
+	if _, err := SwitchAdd(home, "codex", "base", "", ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := SwitchCreate(home, "codex", "proxy", "", "https://proxy.example/v1", "gpt-5.1", "sk-proxy"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ApplySwitch(home, "codex", "base"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ApplySwitch(home, "codex", "proxy"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := SwitchRemove(home, "codex", "proxy"); err != nil {
+		t.Fatal(err)
+	}
+	got := string(mustRead(t, filepath.Join(live, "config.toml")))
+	if strings.Contains(got, "gpt-5.1") || strings.Contains(got, "model_providers") || !strings.Contains(got, "model = \"gpt-5\"") {
+		t.Fatalf("covered base not restored:\n%s", got)
+	}
+	if auth := string(mustRead(t, filepath.Join(live, "auth.json"))); !strings.Contains(auth, "sk-base") {
+		t.Fatalf("auth.json = %s", auth)
 	}
 }
 
@@ -1286,6 +2104,98 @@ func markTestClient(t *testing.T, home, id string) {
 	}
 }
 
+func TestStackFieldAddRejectsObjects(t *testing.T) {
+	for _, run := range []struct{ client, file, live, key string }{
+		{"claude", "settings.json", `{"statusLine":{"type":"command","command":"x"}}`, "statusLine"},
+		{"claude", "settings.json", `{"statusLine":{}}`, "statusLine"},
+		{"codex", "config.toml", "[mcp_servers.work]\ncommand = \"w\"\n", "mcp_servers.work"},
+		{"codex", "config.toml", "[mcp_servers.work]\ncommand = \"w\"\n", "mcp_servers"},
+	} {
+		home := t.TempDir()
+		spec, _ := switchSpec(run.client)
+		mustWrite(t, filepath.Join(home, spec.liveDir, run.file), run.live)
+		_, err := AddSwitchField(home, run.client, run.file, run.key)
+		if err == nil || !strings.Contains(err.Error(), "Only a leaf field can be added") {
+			t.Errorf("add %s %s = %v", run.client, run.key, err)
+		}
+	}
+	// A key inside a saved config counts too.
+	home := t.TempDir()
+	mustWrite(t, filepath.Join(home, ".claude", "settings.json"), `{}`)
+	mustWrite(t, filepath.Join(home, ".acm", "configs", "claude", "a", "settings.json"), `{"statusLine":{"type":"command"}}`)
+	if _, err := AddSwitchField(home, "claude", "settings.json", "statusLine"); err == nil || !strings.Contains(err.Error(), "Only a leaf field can be added") {
+		t.Errorf("add saved object = %v", err)
+	}
+	if _, err := AddSwitchField(home, "claude", "settings.json", "statusLine.command"); err != nil {
+		t.Errorf("add leaf = %v", err)
+	}
+}
+
+func TestFieldAddRejectsFrameworkAndWarnsWhenMissing(t *testing.T) {
+	home := t.TempDir()
+	mustWrite(t, filepath.Join(home, ".claude", "settings.json"), "{\"permissions\":{\"allow\":[\"Bash\"]}}\n")
+	if _, err := AddSwitchField(home, "claude", "settings.json", "permissions.allow"); err == nil || !strings.Contains(err.Error(), "framework") {
+		t.Fatalf("framework add = %v", err)
+	}
+	notice, err := AddSwitchField(home, "claude", "settings.json", "statusLine.command")
+	if err != nil || !strings.Contains(notice, "not present yet; if an object appears later, only a leaf can be tracked") {
+		t.Fatalf("notice = %q, err = %v", notice, err)
+	}
+}
+
+func TestBrokenJournalNamesWayOut(t *testing.T) {
+	home := t.TempDir()
+	live := filepath.Join(home, ".codex")
+	mustWrite(t, filepath.Join(live, "config.toml"), "model = \"gpt-5\"\n")
+	mustWrite(t, filepath.Join(live, "auth.json"), "{\"OPENAI_API_KEY\":\"sk-a\"}\n")
+	link := filepath.Join(home, ".acm", "clients", "codex", "current")
+	if err := os.MkdirAll(filepath.Dir(link), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("1.0.0", link); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := SwitchAdd(home, "codex", "base", "", ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := SwitchCreate(home, "codex", "relay", "r", "https://relay/v1", "m1", "sk-r"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ApplySwitch(home, "codex", "relay"); err != nil {
+		t.Fatal(err)
+	}
+	journal := filepath.Join(switchAppliedDir(home, "codex"), "journal.json")
+	mustWrite(t, journal, "{not json\n")
+	for name, run := range map[string]func() error{
+		"switch":  func() error { _, err := ApplySwitch(home, "codex", "base"); return err },
+		"restore": func() error { _, err := RestoreSwitch(home, "codex", ""); return err },
+	} {
+		err := run()
+		if err == nil || !strings.Contains(err.Error(), "mv "+journal) || !strings.Contains(err.Error(), "acm switch restore codex") || !strings.Contains(err.Error(), filepath.Join(home, ".acm", "backups", "switch", "codex")) {
+			t.Fatalf("%s: %v", name, err)
+		}
+	}
+	overview, err := SwitchOverview(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(overview, "mv "+journal) || strings.Contains(overview, "。。") {
+		t.Fatalf("overview = %q", overview)
+	}
+	if err := os.Rename(journal, journal+".broken"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := RestoreSwitch(home, "codex", ""); err != nil {
+		t.Fatalf("restore after moving the journal: %v", err)
+	}
+	if _, err := ApplySwitch(home, "codex", "base"); err != nil {
+		t.Fatal(err)
+	}
+	if got := string(mustRead(t, filepath.Join(live, "config.toml"))); got != "model = \"gpt-5\"\n" {
+		t.Fatalf("config.toml = %q", got)
+	}
+}
+
 func TestListProblemHasOneFullStop(t *testing.T) {
 	text := switchListProblem("/h", "codex", errors.New("error: read failed."))
 	if strings.Contains(text, "..") || !strings.Contains(text, "Check ") {
@@ -1328,6 +2238,72 @@ func TestRemovalRecoveryMarksDetached(t *testing.T) {
 	}
 }
 
+func TestSwitchKeepsClientFileMode(t *testing.T) {
+	home := t.TempDir()
+	live := filepath.Join(home, ".codex")
+	toml := filepath.Join(live, "config.toml")
+	mustWrite(t, toml, "model = \"gpt-5\"\n")
+	mustWrite(t, filepath.Join(live, "auth.json"), "{\"OPENAI_API_KEY\":\"sk-a\"}\n")
+	for _, path := range []string{toml, filepath.Join(live, "auth.json")} {
+		if err := os.Chmod(path, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := SwitchAdd(home, "codex", "base", "", ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := SwitchCreate(home, "codex", "relay", "r", "https://relay/v1", "m1", "sk-r"); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"relay", "base", "relay"} {
+		if _, err := ApplySwitch(home, "codex", name); err != nil {
+			t.Fatal(err)
+		}
+		info, err := os.Stat(toml)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if info.Mode().Perm() != 0o644 {
+			t.Fatalf("after %s config.toml mode = %v", name, info.Mode().Perm())
+		}
+		if info, err := os.Stat(filepath.Join(live, "auth.json")); err != nil || info.Mode().Perm() != 0o644 {
+			t.Fatalf("after %s auth.json = %v, %v", name, info, err)
+		}
+	}
+	// A file acm creates is private.
+	created := filepath.Join(live, "new.toml")
+	if err := writeClientFile(created, []byte("a = 1\n")); err != nil {
+		t.Fatal(err)
+	}
+	if info, err := os.Stat(created); err != nil || info.Mode().Perm() != 0o600 {
+		t.Fatalf("new file = %v, %v", info, err)
+	}
+}
+
+// switch edit writes the saved config.toml with its own editor; the same
+// check refuses a result that is not valid TOML or changes other keys.
+func TestSwitchEditRefusesInlineProviderConflict(t *testing.T) {
+	home := t.TempDir()
+	live := filepath.Join(home, ".codex")
+	mustWrite(t, filepath.Join(live, "config.toml"), "model = \"gpt-5\"\n")
+	mustWrite(t, filepath.Join(live, "auth.json"), "{\"OPENAI_API_KEY\":\"sk-a\"}\n")
+	if _, err := SwitchAdd(home, "codex", "base", "", ""); err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(home, ".acm", "configs", "codex", "inl")
+	saved := "model = \"m\"\nmodel_provider = \"inl\"\nmodel_providers = { inl = { name = \"inl\", base_url = \"https://old/v1\" } }\npreferred_auth_method = \"apikey\"\n"
+	mustWrite(t, filepath.Join(dir, "config.toml"), saved)
+	mustWrite(t, filepath.Join(dir, "auth.json"), "{\"OPENAI_API_KEY\":\"sk-i\"}\n")
+	endpoint := "https://new/v1"
+	_, err := ApplySwitchEdit(home, "codex", "inl", SwitchEdit{Endpoint: &endpoint})
+	requireRefusedUnchanged(t, err, map[string]string{filepath.Join(dir, "config.toml"): saved}, filepath.Join(dir, "config.toml"), "TOML")
+	if err := checkTomlEdit([]byte("a = 1\nb = 2\n"), []byte("a = 3\nb = 4\n"), []string{"a"}); err == nil || !strings.Contains(err.Error(), "b") {
+		t.Fatalf("edit check = %v", err)
+	}
+}
+
+// Restore, discard, apply, and edit write several keys at once. A key that is
+// refused stops all of them before any file is written.
 func TestStackWriteValuesIsAllOrNothing(t *testing.T) {
 	dir := t.TempDir()
 	auth := filepath.Join(dir, "auth.json")

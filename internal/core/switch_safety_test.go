@@ -1,9 +1,11 @@
 package core
 
 import (
+	"bufio"
 	"errors"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -302,6 +304,67 @@ func TestSwitchLockWorker(t *testing.T) {
 	}
 }
 
+func TestConcurrentSwitchesStayConsistent(t *testing.T) {
+	if testing.Short() {
+		t.Skip("starts 80 processes")
+	}
+	home, toml := codexEndpointHome(t)
+	if _, err := SwitchRemove(home, "codex", "apikey"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := SwitchCreate(home, "codex", "apikey", "", "https://proxy.example/v1", "gpt-x", "sk-test-123"); err != nil {
+		t.Fatal(err)
+	}
+	auth := filepath.Join(home, ".codex", "auth.json")
+	baseAuth, baseTOML := string(mustRead(t, auth)), string(mustRead(t, toml))
+	configs := filepath.Join(home, ".acm", "configs", "codex")
+	for round := 0; round < 40; round++ {
+		// Each round starts from the base with no applied config, so both
+		// processes write.
+		if err := os.RemoveAll(switchAppliedDir(home, "codex")); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.RemoveAll(filepath.Join(home, ".acm", "active.json")); err != nil {
+			t.Fatal(err)
+		}
+		mustWrite(t, auth, baseAuth)
+		mustWrite(t, toml, baseTOML)
+		var commands []*exec.Cmd
+		start := time.Now().Add(150 * time.Millisecond)
+		for i, target := range []string{"apikey", "chatgpt"} {
+			// Stagger the second start by 0 to 117 ms across rounds so the
+			// writes of the two processes interleave at different points.
+			at := start
+			if i == 1 {
+				at = start.Add(time.Duration(round*3) * time.Millisecond)
+			}
+			command := exec.Command(os.Args[0], "-test.run=^TestSwitchLockWorker$")
+			command.Env = append(os.Environ(), "ACM_LOCK_WORKER="+home, "ACM_LOCK_TARGET="+target, "ACM_LOCK_START="+at.Format(time.RFC3339Nano))
+			if err := command.Start(); err != nil {
+				t.Fatal(err)
+			}
+			commands = append(commands, command)
+		}
+		for _, command := range commands {
+			if err := command.Wait(); err != nil {
+				t.Fatalf("round %d: worker failed: %v", round, err)
+			}
+		}
+		name := stackCurrentName(home, "codex")
+		wantAuth := string(mustRead(t, filepath.Join(configs, name, "auth.json")))
+		gotTOML := string(mustRead(t, toml))
+		if got := string(mustRead(t, auth)); got != wantAuth {
+			t.Fatalf("round %d: current %s but auth.json is %s", round, name, got)
+		}
+		if (name == "apikey") != strings.Contains(gotTOML, `model = "gpt-x"`) {
+			t.Fatalf("round %d: current %s but config.toml is\n%s", round, name, gotTOML)
+		}
+		if needs, err := SwitchNeedsReview(home, "codex"); err != nil || needs {
+			t.Fatalf("round %d: record differs from the directory: %v %v", round, needs, err)
+		}
+	}
+}
+
 func TestWriteFileAtomicRemovesTempAndKeepsMode(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "auth.json")
@@ -368,5 +431,49 @@ func TestStackEnterRemovesLeftoverTempFiles(t *testing.T) {
 	}
 	if got := string(mustRead(t, filepath.Join(live, "keep-me"))); got != "user\n" {
 		t.Fatalf("user file = %q", got)
+	}
+}
+
+func TestSwitchWaitsForLockThenGivesUp(t *testing.T) {
+	home, toml := codexEndpointHome(t)
+	before := string(mustRead(t, toml))
+	holder := exec.Command(os.Args[0], "-test.run=^TestSwitchLockWorker$")
+	holder.Env = append(os.Environ(), "ACM_LOCK_WORKER="+home)
+	stdin, err := holder.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stdout, err := holder.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := holder.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		_ = stdin.Close()
+		_ = holder.Wait()
+	}()
+	if line, err := bufio.NewReader(stdout).ReadString('\n'); err != nil || line != "locked\n" {
+		t.Fatalf("holder = %q, %v", line, err)
+	}
+	switchLockWait = 200 * time.Millisecond
+	t.Cleanup(func() { switchLockWait = 10 * time.Second })
+	started := time.Now()
+	_, err = ApplySwitch(home, "codex", "chatgpt")
+	if err == nil || !strings.Contains(err.Error(), "another acm command is using codex") {
+		t.Fatalf("switch = %v", err)
+	}
+	if waited := time.Since(started); waited < 200*time.Millisecond {
+		t.Fatalf("gave up after %v", waited)
+	}
+	if got := string(mustRead(t, toml)); got != before || stackCurrentName(home, "codex") != "apikey" {
+		t.Fatalf("locked switch changed state: %s", got)
+	}
+	// Once the holder exits, the lock is free again.
+	_ = stdin.Close()
+	_ = holder.Wait()
+	if _, err := ApplySwitch(home, "codex", "chatgpt"); err != nil {
+		t.Fatal(err)
 	}
 }

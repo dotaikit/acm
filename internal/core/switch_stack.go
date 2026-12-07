@@ -1796,6 +1796,100 @@ func fieldsOverlap(fileA, keyA, fileB, keyB string) bool {
 	return keyA == keyB || strings.HasPrefix(keyA, keyB+".") || strings.HasPrefix(keyB, keyA+".")
 }
 
+func AddSwitchField(home, client, file, key string) (string, error) {
+	unlock, lockErr := lockSwitchClient(home, client)
+	if lockErr != nil {
+		return "", lockErr
+	}
+	defer unlock()
+	spec, ok := switchSpec(client)
+	if !ok || strings.TrimSpace(file) == "" || strings.TrimSpace(key) == "" {
+		return "", &SwitchFailure{Code: 2, Text: "usage: acm switch field <" + strings.Join(SwitchClientIDs(), "|") + "> add <file> <key>"}
+	}
+	if frameworkAccountKey(client, file, key) {
+		return "", &SwitchFailure{Code: 1, Text: "error: " + key + " is a framework field. It does not follow a config and cannot be added."}
+	}
+	if clientStateKey(client, file, key) {
+		return "", &SwitchFailure{Code: 1, Text: "error: the client maintains this field itself"}
+	}
+	if !containsString(spec.files, file) {
+		return "", &SwitchFailure{Code: 1, Text: "error: " + file + " is not an account file for " + client + " (" + strings.Join(spec.files, ", ") + ")"}
+	}
+	if stackWholeFile(client, file) {
+		return "", &SwitchFailure{Code: 1, Text: "error: " + file + " is tracked as a whole file. A single field cannot be added."}
+	}
+	if stackListedKey(client, file, key, nil) {
+		return "", &SwitchFailure{Code: 1, Text: "error: the field is already tracked"}
+	}
+	if builtinFieldOverlaps(client, file, key) {
+		return "", &SwitchFailure{Code: 1, Text: "error: the field overlaps one already tracked"}
+	}
+	if err := refuseObjectField(home, spec, file, key); err != nil {
+		return "", err
+	}
+	state, err := stackStateForFields(home, spec)
+	if err != nil {
+		return "", err
+	}
+	custom := state.customSet()
+	for _, name := range spec.files {
+		data, err := readAccountFile(filepath.Join(home, spec.liveDir, name), false)
+		if err != nil {
+			return "", err
+		}
+		for existing := range parseAccountDoc(name, data) {
+			if stackListedKey(client, name, existing, custom) && fieldsOverlap(file, key, name, existing) && accountKeyID(file, key) != accountKeyID(name, existing) {
+				return "", &SwitchFailure{Code: 1, Text: "error: the field overlaps one already tracked"}
+			}
+		}
+		if stackListedKey(client, name, key, nil) && name == file {
+			return "", &SwitchFailure{Code: 1, Text: "error: the field is already tracked"}
+		}
+	}
+	id := accountKeyID(file, key)
+	for _, existing := range state.Custom {
+		otherFile, otherKey, _ := strings.Cut(existing, "\x00")
+		if fieldsOverlap(file, key, otherFile, otherKey) {
+			return "", &SwitchFailure{Code: 1, Text: "error: the field overlaps one already tracked"}
+		}
+	}
+	if state.Name != "" {
+		config, ok := findSwitchConfig(home, spec, state.Name)
+		if !ok {
+			return "", noStackRecord()
+		}
+		// Check the draft with the prospective custom field enabled.
+		custom[id] = true
+		set, err := stackConfigFields(config.Dir, spec, custom)
+		if err != nil {
+			return "", err
+		}
+		if _, ok := set[id]; ok {
+			return "", &SwitchFailure{Code: 1, Text: "error: the current config already sets this field. Switch to another config, then add the field."}
+		}
+		live, err := stackLive(home, spec, custom)
+		if err != nil {
+			return "", err
+		}
+		if stackFieldDirty(state, live, file, key) {
+			return "", unsavedStackChanges()
+		}
+		if value, ok := live[id]; ok {
+			state.Seen[id] = value
+		}
+	}
+	state.Custom = append(state.Custom, id)
+	sort.Strings(state.Custom)
+	state.Released = removeStackFieldID(state.Released, id)
+	if err := saveStackState(home, client, state); err != nil {
+		return "", err
+	}
+	if !switchFieldPresent(home, spec, file, key) {
+		return "not present yet; if an object appears later, only a leaf can be tracked", nil
+	}
+	return "", nil
+}
+
 func switchFieldPresent(home string, spec switchClientSpec, file, key string) bool {
 	dirs := []string{filepath.Join(home, spec.liveDir)}
 	if configs, err := listSwitchConfigs(home, spec); err == nil {
@@ -1852,6 +1946,48 @@ func refuseObjectField(home string, spec switchClientSpec, file, key string) err
 	return nil
 }
 
+func RemoveSwitchField(home, client, file, key string) error {
+	unlock, lockErr := lockSwitchClient(home, client)
+	if lockErr != nil {
+		return lockErr
+	}
+	defer unlock()
+	spec, ok := switchSpec(client)
+	if !ok {
+		return &SwitchFailure{Code: 2, Text: "usage: acm switch field <" + strings.Join(SwitchClientIDs(), "|") + "> rm <file> <key>"}
+	}
+	state, err := stackStateForFields(home, spec)
+	if err != nil {
+		return err
+	}
+	id := accountKeyID(file, key)
+	if !containsString(state.Custom, id) {
+		return &SwitchFailure{Code: 1, Text: "error: that field is not tracked"}
+	}
+	if state.Name != "" {
+		live, err := stackLive(home, spec, state.customSet())
+		if err != nil {
+			return err
+		}
+		if stackFieldDirty(state, live, file, key) {
+			return unsavedStackChanges()
+		}
+		if base, covered := state.Covered[id]; covered {
+			return stackReleaseCoveredField(home, spec, state, id, base)
+		}
+		// An absent Seen entry means an added field to diff and restore.
+		// Suppress that interpretation until the next activation records the new base.
+		state.Released = append(state.Released, id)
+	}
+	state.Custom = removeStackFieldID(state.Custom, id)
+	delete(state.Covered, id)
+	delete(state.Seen, id)
+	return saveStackState(home, client, state)
+}
+
+// stackReleaseCoveredField stops tracking a custom field the current config
+// sets. The base value it covers goes back on the live file first, so the
+// field ends where it would after switching to a config that does not set it.
 func stackReleaseCoveredField(home string, spec switchClientSpec, state stackState, id, base string) error {
 	if err := refuseGrokRunning(home, spec); err != nil {
 		return err

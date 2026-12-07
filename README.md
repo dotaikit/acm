@@ -151,12 +151,12 @@ acm upgrade [--check] [--pre] [--yes]
 acm upgrade channel [pre|stable]
 acm client [list|install|update|run|env|pin|unpin]
 acm schema [list|update|source|import|show]
-acm switch [codex|claude|gemini|grok|import|create|add|rm|show|edit]
+acm switch [codex|claude|gemini|grok|import|create|add|rm|show|edit|diff|apply|restore|field]
 ```
 
 `acm schema` stores client config schemas under `~/.acm/schema`. Installing or updating a managed client fetches that client's schema and keeps the last good copy when a fetch fails.
 
-`acm switch` overlays a saved account on the client directory. The client directory is the base: a saved config covers only the account fields it sets. The applied config, the covered base, and the values last written are recorded under `~/.acm/applied/<agent>/`. `acm switch import` saves the current live account. `acm switch create` prompts for the description, endpoint, and model, then the API key, and writes a new account without changing the live files. `acm switch show` prints the account summary and does not print keys or tokens. `acm switch edit` changes the saved account. `acm switch rm` deletes a saved config.
+`acm switch` overlays a saved account on the client directory. The client directory is the base: a saved config covers only the account fields it sets. The applied config, the covered base, and the values last written are recorded under `~/.acm/applied/<agent>/`. `acm switch import` saves the current live account. `acm switch create` prompts for the description, endpoint, and model, then the API key, and writes a new account without changing the live files. `acm switch show` prints the account summary and does not print keys or tokens. `acm switch edit` changes the saved account. `acm switch diff` lists unsaved edits. `acm switch apply` saves them. `acm switch restore` puts the client directory back to the values last written. `acm switch field` adds or removes one custom tracked field. `acm switch rm` deletes a saved config.
 
 `acm list` prints Codex, Claude, Gemini, and Grok. Each line says `not installed` until a later command records a client install. Saved account names under `~/.acm/configs/<agent>/<name>/` are listed under that client. `acm doctor` checks the ACM root and each agent's default config directory.
 
