@@ -48,13 +48,18 @@ var commandSpecs = map[string]CommandSpec{
 	},
 	"client": {
 		Name:    "client",
-		Usage:   "acm client [list|install|update|run|env|pin|unpin]",
+		Usage:   "acm client [list|install|update|run|env|pin|unpin|migrate]",
 		Summary: "Install agent clients under ~/.acm and update those copies.",
 	},
 	"schema": {
 		Name:    "schema",
 		Usage:   "acm schema [list|update|source|import|show]",
 		Summary: "Fetch and store client config schemas.",
+	},
+	"switch": {
+		Name:    "switch",
+		Usage:   "acm switch [codex|claude|gemini|grok|import|add|rm]",
+		Summary: "Overlay a saved agent account on the client directory.",
 	},
 }
 
@@ -113,6 +118,8 @@ func HelpText() string {
 	builder.WriteString("  acm upgrade --check\n")
 	builder.WriteString("  acm client list\n")
 	builder.WriteString("  acm client install codex\n")
+	builder.WriteString("  acm switch import codex work\n")
+	builder.WriteString("  acm switch codex work\n")
 
 	return builder.String()
 }
@@ -145,7 +152,7 @@ func VersionText() string {
 
 func mutatesConfig(command string) bool {
 	switch command {
-	case "client", "upgrade":
+	case "client", "switch", "upgrade":
 		return true
 	default:
 		return false
@@ -162,6 +169,8 @@ func nextStepsFor(command string) []string {
 		return []string{"Check the saved release channel, or the pre-release channel when --pre is set.", "Download, verify, and replace the current binary when confirmed."}
 	case "client":
 		return []string{"Inspect installed agent clients.", "Install a missing client or update installed clients."}
+	case "switch":
+		return []string{"Import an existing account.", "Overlay the fields it sets on the client directory."}
 	default:
 		return nil
 	}

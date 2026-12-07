@@ -1,9 +1,390 @@
 package core
 
 import (
+	"bytes"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
+	"strings"
+	"time"
 )
+
+var writeSwitchFile = writeFileAtomic
+
+type switchFileSnapshot struct {
+	path    string
+	data    []byte
+	existed bool
+	mode    os.FileMode
+	symlink string
+}
+
+func snapshotSwitchFiles(paths []string) ([]switchFileSnapshot, error) {
+	files := make([]switchFileSnapshot, 0, len(paths))
+	for _, path := range paths {
+		info, err := os.Lstat(path)
+		if errors.Is(err, os.ErrNotExist) {
+			files = append(files, switchFileSnapshot{path: path})
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			target, err := os.Readlink(path)
+			if err != nil {
+				return nil, err
+			}
+			files = append(files, switchFileSnapshot{path: path, existed: true, symlink: target})
+			continue
+		}
+		if !info.Mode().IsRegular() {
+			return nil, invalidAccountFile(path)
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return nil, accountAccessError(path)
+		}
+		files = append(files, switchFileSnapshot{path: path, data: data, existed: true, mode: info.Mode().Perm()})
+	}
+	return files, nil
+}
+
+func restoreSwitchFiles(files []switchFileSnapshot) error {
+	var first error
+	for _, file := range files {
+		var err error
+		if !file.existed {
+			err = os.Remove(file.path)
+			if errors.Is(err, os.ErrNotExist) {
+				err = nil
+			}
+		} else if file.symlink != "" {
+			_ = os.Remove(file.path)
+			err = os.Symlink(file.symlink, file.path)
+		} else {
+			mode := file.mode
+			if mode == 0 {
+				mode = 0o600
+			}
+			err = writeFileAtomic(file.path, file.data, mode)
+		}
+		if err != nil && first == nil {
+			first = err
+		}
+	}
+	return first
+}
+
+func prepareSwitchReplacement(home string, spec switchClientSpec, liveFiles []string) (string, error) {
+	if err := writeBackRefreshedAccount(home, spec); err != nil {
+		return "", err
+	}
+	return backupLiveSwitchFiles(home, spec.id, liveFiles)
+}
+
+func noteBackup(message, backup string) string {
+	if backup == "" {
+		return message
+	}
+	return "backed up: " + backup + "\n" + message
+}
+
+func backupLiveSwitchFiles(home, client string, files []string) (string, error) {
+	dir := filepath.Join(home, ".acm", "backups", "switch", client, time.Now().UTC().Format("20060102T150405.000000000Z"))
+	wrote := false
+	for _, path := range files {
+		_, err := os.Lstat(path)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return "", err
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return "", err
+		}
+		if !wrote {
+			if err := os.MkdirAll(dir, 0o700); err != nil {
+				return "", err
+			}
+			wrote = true
+		}
+		if err := writePrivateFile(filepath.Join(dir, filepath.Base(path)), data); err != nil {
+			return "", err
+		}
+	}
+	if !wrote {
+		return "", nil
+	}
+	return dir, nil
+}
+
+// stackAbsorbRefresh takes in a whole credential file the client rewrote for
+// the same account (a token refresh). The new file goes into the current
+// config's draft, or stays as base when the config does not set the file, and
+// becomes the recorded value. It is then neither an unsaved edit nor put back
+// by restore. A file for another account is left for the user to review.
+func stackAbsorbRefresh(home string, spec switchClientSpec) error {
+	state, err := loadStackState(home, spec.id)
+	if err != nil || state.Name == "" {
+		return nil
+	}
+	config, ok := findSwitchConfig(home, spec, state.Name)
+	if !ok {
+		return nil
+	}
+	changed := false
+	for _, file := range spec.files {
+		if !stackWholeFile(spec.id, file) {
+			continue
+		}
+		id := accountKeyID(file, stackWholeKey)
+		seen, had := state.Seen[id]
+		if !had || containsString(state.Released, id) {
+			continue
+		}
+		live, err := readAccountFile(filepath.Join(home, spec.liveDir, file), false)
+		if err != nil {
+			return err
+		}
+		if len(live) == 0 || string(live) == seen || !sameCredentialAccount(spec.id, live, []byte(seen)) {
+			continue
+		}
+		seenKeys, _ := jsonObject([]byte(seen))
+		liveKeys, _ := jsonObject(live)
+		if missingJSONKeys(seenKeys, liveKeys) {
+			continue
+		}
+		draftPath := filepath.Join(config.Dir, file)
+		draft, err := readAccountFile(draftPath, false)
+		if err != nil {
+			return err
+		}
+		if len(draft) > 0 {
+			draftKeys, _ := jsonObject(draft)
+			if missingJSONKeys(draftKeys, liveKeys) {
+				continue
+			}
+			if string(draft) != string(live) {
+				if _, err := backupConfigFile(home, spec.id, config.Name, draftPath); err != nil {
+					return err
+				}
+				if err := writeFileAtomic(draftPath, live, 0o600); err != nil {
+					return err
+				}
+			}
+		}
+		state.Seen[id] = string(live)
+		changed = true
+	}
+	if !changed {
+		return nil
+	}
+	return saveStackState(home, spec.id, state)
+}
+
+func sameCredentialAccount(client string, live, saved []byte) bool {
+	switch client {
+	case "codex":
+		return sameCodexIdentity(live, saved)
+	case "gemini":
+		return sameAccountIdentity(live, saved) || sameIDTokenSubject(live, saved)
+	case "grok":
+		return sameAccountIdentity(live, saved)
+	default:
+		return false
+	}
+}
+
+// sameIDTokenSubject compares the subject of the id_token Google OAuth files
+// carry; those files have no top-level account field.
+func sameIDTokenSubject(live, saved []byte) bool {
+	left, okL := jsonObject(live)
+	right, okR := jsonObject(saved)
+	if !okL || !okR {
+		return false
+	}
+	leftClaims := jwtClaims(jsonString(left, "id_token"))
+	rightClaims := jwtClaims(jsonString(right, "id_token"))
+	for _, key := range []string{"sub", "email"} {
+		id := jsonString(leftClaims, key)
+		if id != "" && id == jsonString(rightClaims, key) {
+			return true
+		}
+	}
+	return false
+}
+
+func jwtClaims(token string) map[string]any {
+	parts := strings.Split(token, ".")
+	if len(parts) != 3 {
+		return nil
+	}
+	payload, err := base64.RawURLEncoding.DecodeString(strings.TrimRight(parts[1], "="))
+	if err != nil {
+		return nil
+	}
+	claims, _ := jsonObject(payload)
+	return claims
+}
+
+// writeBackRefreshedAccount covers clients switched before the applied
+// record existed; with a record, stackAbsorbRefresh does this on entry.
+func writeBackRefreshedAccount(home string, spec switchClientSpec) error {
+	if stackCurrentName(home, spec.id) != "" {
+		return nil
+	}
+	name := readActiveName(home, spec.id)
+	if name == "" {
+		return nil
+	}
+	config, ok := findSwitchConfig(home, spec, name)
+	if !ok {
+		return nil
+	}
+	liveDir := filepath.Join(home, spec.liveDir)
+	backup := func(path string) error {
+		_, err := backupConfigFile(home, spec.id, config.Name, path)
+		return err
+	}
+	switch spec.id {
+	case "codex":
+		return writeBackIfSameIdentity(filepath.Join(liveDir, "auth.json"), filepath.Join(config.Dir, "auth.json"), sameCodexIdentity, backup)
+	case "gemini":
+		return writeBackIfSameIdentity(filepath.Join(liveDir, "oauth_creds.json"), filepath.Join(config.Dir, "oauth_creds.json"), sameAccountIdentity, backup)
+	case "grok":
+		return writeBackIfSameIdentity(filepath.Join(liveDir, "auth.json"), filepath.Join(config.Dir, "auth.json"), sameAccountIdentity, backup)
+	default:
+		return nil
+	}
+}
+
+// backupConfigFile copies a saved config's file to
+// ~/.acm/backups/configs/<client>/<name>/<time>/ before acm rewrites it.
+func backupConfigFile(home, client, name, path string) (string, error) {
+	data, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	dir := filepath.Join(home, ".acm", "backups", "configs", client, name, time.Now().UTC().Format("20060102T150405.000000000Z"))
+	if err := writePrivateFile(filepath.Join(dir, filepath.Base(path)), data); err != nil {
+		return "", err
+	}
+	return dir, nil
+}
+
+func writeBackIfSameIdentity(livePath, savedPath string, same func([]byte, []byte) bool, backup func(string) error) error {
+	live, err := os.ReadFile(livePath)
+	if err != nil {
+		return nil
+	}
+	saved, err := os.ReadFile(savedPath)
+	if err != nil {
+		return nil
+	}
+	if bytes.Equal(live, saved) || !same(live, saved) {
+		return nil
+	}
+	savedKeys, _ := jsonObject(saved)
+	liveKeys, _ := jsonObject(live)
+	if missingJSONKeys(savedKeys, liveKeys) {
+		return nil
+	}
+	if err := backup(savedPath); err != nil {
+		return err
+	}
+	return writeFileAtomic(savedPath, live, 0o600)
+}
+
+// sameCodexIdentity decides whether a rewritten auth.json is the same
+// account. API key logins compare the key. ChatGPT logins compare the user in
+// the id_token (chatgpt_user_id, else sub, else email) and the workspace;
+// tokens.account_id alone names the workspace, which every member of a team
+// shares.
+func sameCodexIdentity(live, saved []byte) bool {
+	left, okL := jsonObject(live)
+	right, okR := jsonObject(saved)
+	if !okL || !okR {
+		return false
+	}
+	if key := jsonString(left, "OPENAI_API_KEY"); key != "" || jsonString(right, "OPENAI_API_KEY") != "" {
+		return key != "" && key == jsonString(right, "OPENAI_API_KEY")
+	}
+	leftTokens, _ := left["tokens"].(map[string]any)
+	rightTokens, _ := right["tokens"].(map[string]any)
+	if leftTokens == nil || rightTokens == nil {
+		return false
+	}
+	if jsonString(leftTokens, "account_id") != jsonString(rightTokens, "account_id") {
+		return false
+	}
+	leftClaims := codexIDTokenClaims(leftTokens)
+	rightClaims := codexIDTokenClaims(rightTokens)
+	for _, key := range []string{"chatgpt_user_id", "sub", "email"} {
+		l, r := codexClaim(leftClaims, key), codexClaim(rightClaims, key)
+		if l == "" && r == "" {
+			continue
+		}
+		return l != "" && l == r
+	}
+	return false
+}
+
+func codexIDTokenClaims(tokens map[string]any) map[string]any {
+	if claims := jwtClaims(jsonString(tokens, "id_token")); claims != nil {
+		return claims
+	}
+	// Older auth.json files kept the decoded token as an object.
+	if object, ok := tokens["id_token"].(map[string]any); ok {
+		return object
+	}
+	return nil
+}
+
+// codexClaim reads a claim from the top level of the id_token or from the
+// OpenAI auth namespace, where Codex keeps chatgpt_user_id.
+func codexClaim(claims map[string]any, key string) string {
+	if value := jsonString(claims, key); value != "" {
+		return value
+	}
+	auth, _ := claims["https://api.openai.com/auth"].(map[string]any)
+	return jsonString(auth, key)
+}
+
+func sameAccountIdentity(live, saved []byte) bool {
+	left, okL := jsonObject(live)
+	right, okR := jsonObject(saved)
+	if !okL || !okR {
+		return false
+	}
+	for _, key := range []string{"account_id", "user_id", "email", "sub"} {
+		id := jsonString(left, key)
+		if id != "" && id == jsonString(right, key) {
+			return true
+		}
+	}
+	return false
+}
+
+func jsonObject(data []byte) (map[string]any, bool) {
+	var value map[string]any
+	if json.Unmarshal(data, &value) != nil || value == nil {
+		return nil, false
+	}
+	return value, true
+}
+
+func jsonString(value map[string]any, key string) string {
+	text, _ := value[key].(string)
+	return text
+}
 
 // atomicBeforeRename runs after the temporary file is complete and synced,
 // just before it replaces path. Tests use it to stop a write at that point.
@@ -65,4 +446,17 @@ func syncDir(dir string) {
 	}
 	_ = handle.Sync()
 	_ = handle.Close()
+}
+
+// clientFileMode keeps the permissions of a file acm rewrites; a file acm
+// creates is private (0600).
+func clientFileMode(path string) os.FileMode {
+	if info, err := os.Stat(path); err == nil && info.Mode().IsRegular() {
+		return info.Mode().Perm()
+	}
+	return 0o600
+}
+
+func writeClientFile(path string, data []byte) error {
+	return writeSwitchFile(path, data, clientFileMode(path))
 }

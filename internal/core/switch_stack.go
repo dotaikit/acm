@@ -1,0 +1,1904 @@
+package core
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+)
+
+const (
+	stackStateFile  = "stack.json"
+	stackJournalDir = "journal"
+	stackWholeKey   = "*"
+)
+
+type stackState struct {
+	Name     string            `json:"name"`
+	Covered  map[string]string `json:"covered"`
+	Seen     map[string]string `json:"seen"`
+	Custom   []string          `json:"custom"`
+	Released []string          `json:"released,omitempty"`
+	// Adopted is set when the record was built from a pre-stack active.json.
+	// Every covered field is "did not exist", which is true for a switch away
+	// but not for deleting the current config: that must leave the live files.
+	Adopted bool `json:"adopted,omitempty"`
+	// Extra lists account fields the saved config does not set that were
+	// already on the live files at adoption. They are unsaved edits of the
+	// current config until saved or discarded.
+	Extra []string `json:"extra,omitempty"`
+}
+
+type stackJournal struct {
+	Preimage map[string]string `json:"preimage"`
+	Next     stackState        `json:"next"`
+	Files    map[string]string `json:"files"`
+	Remove   string            `json:"remove,omitempty"`
+	// KeepLive means the removal must not put covered values back on the
+	// live files. Set when deleting the config adopted from a pre-stack record.
+	KeepLive bool `json:"keepLive,omitempty"`
+	// Config is the hash of the directory being removed, so a later config
+	// of the same name is not deleted when the journal is replayed.
+	Config string `json:"config,omitempty"`
+	// Before holds the files as they were before the switch, so restore can
+	// put the directory back when the switch stopped halfway.
+	Before map[string]string `json:"before,omitempty"`
+	// RenameFrom and RenameTo name a saved config directory that is being
+	// renamed. Current is set when that config is the applied one.
+	RenameFrom string `json:"renameFrom,omitempty"`
+	RenameTo   string `json:"renameTo,omitempty"`
+	Current    bool   `json:"current,omitempty"`
+}
+
+func (state stackState) customSet() map[string]bool {
+	out := map[string]bool{}
+	for _, id := range state.Custom {
+		out[id] = true
+	}
+	return out
+}
+
+func stackWholeFile(client, file string) bool {
+	switch client {
+	case "codex", "grok":
+		return file == "auth.json"
+	case "gemini":
+		return file == "oauth_creds.json"
+	default:
+		return false
+	}
+}
+
+func stackListedKey(client, file, key string, custom map[string]bool) bool {
+	if key == opaqueKey || clientStateKey(client, file, key) || frameworkAccountKey(client, file, key) {
+		return false
+	}
+	if custom[accountKeyID(file, key)] {
+		return true
+	}
+	patterns, all := builtinFieldPatterns(client, file)
+	if all {
+		return true
+	}
+	for _, pattern := range patterns {
+		if prefix, ok := strings.CutSuffix(pattern, "*"); ok {
+			if strings.HasPrefix(key, prefix) {
+				return true
+			}
+		} else if key == pattern {
+			return true
+		}
+	}
+	return false
+}
+
+// codexAccountFields are the config.toml keys that belong to a Codex account:
+// the model and everything that picks or tunes it (model_*, including the
+// model_providers tables, and review_model), the login settings, and the
+// endpoint key acm itself writes (openai_base_url).
+// MCP servers, features, profiles, hooks, approval and sandbox settings,
+// project trust, UI state, and sqlite_home (where Codex keeps local data, not
+// part of an account) stay on the live file.
+var codexAccountFields = []string{
+	"model",
+	"model_*",
+	"review_model",
+	"preferred_auth_method",
+	"forced_login_method",
+	"forced_chatgpt_workspace_id",
+	"chatgpt_base_url",
+	"disable_response_storage",
+	"openai_base_url",
+}
+
+// codexAccountOnly drops every config.toml key that is not a Codex account
+// field (or a custom field), so a saved config holds only what switching
+// applies.
+func codexAccountOnly(data []byte, custom map[string]bool) ([]byte, error) {
+	keys := parseTomlDoc(data)
+	if _, opaque := keys[opaqueKey]; opaque {
+		return data, nil
+	}
+	var drop []string
+	for key := range keys {
+		if !stackListedKey("codex", "config.toml", key, custom) {
+			drop = append(drop, key)
+		}
+	}
+	if len(drop) == 0 {
+		return data, nil
+	}
+	rendered, err := renderTomlDoc(data, nil, drop)
+	if err != nil {
+		return nil, err
+	}
+	out := strings.TrimRight(string(rendered), "\n")
+	if strings.TrimSpace(out) == "" {
+		return nil, nil
+	}
+	return []byte(out + "\n"), nil
+}
+
+// builtinFieldPatterns names the account fields tracked for each file. A
+// trailing * matches any key with that prefix; all means every key.
+func builtinFieldPatterns(client, file string) (patterns []string, all bool) {
+	switch client {
+	case "codex":
+		if file == "config.toml" {
+			return append([]string{}, codexAccountFields...), false
+		}
+	case "grok":
+		return nil, file == "config.toml"
+	case "claude":
+		if file == "settings.json" {
+			return []string{"model", "apiKeyHelper", "env.ANTHROPIC_*", "env.CLAUDE_CODE_OAUTH*"}, false
+		}
+	case "gemini":
+		switch file {
+		case ".env":
+			return append([]string{}, geminiAccountEnvKeys...), false
+		case "settings.json":
+			return []string{"security.auth.selectedType", "security.auth.useExternal", "model.name"}, false
+		}
+	}
+	return nil, false
+}
+
+// builtinFieldOverlaps reports whether key is a tracked field, lies inside
+// one, or contains one.
+func builtinFieldOverlaps(client, file, key string) bool {
+	patterns, all := builtinFieldPatterns(client, file)
+	if all {
+		return true
+	}
+	for _, pattern := range patterns {
+		prefix, star := strings.CutSuffix(pattern, "*")
+		if !star {
+			if fieldsOverlap(file, key, file, pattern) {
+				return true
+			}
+			continue
+		}
+		// env.ANTHROPIC_* contains env.ANTHROPIC_BASE_URL and lies in env.
+		if strings.HasPrefix(key, prefix) || strings.HasPrefix(prefix, key+".") {
+			return true
+		}
+	}
+	return false
+}
+
+func clientStateKey(client, file, key string) bool {
+	_, ok := clientStateGroupOf(client, file, key)
+	return ok
+}
+
+func loadStackState(home, client string) (stackState, error) {
+	data, err := os.ReadFile(filepath.Join(switchAppliedDir(home, client), stackStateFile))
+	if err != nil {
+		return stackState{}, err
+	}
+	var state stackState
+	if err := json.Unmarshal(data, &state); err != nil {
+		return state, err
+	}
+	if state.Covered == nil || state.Seen == nil {
+		return state, noStackRecord()
+	}
+	state.Name = strings.TrimSpace(state.Name)
+	normalizeStackTOML(&state)
+	return state, nil
+}
+
+// Older stacks recorded each TOML table as one entry. If the overlay
+// introduced a key absent from the old covered table, it must still be removed
+// when the stack is popped.
+func normalizeStackTOML(state *stackState) {
+	for id, value := range state.Seen {
+		if fileOf(id) != "config.toml" {
+			continue
+		}
+		if keyOf(id) == stackWholeKey && value != deletedAccountKey && len(parseTomlDoc([]byte(value))) == 0 {
+			delete(state.Seen, id)
+			if state.Covered[id] == deletedAccountKey {
+				delete(state.Covered, id)
+			}
+			continue
+		}
+		if !tomlTableRaw(value) {
+			continue
+		}
+		covered, wasCovered := state.Covered[id]
+		coveredKeys := parseTomlDoc([]byte(covered))
+		for key := range parseTomlDoc([]byte(value)) {
+			if _, ok := coveredKeys[key]; wasCovered && !ok {
+				state.Covered[accountKeyID("config.toml", key)] = deletedAccountKey
+			}
+		}
+		if covered == deletedAccountKey {
+			delete(state.Covered, id)
+		}
+	}
+	for _, values := range []map[string]string{state.Covered, state.Seen} {
+		for id, value := range values {
+			if fileOf(id) != "config.toml" || keyOf(id) == stackWholeKey || value == deletedAccountKey {
+				continue
+			}
+			if tomlTableRaw(value) {
+				delete(values, id)
+				for key, assignment := range parseTomlDoc([]byte(value)) {
+					values[accountKeyID("config.toml", key)] = assignment
+				}
+			} else if equals := tomlKeyDelimiter(value, '='); equals >= 0 {
+				values[id] = strings.TrimSpace(value[:tomlValueEnd(value, equals+1)])
+			}
+		}
+	}
+}
+
+func noStackRecord() error {
+	return &SwitchFailure{Code: 1, Text: "error: no record of the last applied values."}
+}
+
+func requireAppliedStack(home, client, name string) (stackState, error) {
+	state, err := loadStackState(home, client)
+	if err != nil || strings.TrimSpace(state.Name) == "" {
+		return stackState{}, noStackRecord()
+	}
+	if state.Name != name {
+		return stackState{}, &SwitchFailure{Code: 1, Text: "error: this is not the current config"}
+	}
+	if journal, err := readStackJournal(home, client); err == nil && journal.Remove == name {
+		return stackState{}, &SwitchFailure{Code: 1, Text: "error: the last delete did not finish. Run the delete again."}
+	}
+	return state, nil
+}
+
+func stackStateForFields(home string, spec switchClientSpec) (stackState, error) {
+	if err := stackEnter(home, spec); err != nil {
+		return stackState{}, err
+	}
+	client := spec.id
+	state, err := loadStackState(home, client)
+	if errors.Is(err, os.ErrNotExist) && readBaselineName(home, client) == "" && readActiveName(home, client) == "" {
+		return stackState{Covered: map[string]string{}, Seen: map[string]string{}}, nil
+	}
+	if err != nil || (state.Name == "" && (readBaselineName(home, client) != "" || readActiveName(home, client) != "")) {
+		return stackState{}, noStackRecord()
+	}
+	return state, nil
+}
+
+func saveStackState(home, client string, state stackState) error {
+	return writeStackState(home, client, state, true)
+}
+
+func writeStackState(home, client string, state stackState, syncActive bool) error {
+	if state.Covered == nil {
+		state.Covered = map[string]string{}
+	}
+	if state.Seen == nil {
+		state.Seen = map[string]string{}
+	}
+	dir := switchAppliedDir(home, client)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	data, err := json.MarshalIndent(state, "", "  ")
+	if err != nil {
+		return err
+	}
+	if err := writePrivateFile(filepath.Join(dir, stackStateFile), append(data, '\n')); err != nil {
+		return err
+	}
+	if err := writePrivateFile(filepath.Join(dir, switchBaselineName), []byte(state.Name+"\n")); err != nil {
+		return err
+	}
+	if state.Name != "" {
+		clearStackDetached(home, client)
+		if syncActive {
+			return writeActive(home, client, state.Name)
+		}
+	}
+	return nil
+}
+
+func stackCurrentName(home, client string) string {
+	state, err := loadStackState(home, client)
+	if err != nil {
+		return ""
+	}
+	return state.Name
+}
+
+func stackLive(home string, spec switchClientSpec, custom map[string]bool) (map[string]string, error) {
+	return stackReadDir(filepath.Join(home, spec.liveDir), spec, custom, false)
+}
+
+func stackConfigFields(dir string, spec switchClientSpec, custom map[string]bool) (map[string]string, error) {
+	return stackReadDir(dir, spec, custom, true)
+}
+
+func stackReadDir(dir string, spec switchClientSpec, custom map[string]bool, listedOnly bool) (map[string]string, error) {
+	out := map[string]string{}
+	for _, file := range spec.files {
+		path := filepath.Join(dir, file)
+		data, err := readAccountFile(path, jsonAccountFile(spec.id, file))
+		if err != nil {
+			return nil, err
+		}
+		if stackWholeFile(spec.id, file) {
+			if len(data) == 0 {
+				continue
+			}
+			out[accountKeyID(file, stackWholeKey)] = string(data)
+			continue
+		}
+		if len(data) == 0 {
+			continue
+		}
+		parsed := parseAccountDoc(file, data)
+		if raw, ok := parsed[opaqueKey]; ok && len(parsed) == 1 {
+			if !listedOnly || file == "config.toml" {
+				out[accountKeyID(file, stackWholeKey)] = raw
+			}
+			continue
+		}
+		for key, value := range parsed {
+			if clientStateKey(spec.id, file, key) {
+				continue
+			}
+			if listedOnly && !stackListedKey(spec.id, file, key, custom) {
+				continue
+			}
+			out[accountKeyID(file, key)] = value
+		}
+	}
+	return out, nil
+}
+
+func stackChanges(before, after map[string]string) []accountChange {
+	keys := map[string]bool{}
+	for key := range before {
+		keys[key] = true
+	}
+	for key := range after {
+		keys[key] = true
+	}
+	var ids []string
+	for key := range keys {
+		ids = append(ids, key)
+	}
+	sort.Strings(ids)
+	var changes []accountChange
+	for _, id := range ids {
+		from, had := before[id]
+		to, has := after[id]
+		if !had {
+			from = deletedAccountKey
+		}
+		if !has {
+			to = deletedAccountKey
+		}
+		if from == to {
+			continue
+		}
+		file, key, _ := strings.Cut(id, "\x00")
+		secret := key == stackWholeKey || secretAccountKey(key)
+		changes = append(changes, accountChange{File: file, Key: key, From: from, To: to, Secret: secret})
+	}
+	return changes
+}
+
+func stackPending(home string, spec switchClientSpec, state stackState, config SwitchConfig) (configChanges, baseChanges []accountChange, err error) {
+	if state.Name == "" || state.Name != config.Name {
+		return nil, nil, nil
+	}
+	live, err := stackLive(home, spec, state.customSet())
+	if err != nil {
+		return nil, nil, err
+	}
+	set, err := stackConfigFields(config.Dir, spec, state.customSet())
+	if err != nil {
+		return nil, nil, err
+	}
+	for _, change := range stackChanges(state.Seen, live) {
+		if containsString(state.Released, change.id()) {
+			continue
+		}
+		if _, ok := set[change.id()]; ok || containsString(state.Extra, change.id()) {
+			configChanges = append(configChanges, change)
+			continue
+		}
+		baseChanges = append(baseChanges, change)
+	}
+	return configChanges, baseChanges, nil
+}
+
+func stackStatusToken(home string, spec switchClientSpec, name string) (string, error) {
+	config, ok := findSwitchConfig(home, spec, name)
+	if !ok {
+		return "current config is unknown", nil
+	}
+	state, err := requireAppliedStack(home, spec.id, name)
+	if err != nil {
+		return "", err
+	}
+	configChanges, baseChanges, err := stackPending(home, spec, state, config)
+	if err != nil {
+		return "", err
+	}
+	var marks []string
+	if len(configChanges) > 0 {
+		marks = append(marks, "current config changed")
+	}
+	if len(baseChanges) > 0 {
+		marks = append(marks, "base changed")
+	}
+	if len(marks) == 0 {
+		return name, nil
+	}
+	return name + " (" + strings.Join(marks, ", ") + ")", nil
+}
+
+func stackSwitch(home string, spec switchClientSpec, config SwitchConfig) (string, error) {
+	if spec.id == "claude" {
+		if err := refuseNonRegular(filepath.Join(home, spec.liveDir, "settings.json")); err != nil {
+			return "", err
+		}
+	}
+	if err := stackEnter(home, spec); err != nil {
+		return "", err
+	}
+	if _, err := os.Stat(config.Dir); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return "", &SwitchFailure{Code: 1, Text: "error: config file not found: " + config.Dir}
+		}
+		return "", err
+	}
+	if err := refuseGrokRunning(home, spec); err != nil {
+		return "", err
+	}
+	state, err := loadStackState(home, spec.id)
+	if err != nil && (!errors.Is(err, os.ErrNotExist) || readBaselineName(home, spec.id) != "") {
+		return "", noStackRecord()
+	}
+	if state.Name == "" && readBaselineName(home, spec.id) != "" {
+		return "", noStackRecord()
+	}
+	if state.Name == config.Name {
+		configChanges, baseChanges, err := stackPending(home, spec, state, config)
+		if err != nil {
+			return "", err
+		}
+		if len(configChanges)+len(baseChanges) > 0 {
+			return "", &SwitchAction{Kind: "review", Client: spec.id, Name: config.Name}
+		}
+		if err := stackSyncConfig(home, spec, config, &state); err != nil {
+			return "", err
+		}
+		if err := writeActive(home, spec.id, config.Name); err != nil {
+			return "", err
+		}
+		return "Already on " + config.Name + ".", nil
+	}
+	if state.Name != "" {
+		current, ok := findSwitchConfig(home, spec, state.Name)
+		if !ok {
+			// The saved config was deleted by hand. Its fields still count
+			// as written, so edits on top of them still need a decision.
+			current = SwitchConfig{Name: state.Name, Dir: switchConfigDir(home, spec.id, state.Name)}
+		}
+		configChanges, baseChanges, err := stackPending(home, spec, state, current)
+		if err != nil {
+			return "", err
+		}
+		if len(configChanges)+len(baseChanges) > 0 {
+			if !ok {
+				return "", &SwitchFailure{Code: 1, Text: "error: config " + state.Name + " is gone, and the live directory has unsaved changes. Run acm switch restore " + spec.id + " to drop those changes (the live files are backed up first), then switch."}
+			}
+			warnings, err := stackSaveWarnings(spec, current, configChanges)
+			if err != nil {
+				return "", err
+			}
+			return "", &SwitchAction{Kind: "review", Client: spec.id, Name: state.Name, Target: config.Name, SaveWarnings: warnings}
+		}
+	}
+	return stackPush(home, spec, config, state)
+}
+
+func stackSyncConfig(home string, spec switchClientSpec, config SwitchConfig, state *stackState) error {
+	fields, err := stackConfigFields(config.Dir, spec, state.customSet())
+	if err != nil {
+		return err
+	}
+	liveDir := filepath.Join(home, spec.liveDir)
+	changed := false
+	var items []stackValueWrite
+	for id, value := range state.Covered {
+		if _, ok := fields[id]; ok {
+			continue
+		}
+		items = append(items, stackValueWrite{filepath.Join(liveDir, fileOf(id)), fileOf(id), keyOf(id), value})
+		state.Seen[id] = value
+		delete(state.Covered, id)
+		changed = true
+	}
+	for id, value := range fields {
+		current, ok := state.Seen[id]
+		if ok && current == value {
+			continue
+		}
+		if _, covered := state.Covered[id]; !covered {
+			base := deletedAccountKey
+			if ok {
+				base = current
+			}
+			state.Covered[id] = base
+		}
+		items = append(items, stackValueWrite{filepath.Join(liveDir, fileOf(id)), fileOf(id), keyOf(id), value})
+		state.Seen[id] = value
+		changed = true
+	}
+	if err := stackWriteValues(items); err != nil {
+		return err
+	}
+	if changed {
+		return saveStackState(home, spec.id, *state)
+	}
+	return nil
+}
+
+func fileOf(id string) string {
+	file, _, _ := strings.Cut(id, "\x00")
+	return file
+}
+
+func keyOf(id string) string {
+	_, key, _ := strings.Cut(id, "\x00")
+	return key
+}
+
+func stackPush(home string, spec switchClientSpec, config SwitchConfig, state stackState) (string, error) {
+	custom := state.customSet()
+	liveDir := filepath.Join(home, spec.liveDir)
+	if err := os.MkdirAll(liveDir, 0o700); err != nil {
+		return "", err
+	}
+	next := stackState{Name: config.Name, Covered: map[string]string{}, Seen: map[string]string{}, Custom: append([]string{}, state.Custom...)}
+	writes := map[string]map[string]string{}
+	if state.Name != "" {
+		for id, value := range state.Covered {
+			file, key, _ := strings.Cut(id, "\x00")
+			if writes[file] == nil {
+				writes[file] = map[string]string{}
+			}
+			writes[file][key] = value
+		}
+	}
+	fields, err := stackConfigFields(config.Dir, spec, custom)
+	if err != nil {
+		return "", err
+	}
+	live, err := stackLive(home, spec, custom)
+	if err != nil {
+		return "", err
+	}
+	for id, value := range fields {
+		file, key, _ := strings.Cut(id, "\x00")
+		current, ok := live[id]
+		if !ok {
+			current = deletedAccountKey
+		}
+		if writes[file] != nil {
+			if restored, ok := writes[file][key]; ok {
+				current = restored
+			}
+		}
+		next.Covered[id] = current
+		if writes[file] == nil {
+			writes[file] = map[string]string{}
+		}
+		writes[file][key] = value
+	}
+	// A Codex config that does not set openai_base_url must not leave a relay
+	// endpoint on the live file (a ChatGPT token would be sent there). The
+	// value it replaces stays in Covered, so removing this config writes the
+	// base endpoint back. Other unset account fields still stay as base.
+	if spec.id == "codex" {
+		id := accountKeyID("config.toml", "openai_base_url")
+		if _, set := fields[id]; !set {
+			effective := deletedAccountKey
+			if value, ok := live[id]; ok {
+				effective = value
+			}
+			if restored, ok := writes["config.toml"]["openai_base_url"]; ok {
+				effective = restored
+			}
+			if effective != deletedAccountKey {
+				next.Covered[id] = effective
+				if writes["config.toml"] == nil {
+					writes["config.toml"] = map[string]string{}
+				}
+				writes["config.toml"]["openai_base_url"] = deletedAccountKey
+			}
+		}
+	}
+	paths := make([]string, 0, len(spec.files)+1)
+	for _, file := range spec.files {
+		paths = append(paths, filepath.Join(liveDir, file))
+	}
+	if spec.id == "codex" {
+		paths = append(paths, filepath.Join(liveDir, ".mode"))
+	}
+	backup, err := prepareSwitchReplacement(home, spec, paths)
+	if err != nil {
+		return "", err
+	}
+	preimage := map[string]string{}
+	before := map[string]string{}
+	for _, path := range paths {
+		data, err := readAccountFile(path, false)
+		if err != nil {
+			return "", err
+		}
+		preimage[path] = stackBytesHash(data)
+		before[path] = string(data)
+	}
+	projected := map[string][]byte{}
+	for _, file := range spec.files {
+		path := filepath.Join(liveDir, file)
+		if len(writes[file]) == 0 {
+			continue
+		}
+		data, err := projectStackFile(path, file, writes[file])
+		if err != nil {
+			return "", err
+		}
+		projected[path] = data
+	}
+	snap, err := snapshotSwitchFiles(paths)
+	if err != nil {
+		return "", err
+	}
+	journal := stackJournal{Preimage: preimage, Next: next, Files: map[string]string{}, Before: before}
+	for path, data := range projected {
+		journal.Files[path] = string(data)
+	}
+	if spec.id == "codex" {
+		journal.Files[filepath.Join(liveDir, ".mode")] = config.Name + "\n"
+	}
+	if err := writeStackJournal(home, spec.id, journal); err != nil {
+		return "", err
+	}
+	if spec.id == "claude" {
+		if err := refuseNonRegular(filepath.Join(liveDir, "settings.json")); err != nil {
+			return "", err
+		}
+		if current, readErr := os.ReadFile(filepath.Join(liveDir, "settings.json")); readErr == nil {
+			if _, err := backupClaudeSettings(home, current); err != nil {
+				return "", err
+			}
+		}
+	}
+	for _, file := range spec.files {
+		path := filepath.Join(liveDir, file)
+		data, ok := projected[path]
+		if !ok {
+			continue
+		}
+		if err := writeStackBytes(path, data); err != nil {
+			if restoreErr := restoreSwitchFiles(snap); restoreErr != nil {
+				return "", restoreErr
+			}
+			return "", err
+		}
+	}
+	if spec.id == "codex" {
+		if err := writeSwitchFile(filepath.Join(liveDir, ".mode"), []byte(config.Name+"\n"), 0o600); err != nil {
+			if restoreErr := restoreSwitchFiles(snap); restoreErr != nil {
+				return "", restoreErr
+			}
+			return "", err
+		}
+	}
+	fresh, err := stackLive(home, spec, custom)
+	if err != nil {
+		return "", err
+	}
+	next.Seen = fresh
+	if err := saveStackState(home, spec.id, next); err != nil {
+		if restoreErr := restoreSwitchFiles(snap); restoreErr != nil {
+			return "", restoreErr
+		}
+		return "", err
+	}
+	if err := removeStackJournal(home, spec.id); err != nil {
+		return "", err
+	}
+	return noteBackup(switchedLine(spec, config), backup), nil
+}
+
+func projectStackFile(path, file string, updates map[string]string) ([]byte, error) {
+	if len(updates) == 0 {
+		return readAccountFile(path, false)
+	}
+	if raw, ok := updates[stackWholeKey]; ok {
+		// TOML may have a whole-file preimage from an older stack alongside
+		// keys set by the next profile.
+		if file == "config.toml" && len(updates) > 1 {
+			return projectStackKeys(path, file, stackWholeBytes(raw), updates)
+		}
+		return stackWholeBytes(raw), nil
+	}
+	live, err := readAccountFile(path, false)
+	if err != nil {
+		return nil, err
+	}
+	return projectStackKeys(path, file, live, updates)
+}
+
+func stackWholeBytes(raw string) []byte {
+	if raw == deletedAccountKey {
+		return nil
+	}
+	return []byte(raw)
+}
+
+func projectStackKeys(path, file string, live []byte, updates map[string]string) ([]byte, error) {
+	writes := map[string]string{}
+	var deletes []string
+	for key, value := range updates {
+		if key == stackWholeKey {
+			continue
+		}
+		if value == deletedAccountKey {
+			deletes = append(deletes, key)
+			continue
+		}
+		writes[key] = value
+	}
+	data, err := renderAccountDoc(file, live, writes, deletes)
+	if err != nil {
+		return nil, tomlWriteFailure(path, err)
+	}
+	return data, nil
+}
+
+func writeStackBytes(path string, data []byte) error {
+	if len(data) == 0 {
+		err := os.Remove(path)
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return err
+	}
+	return writeClientFile(path, data)
+}
+
+func stackFileHash(path string) (string, error) {
+	data, err := readAccountFile(path, false)
+	if err != nil {
+		return "", err
+	}
+	return stackBytesHash(data), nil
+}
+
+func stackBytesHash(data []byte) string {
+	sum := sha256.Sum256(data)
+	return hex.EncodeToString(sum[:])
+}
+
+func writeStackJournal(home, client string, journal stackJournal) error {
+	dir := filepath.Join(switchAppliedDir(home, client), stackJournalDir)
+	if err := os.MkdirAll(filepath.Dir(dir), 0o700); err != nil {
+		return err
+	}
+	data, err := json.MarshalIndent(journal, "", "  ")
+	if err != nil {
+		return err
+	}
+	return writeFileAtomic(dir+".json", append(data, '\n'), 0o600)
+}
+
+func removeStackJournal(home, client string) error {
+	err := os.Remove(filepath.Join(switchAppliedDir(home, client), stackJournalDir+".json"))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	return err
+}
+
+func readStackJournal(home, client string) (stackJournal, error) {
+	path := filepath.Join(switchAppliedDir(home, client), stackJournalDir+".json")
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return stackJournal{}, err
+	}
+	var journal stackJournal
+	if err := json.Unmarshal(data, &journal); err != nil {
+		return stackJournal{}, brokenJournalFailure(home, client, path)
+	}
+	return journal, nil
+}
+
+// brokenJournalFailure names the way out when the journal itself cannot be
+// read: nothing can tell which files it was writing, so the user checks the
+// directory, moves the journal aside, and restores the recorded state.
+func brokenJournalFailure(home, client, path string) error {
+	live := filepath.Join(home, "."+client)
+	if spec, ok := switchSpec(client); ok {
+		live = filepath.Join(home, spec.liveDir)
+	}
+	backups := filepath.Join(home, ".acm", "backups", "switch", client)
+	return &SwitchFailure{Code: 1, Text: "error: cannot read switch journal " + path + " (it may be damaged). Nothing was changed. Check " + live + " (files from before the switch are in " + backups + "). Then move the journal aside: mv " + path + " " + path + ".broken, and run acm switch restore " + client + " to return to the last recorded state (the live files are backed up first)."}
+}
+
+// unfinishedSwitch is the one way out named by every command that finds an
+// interrupted switch it cannot finish: restore puts the directory back to the
+// state recorded before the switch.
+func unfinishedSwitch(client string) error {
+	return &SwitchFailure{Code: 1, Text: "error: the last switch did not finish, and the directory does not match the record. Nothing was overwritten. Run acm switch restore " + client + " to return to the state before that switch (the live files are backed up first)."}
+}
+
+const (
+	journalSame = iota
+	journalReached
+	journalBroken
+)
+
+// classifyStackJournal judges an interrupted switch file by file. When every
+// file is still as before, nothing was written. When every file is either as
+// before or as the switch writes it, the switch can be finished. Only a file
+// that is neither (changed after the switch stopped) makes it broken.
+func classifyStackJournal(journal stackJournal) (int, error) {
+	same := true
+	for filePath, sum := range journal.Preimage {
+		got, err := stackFileHash(filePath)
+		if err != nil {
+			return 0, err
+		}
+		if got == sum {
+			continue
+		}
+		same = false
+		data, ok := journal.Files[filePath]
+		if !ok || got != stackBytesHash([]byte(data)) {
+			return journalBroken, nil
+		}
+	}
+	if same {
+		return journalSame, nil
+	}
+	return journalReached, nil
+}
+
+// stackEnter runs before any command reads or writes the applied record: it
+// finishes an interrupted switch or removal, then takes in credentials the
+// client refreshed for the same account.
+func stackEnter(home string, spec switchClientSpec) error {
+	if err := removeSwitchTemps(home, spec); err != nil {
+		return err
+	}
+	if err := settleStackJournal(home, spec); err != nil {
+		return err
+	}
+	if err := stackAdoptLegacy(home, spec); err != nil {
+		return err
+	}
+	return stackAbsorbRefresh(home, spec)
+}
+
+// stackAdoptLegacy builds the record for a client last switched by a version
+// that kept only active.json (or the name file). That version replaced the
+// account files with the config's, so every field the config sets is recorded
+// as covering nothing: switching away deletes it, as the old full replacement
+// did, instead of keeping it as base. A field whose live value differs from
+// the saved config, either way, is an unsaved edit of that config.
+func stackAdoptLegacy(home string, spec switchClientSpec) error {
+	_, err := os.Stat(filepath.Join(switchAppliedDir(home, spec.id), stackStateFile))
+	if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	name := readBaselineName(home, spec.id)
+	if name == "" {
+		name = readActiveName(home, spec.id)
+	}
+	if name == "" {
+		return nil
+	}
+	config, ok := findSwitchConfig(home, spec, name)
+	if !ok {
+		return legacyConfigMissing(home, spec.id, name)
+	}
+	if err := writeBackRefreshedAccount(home, spec); err != nil {
+		return err
+	}
+	fields, err := stackConfigFields(config.Dir, spec, nil)
+	if err != nil {
+		return err
+	}
+	live, err := stackLive(home, spec, nil)
+	if err != nil {
+		return err
+	}
+	seen := make(map[string]string, len(live))
+	for id, value := range live {
+		seen[id] = value
+	}
+	state := stackState{Name: name, Covered: map[string]string{}, Seen: seen, Adopted: true}
+	for id, saved := range fields {
+		state.Covered[id] = deletedAccountKey
+		liveValue, ok := live[id]
+		if !ok {
+			liveValue = deletedAccountKey
+		}
+		if liveValue != saved {
+			state.Seen[id] = saved
+		}
+	}
+	for id := range live {
+		if _, set := fields[id]; set || !adoptedAccountField(spec, id) {
+			continue
+		}
+		state.Covered[id] = deletedAccountKey
+		state.Seen[id] = deletedAccountKey
+		state.Extra = append(state.Extra, id)
+	}
+	sort.Strings(state.Extra)
+	return saveStackState(home, spec.id, state)
+}
+
+// adoptedAccountField reports an account field or a whole tracked file.
+func adoptedAccountField(spec switchClientSpec, id string) bool {
+	file, key := fileOf(id), keyOf(id)
+	if !containsString(spec.files, file) {
+		return false
+	}
+	if key == stackWholeKey {
+		return stackWholeFile(spec.id, file)
+	}
+	return stackListedKey(spec.id, file, key, nil)
+}
+
+const legacyMissingPrefix = "error: config recorded by an older version"
+
+func legacyConfigMissing(home, client, name string) error {
+	return &SwitchFailure{Code: 1, Text: legacyMissingPrefix + " " + name + " is gone, so which fields belong to it is unknown. Nothing was changed. If " + filepath.Join(home, ".acm", "configs", client, name) + " can be restored, put it back and retry. If the live files should stay as the base, delete the \"" + client + "\" entry from " + filepath.Join(home, ".acm", switchActiveFile) + " and retry."}
+}
+
+func isLegacyConfigMissing(err error) bool {
+	var failure *SwitchFailure
+	return errors.As(err, &failure) && strings.HasPrefix(failure.Text, legacyMissingPrefix)
+}
+
+func settleStackJournal(home string, spec switchClientSpec) error {
+	journal, err := readStackJournal(home, spec.id)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if journal.Remove != "" {
+		return recoverStackRemoval(home, spec, journal)
+	}
+	if journal.RenameTo != "" {
+		return recoverStackRename(home, spec, journal)
+	}
+	kind, err := classifyStackJournal(journal)
+	if err != nil {
+		return err
+	}
+	switch kind {
+	case journalSame:
+		return removeStackJournal(home, spec.id)
+	case journalReached:
+		if journal.Next.Name != "" {
+			if _, ok := findSwitchConfig(home, spec, journal.Next.Name); !ok {
+				return unfinishedSwitch(spec.id)
+			}
+		}
+		// Write the files the switch had not reached yet.
+		for _, path := range sortedKeys(journal.Files) {
+			data := []byte(journal.Files[path])
+			got, err := stackFileHash(path)
+			if err != nil {
+				return err
+			}
+			if got == stackBytesHash(data) {
+				continue
+			}
+			if err := writeStackBytes(path, data); err != nil {
+				return err
+			}
+		}
+		fresh, err := stackLive(home, spec, journal.Next.customSet())
+		if err != nil {
+			return err
+		}
+		journal.Next.Seen = fresh
+		if err := saveStackState(home, spec.id, journal.Next); err != nil {
+			return err
+		}
+		return removeStackJournal(home, spec.id)
+	default:
+		return unfinishedSwitch(spec.id)
+	}
+}
+
+// brokenStackJournal returns the switch journal that settle refuses.
+func brokenStackJournal(home string, spec switchClientSpec) (stackJournal, bool, error) {
+	journal, err := readStackJournal(home, spec.id)
+	if errors.Is(err, os.ErrNotExist) {
+		return stackJournal{}, false, nil
+	}
+	if err != nil || journal.Remove != "" {
+		return stackJournal{}, false, err
+	}
+	kind, err := classifyStackJournal(journal)
+	if err != nil {
+		return stackJournal{}, false, err
+	}
+	if kind == journalSame {
+		return stackJournal{}, false, nil
+	}
+	if kind == journalReached && (journal.Next.Name == "" || stackConfigExists(home, spec, journal.Next.Name)) {
+		return stackJournal{}, false, nil
+	}
+	return journal, true, nil
+}
+
+func stackConfigExists(home string, spec switchClientSpec, name string) bool {
+	_, ok := findSwitchConfig(home, spec, name)
+	return ok
+}
+
+// stackJournalFiles lists the files an interrupted switch would put back and
+// whether each differs from the directory now.
+func stackJournalRollback(journal stackJournal) (map[string][]byte, error) {
+	out := map[string][]byte{}
+	for path, before := range journal.Before {
+		got, err := stackFileHash(path)
+		if err != nil {
+			return nil, err
+		}
+		if got != stackBytesHash([]byte(before)) {
+			out[path] = []byte(before)
+		}
+	}
+	return out, nil
+}
+
+// stackRecoverSwitch puts the directory back to the state before an
+// interrupted switch and drops the journal. The record (stack.json) was not
+// yet replaced, so it describes that state.
+func stackRecoverSwitch(home string, spec switchClientSpec, journal stackJournal) (string, error) {
+	if err := refuseGrokRunning(home, spec); err != nil {
+		return "", err
+	}
+	if journal.Before == nil {
+		// Journals written before the pre-switch copy was kept: put the
+		// recorded values back key by key.
+		state, err := loadStackState(home, spec.id)
+		if err != nil || state.Name == "" {
+			return "", &SwitchFailure{Code: 1, Text: "error: the last switch did not finish, and there is no record from before it. Check " + filepath.Join(home, spec.liveDir) + ", then delete " + filepath.Join(switchAppliedDir(home, spec.id), stackJournalDir+".json") + "."}
+		}
+		backup, err := stackWriteSeen(home, spec, state)
+		if err != nil {
+			return "", err
+		}
+		return backup, removeStackJournal(home, spec.id)
+	}
+	writes, err := stackJournalRollback(journal)
+	if err != nil {
+		return "", err
+	}
+	paths := sortedKeys(writes)
+	backup, err := backupLiveSwitchFiles(home, spec.id, paths)
+	if err != nil {
+		return "", err
+	}
+	for _, path := range paths {
+		if err := writeStackBytes(path, writes[path]); err != nil {
+			return "", err
+		}
+	}
+	return backup, removeStackJournal(home, spec.id)
+}
+
+// stackWriteSeen writes every recorded value whose live value differs.
+func stackWriteSeen(home string, spec switchClientSpec, state stackState) (string, error) {
+	live, err := stackLive(home, spec, state.customSet())
+	if err != nil {
+		return "", err
+	}
+	var changes []accountChange
+	for _, change := range stackChanges(state.Seen, live) {
+		if !containsString(state.Released, change.id()) {
+			changes = append(changes, change)
+		}
+	}
+	return stackWriteChanges(home, spec, changes)
+}
+
+// stackWriteChanges puts each change's From value back on the live files,
+// after copying the files it touches to backups/switch.
+func stackWriteChanges(home string, spec switchClientSpec, changes []accountChange) (string, error) {
+	if len(changes) == 0 {
+		return "", nil
+	}
+	if err := refuseGrokRunning(home, spec); err != nil {
+		return "", err
+	}
+	liveDir := filepath.Join(home, spec.liveDir)
+	var paths []string
+	for _, change := range changes {
+		path := filepath.Join(liveDir, change.File)
+		if !containsString(paths, path) {
+			paths = append(paths, path)
+		}
+	}
+	backup, err := backupLiveSwitchFiles(home, spec.id, paths)
+	if err != nil {
+		return "", err
+	}
+	var items []stackValueWrite
+	for _, change := range changes {
+		items = append(items, stackValueWrite{filepath.Join(liveDir, change.File), change.File, change.Key, change.From})
+	}
+	if err := stackWriteValues(items); err != nil {
+		return "", err
+	}
+	return backup, nil
+}
+
+func refuseGrokRunning(home string, spec switchClientSpec) error {
+	if spec.id != "grok" {
+		return nil
+	}
+	if _, err := os.Lstat(filepath.Join(home, spec.liveDir, "auth.json.lock")); err == nil {
+		return &SwitchFailure{Code: 1, Text: "error: Grok is running (auth.json.lock). Quit Grok and retry."}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return nil
+}
+
+func stackRemove(home string, spec switchClientSpec, config SwitchConfig, state stackState) error {
+	if err := refuseGrokRunning(home, spec); err != nil {
+		return err
+	}
+	configChanges, baseChanges, err := stackPending(home, spec, state, config)
+	if err != nil {
+		return err
+	}
+	if len(configChanges)+len(baseChanges) > 0 {
+		return unsavedStackChanges()
+	}
+
+	staged := stagedStackConfig(config.Dir)
+	if _, err := os.Lstat(staged); !errors.Is(err, os.ErrNotExist) {
+		return &SwitchFailure{Code: 1, Text: "error: the last delete did not finish, so the current config cannot be staged."}
+	}
+
+	writes := map[string]map[string]string{}
+	// A config adopted from a pre-stack record covered every field with
+	// "did not exist". Putting that back would delete the live account.
+	// Leave the files, and say so afterwards.
+	if !state.Adopted {
+		for id, value := range state.Covered {
+			file, key := fileOf(id), keyOf(id)
+			if key == "" || !containsString(spec.files, file) {
+				return noStackRecord()
+			}
+			if writes[file] == nil {
+				writes[file] = map[string]string{}
+			}
+			writes[file][key] = value
+		}
+	}
+	configHash, err := hashConfigDir(config.Dir)
+	if err != nil {
+		return err
+	}
+	journal := stackJournal{Remove: config.Name, Preimage: map[string]string{}, Files: map[string]string{}, KeepLive: state.Adopted, Config: configHash}
+	var paths []string
+	for _, file := range spec.files {
+		if len(writes[file]) == 0 {
+			continue
+		}
+		path := filepath.Join(home, spec.liveDir, file)
+		projected, err := projectStackFile(path, file, writes[file])
+		if err != nil {
+			return err
+		}
+		before, err := stackFileHash(path)
+		if err != nil {
+			return err
+		}
+		if before == stackBytesHash(projected) {
+			continue
+		}
+		journal.Preimage[path] = before
+		journal.Files[path] = string(projected)
+		paths = append(paths, path)
+	}
+	metadata := stackRemovalMetadata(home, spec.id)
+	snapshots, err := snapshotSwitchFiles(append(paths, metadata...))
+	if err != nil {
+		return err
+	}
+	if _, err := backupLiveSwitchFiles(home, spec.id, paths); err != nil {
+		return err
+	}
+	if err := writeStackJournal(home, spec.id, journal); err != nil {
+		return err
+	}
+	moved, err := applyStackRemoval(home, spec, journal)
+	if err != nil {
+		var renameErr error
+		if moved {
+			renameErr = os.Rename(staged, config.Dir)
+		}
+		if rollbackErr := errors.Join(renameErr, restoreSwitchFiles(snapshots)); rollbackErr != nil {
+			return errors.Join(err, rollbackErr)
+		}
+		return errors.Join(err, removeStackJournal(home, spec.id))
+	}
+	return finishStackRemoval(home, spec.id, staged, journal.KeepLive)
+}
+
+func stackRemovalMetadata(home, client string) []string {
+	dir := switchAppliedDir(home, client)
+	return []string{
+		filepath.Join(dir, stackStateFile),
+		filepath.Join(dir, switchBaselineName),
+		filepath.Join(home, ".acm", switchActiveFile),
+	}
+}
+
+func stagedStackConfig(dir string) string {
+	return filepath.Join(filepath.Dir(dir), ".remove-"+filepath.Base(dir))
+}
+
+func applyStackRemoval(home string, spec switchClientSpec, journal stackJournal) (moved bool, err error) {
+	for _, path := range sortedKeys(journal.Files) {
+		data := []byte(journal.Files[path])
+		if err := writeStackBytes(path, data); err != nil {
+			return false, err
+		}
+	}
+	metadata := stackRemovalMetadata(home, spec.id)
+	for _, path := range metadata[:2] {
+		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return false, err
+		}
+	}
+	dir := switchConfigDir(home, spec.id, journal.Remove)
+	err = os.Rename(dir, stagedStackConfig(dir))
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return false, err
+	}
+	return err == nil, clearActive(home, spec.id, journal.Remove)
+}
+
+const stackDetachedFile = "detached"
+
+func markStackDetached(home, client string) error {
+	return writePrivateFile(filepath.Join(switchAppliedDir(home, client), stackDetachedFile), []byte("1\n"))
+}
+
+func stackIsDetached(home, client string) bool {
+	_, err := os.Stat(filepath.Join(switchAppliedDir(home, client), stackDetachedFile))
+	return err == nil
+}
+
+func clearStackDetached(home, client string) {
+	_ = os.Remove(filepath.Join(switchAppliedDir(home, client), stackDetachedFile))
+}
+
+// removeSwitchTemps deletes leftover atomic-write files (.acm-*) in the client
+// directory and its applied record. It does not recurse and does not touch
+// other names.
+func removeSwitchTemps(home string, spec switchClientSpec) error {
+	dirs := []string{filepath.Join(home, spec.liveDir), switchAppliedDir(home, spec.id)}
+	for _, dir := range dirs {
+		entries, err := os.ReadDir(dir)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		for _, entry := range entries {
+			if !strings.HasPrefix(entry.Name(), ".acm-") {
+				continue
+			}
+			info, err := entry.Info()
+			if err != nil {
+				return err
+			}
+			if !info.Mode().IsRegular() {
+				continue
+			}
+			if err := os.Remove(filepath.Join(dir, entry.Name())); err != nil && !errors.Is(err, os.ErrNotExist) {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func finishStackRemoval(home, client, staged string, keepLive bool) error {
+	if err := os.RemoveAll(staged); err != nil {
+		return err
+	}
+	if keepLive {
+		if err := markStackDetached(home, client); err != nil {
+			return err
+		}
+	}
+	return removeStackJournal(home, client)
+}
+
+func recoverStackRemoval(home string, spec switchClientSpec, journal stackJournal) error {
+	if ValidateScopedName("config", journal.Remove) != nil || ignoredSwitchConfigName(journal.Remove) {
+		return &SwitchFailure{Code: 1, Text: "error: the last delete record is invalid."}
+	}
+	for path, data := range journal.Files {
+		liveDir := filepath.Join(home, spec.liveDir)
+		if filepath.Dir(path) != liveDir || !containsString(spec.files, filepath.Base(path)) {
+			return &SwitchFailure{Code: 1, Text: "error: the last delete record is invalid."}
+		}
+		got, err := stackFileHash(path)
+		if err != nil {
+			return err
+		}
+		if got == stackBytesHash([]byte(data)) {
+			delete(journal.Files, path)
+			continue
+		}
+		if got != journal.Preimage[path] {
+			return &SwitchFailure{Code: 1, Text: "error: the last delete did not finish, and the directory does not match the record. Nothing was overwritten. Run acm switch restore " + spec.id + " to return to the state before that switch (the live files are backed up first), or, after you have checked, delete " + filepath.Join(switchAppliedDir(home, spec.id), stackJournalDir+".json") + "."}
+		}
+	}
+	dir := switchConfigDir(home, spec.id, journal.Remove)
+	staged := stagedStackConfig(dir)
+	stagedExists := pathIsDir(staged)
+	nameExists := pathIsDir(dir)
+	sameConfig := false
+	if nameExists && !stagedExists {
+		if journal.Config != "" {
+			got, err := hashConfigDir(dir)
+			if err != nil {
+				return err
+			}
+			sameConfig = got == journal.Config
+		} else {
+			// A journal from before directories were hashed is still the
+			// original removal while the applied record has not been cleared.
+			// Once that record is gone, a same-named directory is a later config.
+			_, err := os.Stat(filepath.Join(switchAppliedDir(home, spec.id), stackStateFile))
+			sameConfig = err == nil
+		}
+	}
+	// The staged directory is the original config. A same-named directory next
+	// to it was created later. A directory with no staged copy is the original
+	// only when it matches the journal; otherwise it is a new config and the
+	// journal is stale.
+	if (stagedExists && nameExists) || (nameExists && !sameConfig) || (!stagedExists && !nameExists && !sameConfig) {
+		if err := writeRemovalFiles(journal); err != nil {
+			return err
+		}
+		// The removal itself went through. A removal that kept the live
+		// account still leaves the client as base modified, unless a later
+		// switch has written a new record since.
+		keepLive := journal.KeepLive
+		if _, err := os.Stat(filepath.Join(switchAppliedDir(home, spec.id), stackStateFile)); err == nil {
+			keepLive = false
+		}
+		return finishStackRemoval(home, spec.id, staged, keepLive)
+	}
+	if _, err := applyStackRemoval(home, spec, journal); err != nil {
+		return err
+	}
+	return finishStackRemoval(home, spec.id, staged, journal.KeepLive)
+}
+
+func writeRemovalFiles(journal stackJournal) error {
+	for path, data := range journal.Files {
+		if err := writeStackBytes(path, []byte(data)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func pathIsDir(path string) bool {
+	info, err := os.Lstat(path)
+	return err == nil && info.IsDir()
+}
+
+func recoverStackRename(home string, spec switchClientSpec, journal stackJournal) error {
+	if ValidateScopedName("config", journal.RenameFrom) != nil || ValidateScopedName("config", journal.RenameTo) != nil || reservedSwitchName(journal.RenameTo) {
+		return &SwitchFailure{Code: 1, Text: "error: the last rename record is invalid."}
+	}
+	oldDir := switchConfigDir(home, spec.id, journal.RenameFrom)
+	newDir := switchConfigDir(home, spec.id, journal.RenameTo)
+	oldExists := pathIsDir(oldDir)
+	newExists := pathIsDir(newDir)
+	switch {
+	case oldExists && !newExists:
+		if err := os.Rename(oldDir, newDir); err != nil {
+			return err
+		}
+	case newExists && !oldExists:
+	default:
+		return &SwitchFailure{Code: 1, Text: "error: the last rename did not finish, and the directory does not match the record. Nothing was overwritten."}
+	}
+	return finishStackRename(home, spec, journal)
+}
+
+func finishStackRename(home string, spec switchClientSpec, journal stackJournal) error {
+	if journal.Current {
+		state, err := loadStackState(home, spec.id)
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		switch state.Name {
+		case journal.RenameFrom:
+			state.Name = journal.RenameTo
+			if err := writeStackState(home, spec.id, state, false); err != nil {
+				return err
+			}
+		case journal.RenameTo:
+		default:
+			if state.Name != "" {
+				return &SwitchFailure{Code: 1, Text: "error: the last rename did not finish, and the directory does not match the record. Nothing was overwritten."}
+			}
+		}
+		if readActiveName(home, spec.id) == journal.RenameFrom {
+			if err := writeActive(home, spec.id, journal.RenameTo); err != nil {
+				return err
+			}
+		}
+		if spec.id == "codex" {
+			mode := filepath.Join(home, spec.liveDir, ".mode")
+			if _, err := os.Lstat(mode); err == nil || errors.Is(err, os.ErrNotExist) {
+				if err := writeSwitchFile(mode, []byte(journal.RenameTo+"\n"), 0o600); err != nil {
+					return err
+				}
+			} else if err != nil {
+				return err
+			}
+		}
+	}
+	return removeStackJournal(home, spec.id)
+}
+
+func hashConfigDir(dir string) (string, error) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return "", err
+	}
+	var names []string
+	for _, entry := range entries {
+		info, err := entry.Info()
+		if err != nil {
+			return "", err
+		}
+		if !info.Mode().IsRegular() {
+			continue
+		}
+		names = append(names, entry.Name())
+	}
+	sort.Strings(names)
+	hash := sha256.New()
+	for _, name := range names {
+		data, err := os.ReadFile(filepath.Join(dir, name))
+		if err != nil {
+			return "", err
+		}
+		hash.Write([]byte(name))
+		hash.Write([]byte{0})
+		hash.Write(data)
+		hash.Write([]byte{0})
+	}
+	return hex.EncodeToString(hash.Sum(nil)), nil
+}
+
+func stackSave(home string, spec switchClientSpec, config SwitchConfig, saveConfig, saveBase bool) error {
+	state, err := requireAppliedStack(home, spec.id, config.Name)
+	if err != nil {
+		return err
+	}
+	configChanges, baseChanges, err := stackPending(home, spec, state, config)
+	if err != nil {
+		return err
+	}
+	if saveConfig {
+		for _, change := range configChanges {
+			if _, covered := state.Covered[change.id()]; covered && change.To == deletedAccountKey {
+				// Dropping a field from the config puts the base back live.
+				if err := refuseGrokRunning(home, spec); err != nil {
+					return err
+				}
+				break
+			}
+		}
+		if err := stackCommitConfig(home, spec, config, state, configChanges); err != nil {
+			return err
+		}
+		for _, change := range configChanges {
+			state.Extra = removeStackFieldID(state.Extra, change.id())
+		}
+	}
+	if saveBase {
+		for _, change := range baseChanges {
+			state.Seen[change.id()] = change.To
+		}
+	}
+	return saveStackState(home, spec.id, state)
+}
+
+func stackSaveWarnings(spec switchClientSpec, config SwitchConfig, changes []accountChange) ([]string, error) {
+	var warnings []string
+	for _, change := range changes {
+		if change.Key != stackWholeKey || !stackWholeFile(spec.id, change.File) {
+			continue
+		}
+		data, err := readAccountFile(filepath.Join(config.Dir, change.File), false)
+		if err != nil {
+			return nil, err
+		}
+		saved, savedOK := jsonObject(data)
+		live, liveOK := jsonObject([]byte(change.To))
+		if len(data) > 0 && (!savedOK || !liveOK || missingJSONKeys(saved, live)) {
+			warnings = append(warnings, "note: "+change.File+" is replaced as a whole file. Fields the live copy is missing will be dropped from the current config.")
+		}
+	}
+	return warnings, nil
+}
+
+func missingJSONKeys(saved, live map[string]any) bool {
+	for key, value := range saved {
+		current, ok := live[key]
+		if !ok {
+			return true
+		}
+		if nested, ok := value.(map[string]any); ok {
+			liveNested, _ := current.(map[string]any)
+			if missingJSONKeys(nested, liveNested) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func stackCommitConfig(home string, spec switchClientSpec, config SwitchConfig, state stackState, changes []accountChange) error {
+	var items []stackValueWrite
+	for _, change := range changes {
+		id := change.id()
+		configPath := filepath.Join(config.Dir, change.File)
+		if change.To == deletedAccountKey {
+			if base, ok := state.Covered[id]; ok {
+				items = append(items,
+					stackValueWrite{configPath, change.File, change.Key, deletedAccountKey},
+					stackValueWrite{filepath.Join(home, spec.liveDir, change.File), change.File, change.Key, base})
+				delete(state.Covered, id)
+				state.Seen[id] = base
+				continue
+			}
+		}
+		items = append(items, stackValueWrite{configPath, change.File, change.Key, change.To})
+		state.Seen[id] = change.To
+	}
+	return stackWriteValues(items)
+}
+
+func stackRestore(home string, spec switchClientSpec, config SwitchConfig) (string, error) {
+	state, err := requireAppliedStack(home, spec.id, config.Name)
+	if err != nil {
+		return "", err
+	}
+	configChanges, baseChanges, err := stackPending(home, spec, state, config)
+	if err != nil {
+		return "", err
+	}
+	backup, err := stackWriteChanges(home, spec, append(configChanges, baseChanges...))
+	if err != nil {
+		return "", err
+	}
+	cleared := false
+	for _, change := range append(append([]accountChange{}, configChanges...), baseChanges...) {
+		if containsString(state.Extra, change.id()) {
+			state.Extra = removeStackFieldID(state.Extra, change.id())
+			cleared = true
+		}
+	}
+	if cleared {
+		if err := saveStackState(home, spec.id, state); err != nil {
+			return "", err
+		}
+	}
+	return backup, nil
+}
+
+type stackValueWrite struct {
+	path, file, key, value string
+}
+
+// stackWriteValues applies key writes in order, as stackWriteValue would one
+// by one, but renders every file in memory first and writes each file once
+// at the end. A refused TOML write leaves all files as they were.
+func stackWriteValues(items []stackValueWrite) error {
+	data := map[string][]byte{}
+	var order []string
+	for _, item := range items {
+		if _, ok := data[item.path]; !ok {
+			current, err := readAccountFile(item.path, false)
+			if err != nil {
+				return err
+			}
+			if current == nil {
+				current = []byte{}
+			}
+			data[item.path] = current
+			order = append(order, item.path)
+		}
+		if item.key == stackWholeKey {
+			data[item.path] = append([]byte{}, stackWholeBytes(item.value)...)
+			continue
+		}
+		out, err := projectStackKeys(item.path, item.file, data[item.path], map[string]string{item.key: item.value})
+		if err != nil {
+			return err
+		}
+		data[item.path] = append([]byte{}, out...)
+	}
+	for _, path := range order {
+		if err := writeStackBytes(path, data[path]); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func stackWriteLiveValue(dir, file, key, value string) error {
+	return stackWriteValue(filepath.Join(dir, file), file, key, value)
+}
+
+func stackWriteValue(path, file, key, value string) error {
+	if key == stackWholeKey {
+		if value == deletedAccountKey {
+			return writeStackBytes(path, nil)
+		}
+		return writeStackBytes(path, []byte(value))
+	}
+	updates := map[string]string{key: value}
+	data, err := projectStackFile(path, file, updates)
+	if err != nil {
+		return err
+	}
+	return writeStackBytes(path, data)
+}
+
+func stackEditCurrent(home string, spec switchClientSpec, config SwitchConfig, state stackState, before map[string]string, adopt bool) (string, error) {
+	if state.Name != config.Name {
+		return "updated " + spec.id + "/" + config.Name + "\nRun acm switch " + spec.id + " " + config.Name + " to use it.", nil
+	}
+	after, err := stackConfigFields(config.Dir, spec, state.customSet())
+	if err != nil {
+		return "", err
+	}
+	live, err := stackLive(home, spec, state.customSet())
+	if err != nil {
+		return "", err
+	}
+	var changed []string
+	for id, value := range after {
+		if before[id] != value {
+			changed = append(changed, id)
+		}
+	}
+	for id := range before {
+		if _, ok := after[id]; !ok {
+			changed = append(changed, id)
+		}
+	}
+	sort.Strings(changed)
+	var conflicts []accountChange
+	for _, id := range changed {
+		newValue, ok := after[id]
+		if !ok {
+			newValue = deletedAccountKey
+		}
+		liveValue, ok := live[id]
+		if !ok {
+			liveValue = deletedAccountKey
+		}
+		seenValue, ok := state.Seen[id]
+		if !ok {
+			seenValue = liveValue
+		}
+		_, wasSet := before[id]
+		if wasSet && liveValue != seenValue && liveValue != newValue && !adopt {
+			file, key, _ := strings.Cut(id, "\x00")
+			conflicts = append(conflicts, accountChange{File: file, Key: key, From: liveValue, To: newValue, Secret: secretAccountKey(key) || key == stackWholeKey})
+		}
+	}
+	if len(conflicts) > 0 {
+		return "", &SwitchAction{Kind: "edit", Client: spec.id, Name: config.Name, Groups: conflicts}
+	}
+	liveDir := filepath.Join(home, spec.liveDir)
+	var items []stackValueWrite
+	for _, id := range changed {
+		newValue, ok := after[id]
+		if !ok {
+			newValue = deletedAccountKey
+		}
+		file, key, _ := strings.Cut(id, "\x00")
+		liveValue, ok := live[id]
+		if !ok {
+			liveValue = deletedAccountKey
+		}
+		_, wasSet := before[id]
+		if !wasSet && newValue != deletedAccountKey {
+			state.Covered[id] = liveValue
+		}
+		if wasSet && newValue == deletedAccountKey {
+			if base, ok := state.Covered[id]; ok {
+				newValue = base
+				delete(state.Covered, id)
+			}
+		}
+		items = append(items, stackValueWrite{filepath.Join(liveDir, file), file, key, newValue})
+		state.Seen[id] = newValue
+	}
+	if err := stackWriteValues(items); err != nil {
+		return "", err
+	}
+	if err := saveStackState(home, spec.id, state); err != nil {
+		return "", err
+	}
+	return "updated " + spec.id + "/" + config.Name + "\n" + switchedLine(spec, config), nil
+}
+
+func fieldsOverlap(fileA, keyA, fileB, keyB string) bool {
+	if fileA != fileB || keyA == stackWholeKey || keyB == stackWholeKey {
+		return fileA == fileB && (keyA == keyB || keyA == stackWholeKey || keyB == stackWholeKey)
+	}
+	return keyA == keyB || strings.HasPrefix(keyA, keyB+".") || strings.HasPrefix(keyB, keyA+".")
+}
+
+func switchFieldPresent(home string, spec switchClientSpec, file, key string) bool {
+	dirs := []string{filepath.Join(home, spec.liveDir)}
+	if configs, err := listSwitchConfigs(home, spec); err == nil {
+		for _, config := range configs {
+			dirs = append(dirs, config.Dir)
+		}
+	}
+	for _, dir := range dirs {
+		data, err := readAccountFile(filepath.Join(dir, file), false)
+		if err != nil || len(data) == 0 {
+			continue
+		}
+		if _, ok := parseAccountDoc(file, data)[key]; ok {
+			return true
+		}
+	}
+	return false
+}
+
+// refuseObjectField rejects a key that names an object (a JSON object or a
+// TOML table) in the live file or a saved config. Fields are compared leaf by
+// leaf, so only leaves can be tracked.
+func refuseObjectField(home string, spec switchClientSpec, file, key string) error {
+	dirs := []string{filepath.Join(home, spec.liveDir)}
+	configs, err := listSwitchConfigs(home, spec)
+	if err != nil {
+		return err
+	}
+	for _, config := range configs {
+		dirs = append(dirs, config.Dir)
+	}
+	for _, dir := range dirs {
+		data, err := readAccountFile(filepath.Join(dir, file), false)
+		if err != nil {
+			return err
+		}
+		parsed := parseAccountDoc(file, data)
+		example := ""
+		for _, existing := range sortedKeys(parsed) {
+			if strings.HasPrefix(existing, key+".") {
+				example = existing
+				break
+			}
+		}
+		if example == "" && parsed[key] != "{}" {
+			continue
+		}
+		text := "error: " + key + " is an object. Only a leaf field can be added"
+		if example != "" {
+			text += " (for example " + example + ")"
+		}
+		return &SwitchFailure{Code: 1, Text: text + "."}
+	}
+	return nil
+}
+
+func stackReleaseCoveredField(home string, spec switchClientSpec, state stackState, id, base string) error {
+	if err := refuseGrokRunning(home, spec); err != nil {
+		return err
+	}
+	file, key := fileOf(id), keyOf(id)
+	path := filepath.Join(home, spec.liveDir, file)
+	snap, err := snapshotSwitchFiles([]string{path})
+	if err != nil {
+		return err
+	}
+	if _, err := backupLiveSwitchFiles(home, spec.id, []string{path}); err != nil {
+		return err
+	}
+	if err := stackWriteLiveValue(filepath.Join(home, spec.liveDir), file, key, base); err != nil {
+		return errors.Join(err, restoreSwitchFiles(snap))
+	}
+	state.Custom = removeStackFieldID(state.Custom, id)
+	delete(state.Covered, id)
+	if base == deletedAccountKey {
+		delete(state.Seen, id)
+	} else {
+		state.Seen[id] = base
+	}
+	if err := saveStackState(home, spec.id, state); err != nil {
+		return errors.Join(err, restoreSwitchFiles(snap))
+	}
+	return nil
+}
+
+func removeStackFieldID(ids []string, id string) []string {
+	for i, existing := range ids {
+		if existing == id {
+			return append(ids[:i], ids[i+1:]...)
+		}
+	}
+	return ids
+}
+
+func stackFieldDirty(state stackState, live map[string]string, file, key string) bool {
+	for _, change := range stackChanges(state.Seen, live) {
+		if fieldsOverlap(file, key, change.File, change.Key) && !containsString(state.Released, change.id()) {
+			return true
+		}
+	}
+	return false
+}
+
+func unsavedStackChanges() error {
+	return &SwitchFailure{Code: 1, Text: "error: there are unsaved changes. Save or restore first."}
+}

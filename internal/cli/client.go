@@ -169,8 +169,19 @@ func runClient(args []string, stdout, stderr io.Writer, options Options) int {
 		}
 		fmt.Fprintf(stdout, "unpinned %s\n", args[1])
 		return 0
+	case "migrate":
+		if len(args) != 1 {
+			fmt.Fprintln(stderr, "usage: acm client migrate")
+			return 2
+		}
+		text, err := core.MigrateLiveAccounts(home)
+		if err != nil {
+			return printSwitchError(stderr, err)
+		}
+		fmt.Fprintln(stdout, text)
+		return 0
 	default:
-		fmt.Fprintln(stderr, "usage: acm client [list|install|update|run|env|pin|unpin]")
+		fmt.Fprintln(stderr, "usage: acm client [list|install|update|run|env|pin|unpin|migrate]")
 		return 2
 	}
 }

@@ -49,6 +49,8 @@ func RunWithOptions(args []string, stdout, stderr io.Writer, options Options) in
 			return runClient(args[1:], stdout, stderr, options)
 		case "schema":
 			return runSchema(args[1:], stdout, stderr, options)
+		case "switch":
+			return runSwitch(args[1:], stdout, stderr, options)
 		case "upgrade":
 			return runUpgrade(args[1:], stdout, stderr, options)
 		}

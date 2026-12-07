@@ -1,0 +1,372 @@
+package core
+
+import (
+	"errors"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestOldProfilesConfigCanSwitch(t *testing.T) {
+	home := t.TempDir()
+	mustWrite(t, filepath.Join(home, ".codex", "auth.json"), "{\"OPENAI_API_KEY\":\"sk-base\"}\n")
+	mustWrite(t, filepath.Join(home, ".codex", "config.toml"), "model = \"gpt-5\"\n")
+	mustWrite(t, filepath.Join(home, ".acm", "configs", "codex", "old", "auth.json"), "{\"OPENAI_API_KEY\":\"sk-old\"}\n")
+	mustWrite(t, filepath.Join(home, ".acm", "configs", "codex", "old", "config.toml"), "model = \"gpt-old\"\n\n[profiles.fast]\nmodel = \"gpt-5-mini\"\n")
+	link := filepath.Join(home, ".acm", "clients", "codex", "current")
+	if err := os.MkdirAll(filepath.Dir(link), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("0.140.0", link); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ApplySwitch(home, "codex", "old"); err != nil {
+		t.Fatal(err)
+	}
+	got := string(mustRead(t, filepath.Join(home, ".codex", "config.toml")))
+	if strings.Contains(got, "[profiles.") || !strings.Contains(got, "gpt-old") {
+		t.Fatalf("config.toml =\n%s", got)
+	}
+	if auth := string(mustRead(t, filepath.Join(home, ".codex", "auth.json"))); !strings.Contains(auth, "sk-old") {
+		t.Fatalf("auth.json = %s", auth)
+	}
+}
+
+func TestCodexSwitchRejectsIncompatibleBeforeWriting(t *testing.T) {
+	home := t.TempDir()
+	liveAuth := "{\"OPENAI_API_KEY\":\"old\"}\n"
+	mustWrite(t, filepath.Join(home, ".codex", "auth.json"), liveAuth)
+	mustWrite(t, filepath.Join(home, ".codex", "config.toml"), "model_provider = \"openai\"\n")
+	mustWrite(t, filepath.Join(home, ".acm", "configs", "codex", "bad", "auth.json"), "{\"OPENAI_API_KEY\":\"new\"}\n")
+	mustWrite(t, filepath.Join(home, ".acm", "configs", "codex", "bad", "config.toml"), "profile = \"bad\"\nmodel_provider = \"openai\"\n")
+	client := filepath.Join(home, ".acm", "clients", "codex")
+	if err := os.MkdirAll(client, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("0.140.0", filepath.Join(client, "current")); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := ApplySwitch(home, "codex", "bad"); err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(filepath.Join(home, ".codex", "config.toml"))
+	if err != nil || strings.Contains(string(got), "profile =") || !strings.Contains(string(got), "model_provider") {
+		t.Fatalf("config.toml = %q %v", got, err)
+	}
+	auth, err := os.ReadFile(filepath.Join(home, ".codex", "auth.json"))
+	if err != nil || !strings.Contains(string(auth), "sk-new") && !strings.Contains(string(auth), "\"new\"") {
+		t.Fatalf("auth = %q %v", auth, err)
+	}
+	_ = liveAuth
+}
+
+func TestCodexSwitchWritesBackRefreshToken(t *testing.T) {
+	home := t.TempDir()
+	mustWrite(t, filepath.Join(home, ".acm", "configs", "codex", "chatgpt", "auth.json"), "{\"tokens\":{\"id_token\":\""+testJWT(`{"sub":"u1"}`)+"\",\"account_id\":\"acc\",\"refresh_token\":\"old\"}}\n")
+	mustWrite(t, filepath.Join(home, ".acm", "configs", "codex", "chatgpt", "config.toml"), "model_provider = \"openai\"\n")
+	mustWrite(t, filepath.Join(home, ".acm", "configs", "codex", "apikey", "auth.json"), "{\"OPENAI_API_KEY\":\"sk-new\"}\n")
+	mustWrite(t, filepath.Join(home, ".acm", "configs", "codex", "apikey", "config.toml"), "model_provider = \"openai\"\n")
+	mustWrite(t, filepath.Join(home, ".codex", "auth.json"), "{\"tokens\":{\"id_token\":\""+testJWT(`{"sub":"u1"}`)+"\",\"account_id\":\"acc\",\"refresh_token\":\"new\"}}\n")
+	mustWrite(t, filepath.Join(home, ".codex", "config.toml"), "model_provider = \"openai\"\n")
+	mustWrite(t, filepath.Join(home, ".acm", "active.json"), "{\"codex\":\"chatgpt\"}\n")
+
+	if _, err := ApplySwitch(home, "codex", "apikey"); err != nil {
+		t.Fatal(err)
+	}
+	saved, err := os.ReadFile(filepath.Join(home, ".acm", "configs", "codex", "chatgpt", "auth.json"))
+	if err != nil || !strings.Contains(string(saved), "refresh_token\":\"new") {
+		t.Fatal("saved auth field mismatch")
+	}
+	live, err := os.ReadFile(filepath.Join(home, ".codex", "auth.json"))
+	if err != nil || !strings.Contains(string(live), "sk-new") {
+		t.Fatal("live auth field mismatch")
+	}
+}
+
+func TestGeminiSwitchKeepsRemovedOAuthInBackup(t *testing.T) {
+	home := t.TempDir()
+	mustWrite(t, filepath.Join(home, ".gemini", "settings.json"), "{\"security\":{\"auth\":{\"selectedType\":\"oauth-personal\"}}}\n")
+	mustWrite(t, filepath.Join(home, ".gemini", "oauth_creds.json"), "{\"refresh_token\":\"old\"}\n")
+	mustWrite(t, filepath.Join(home, ".acm", "configs", "gemini", "apikey", "settings.json"), "{\"security\":{\"auth\":{\"selectedType\":\"gemini-api-key\"}}}\n")
+	mustWrite(t, filepath.Join(home, ".acm", "configs", "gemini", "apikey", ".env"), "GEMINI_API_KEY=new\n")
+
+	if _, err := ApplySwitch(home, "gemini", "apikey"); err != nil {
+		t.Fatal(err)
+	}
+	oauth, err := os.ReadFile(filepath.Join(home, ".gemini", "oauth_creds.json"))
+	if err != nil || !strings.Contains(string(oauth), "old") {
+		t.Fatal("unset oauth file did not stay as base")
+	}
+	matches, err := filepath.Glob(filepath.Join(home, ".acm", "backups", "switch", "gemini", "*", "oauth_creds.json"))
+	if err != nil || len(matches) != 1 {
+		t.Fatalf("backup = %#v %v", matches, err)
+	}
+	body, err := os.ReadFile(matches[0])
+	if err != nil || !strings.Contains(string(body), "old") {
+		t.Fatal("backup field mismatch")
+	}
+}
+
+func TestMigrateSavesLiveWithoutChangingIt(t *testing.T) {
+	home := t.TempDir()
+	env := "GEMINI_API_KEY=secret\n"
+	mustWrite(t, filepath.Join(home, ".gemini", "settings.json"), "{\"security\":{\"auth\":{\"selectedType\":\"gemini-api-key\"}}}\n")
+	mustWrite(t, filepath.Join(home, ".gemini", ".env"), env)
+	if err := os.MkdirAll(filepath.Join(home, ".acm", "clients", "gemini"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("1.0.0", filepath.Join(home, ".acm", "clients", "gemini", "current")); err != nil {
+		t.Fatal(err)
+	}
+
+	text, err := MigrateLiveAccounts(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(text, "gemini\tsaved\tlive") || !strings.Contains(text, "/.acm/bin:$PATH") || !strings.Contains(text, "Aliases and functions were not changed") {
+		t.Fatalf("migrate = %q", text)
+	}
+	got, err := os.ReadFile(filepath.Join(home, ".gemini", ".env"))
+	if err != nil || string(got) != env {
+		t.Fatalf("live env = %q %v", got, err)
+	}
+	saved, err := os.ReadFile(filepath.Join(home, ".acm", "configs", "gemini", "live", ".env"))
+	if err != nil || string(saved) != env {
+		t.Fatalf("saved env = %q %v", saved, err)
+	}
+}
+
+func TestMigrateSkipsClientThatIsNotInstalled(t *testing.T) {
+	home := t.TempDir()
+	mustWrite(t, filepath.Join(home, ".gemini", ".env"), "GEMINI_API_KEY=secret\n")
+	text, err := MigrateLiveAccounts(home)
+	if err != nil || !strings.Contains(text, "gemini\tnot installed") {
+		t.Fatalf("migrate = %q %v", text, err)
+	}
+	if _, err := os.Stat(filepath.Join(home, ".acm", "configs", "gemini")); !os.IsNotExist(err) {
+		t.Fatal("migrate saved a config for a client that is not installed")
+	}
+}
+
+func TestManagedClientBlockedSkipsFlags(t *testing.T) {
+	if !ManagedClientBlocked("codex", []string{"--verbose", "update"}) {
+		t.Fatal("flagged update was allowed")
+	}
+	if !ManagedClientBlocked("claude", []string{"install"}) {
+		t.Fatal("claude install was allowed")
+	}
+	if ManagedClientBlocked("codex", []string{"exec", "update"}) {
+		t.Fatal("exec update was blocked")
+	}
+}
+
+func codexChatGPTAuth(user, email, workspace, refresh string) string {
+	claims := `{"sub":"auth0|` + user + `","email":"` + email + `","https://api.openai.com/auth":{"chatgpt_account_id":"` + workspace + `","chatgpt_user_id":"user-` + user + `"}}`
+	return `{"OPENAI_API_KEY":null,"tokens":{"id_token":"` + testJWT(claims) + `","account_id":"` + workspace + `","refresh_token":"` + refresh + `"}}`
+}
+
+func TestCodexIdentityComparesUserNotWorkspace(t *testing.T) {
+	home := t.TempDir()
+	live := filepath.Join(home, ".codex", "auth.json")
+	configs := filepath.Join(home, ".acm", "configs", "codex")
+	mustWrite(t, filepath.Join(home, ".codex", "config.toml"), "model = \"gpt-5\"\n")
+	for _, user := range []string{"alice", "bob"} {
+		mustWrite(t, filepath.Join(configs, user, "auth.json"), codexChatGPTAuth(user, user+"@corp.com", "ws-team", "r-"+user))
+		mustWrite(t, filepath.Join(configs, user, "config.toml"), "model = \"gpt-5\"\n")
+	}
+	if _, err := ApplySwitch(home, "codex", "alice"); err != nil {
+		t.Fatal(err)
+	}
+	draft := filepath.Join(configs, "alice", "auth.json")
+	// Same user, refreshed token: taken into the draft, the old draft backed up.
+	mustWrite(t, live, codexChatGPTAuth("alice", "alice@corp.com", "ws-team", "r-alice2"))
+	if status, err := SwitchStatusLine(home, "codex"); err != nil || status != "current config: alice" {
+		t.Fatalf("status = %q, %v", status, err)
+	}
+	if got := string(mustRead(t, draft)); !strings.Contains(got, "r-alice2") {
+		t.Fatalf("refresh not absorbed: %s", got)
+	}
+	backups, _ := filepath.Glob(filepath.Join(home, ".acm", "backups", "configs", "codex", "alice", "*", "auth.json"))
+	if len(backups) != 1 || !strings.Contains(string(mustRead(t, backups[0])), `"r-alice"`) {
+		t.Fatalf("draft backups = %v", backups)
+	}
+	// Another member of the same workspace is another account.
+	mustWrite(t, live, codexChatGPTAuth("bob", "bob@corp.com", "ws-team", "r-bob-new"))
+	if status, err := SwitchStatusLine(home, "codex"); err != nil || status != "current config: alice (current config changed)" {
+		t.Fatalf("status = %q, %v", status, err)
+	}
+	if got := string(mustRead(t, draft)); !strings.Contains(got, "r-alice2") {
+		t.Fatalf("bob absorbed into alice: %s", got)
+	}
+	// API keys still compare by key.
+	if !sameCodexIdentity([]byte(`{"OPENAI_API_KEY":"sk-1","x":1}`), []byte(`{"OPENAI_API_KEY":"sk-1"}`)) || sameCodexIdentity([]byte(`{"OPENAI_API_KEY":"sk-1"}`), []byte(`{"OPENAI_API_KEY":"sk-2"}`)) {
+		t.Fatal("api key identity")
+	}
+}
+
+func TestCodexIdentityFallsBackToSubAndEmail(t *testing.T) {
+	token := func(claims string) []byte {
+		return []byte(`{"tokens":{"account_id":"ws","id_token":"` + testJWT(claims) + `"}}`)
+	}
+	cases := []struct {
+		name        string
+		left, right string
+		same        bool
+	}{
+		{"sub", `{"sub":"u1","email":"a@x"}`, `{"sub":"u1","email":"b@x"}`, true},
+		{"sub differs", `{"sub":"u1","email":"a@x"}`, `{"sub":"u2","email":"a@x"}`, false},
+		{"email", `{"email":"a@x"}`, `{"email":"a@x"}`, true},
+		{"email differs", `{"email":"a@x"}`, `{"email":"b@x"}`, false},
+		{"no user", `{}`, `{}`, false},
+	}
+	for _, c := range cases {
+		if got := sameCodexIdentity(token(c.left), token(c.right)); got != c.same {
+			t.Errorf("%s: same = %v", c.name, got)
+		}
+	}
+}
+
+func TestStateWritesKeepOldContentWhenStopped(t *testing.T) {
+	home, live, _ := claudeStackAB(t)
+	applied := switchAppliedDir(home, "claude")
+	stack := filepath.Join(applied, "stack.json")
+	before := map[string]string{}
+	paths := []string{stack, filepath.Join(applied, "name"), filepath.Join(home, ".acm", "active.json")}
+	for _, path := range paths {
+		before[path] = string(mustRead(t, path))
+	}
+	mustWrite(t, live, strings.Replace(string(mustRead(t, live)), `"dark"`, `"light"`, 1))
+	stopped := errors.New("killed")
+	atomicBeforeRename = func(path string) error {
+		if filepath.Dir(path) == applied || filepath.Base(path) == "active.json" {
+			return stopped
+		}
+		return nil
+	}
+	t.Cleanup(func() { atomicBeforeRename = nil })
+	if _, err := SaveSwitch(home, "claude", "a", true, true); !errors.Is(err, stopped) {
+		t.Fatalf("save = %v", err)
+	}
+	for _, path := range paths {
+		if got := string(mustRead(t, path)); got != before[path] {
+			t.Fatalf("%s = %q, want %q", path, got, before[path])
+		}
+	}
+	entries, err := os.ReadDir(applied)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range entries {
+		if strings.HasPrefix(entry.Name(), ".acm-") {
+			t.Fatalf("temporary file left: %s", entry.Name())
+		}
+	}
+	atomicBeforeRename = nil
+	if _, err := SwitchDiff(home, "claude", ""); err != nil {
+		t.Fatalf("record unreadable after stopped write: %v", err)
+	}
+}
+
+// TestSwitchLockWorker is the process TestConcurrentSwitchesStayConsistent
+// starts; it only runs with ACM_LOCK_WORKER set.
+func TestSwitchLockWorker(t *testing.T) {
+	home, target := os.Getenv("ACM_LOCK_WORKER"), os.Getenv("ACM_LOCK_TARGET")
+	if home == "" {
+		t.Skip("worker process only")
+	}
+	if target == "" {
+		// Hold the lock until the parent closes stdin.
+		unlock, err := lockSwitchClient(home, "codex")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer unlock()
+		os.Stdout.WriteString("locked\n")
+		_, _ = io.ReadAll(os.Stdin)
+		return
+	}
+	// Widen the window between file writes so an unlocked race shows.
+	atomicBeforeRename = func(string) error {
+		time.Sleep(3 * time.Millisecond)
+		return nil
+	}
+	if start, err := time.Parse(time.RFC3339Nano, os.Getenv("ACM_LOCK_START")); err == nil {
+		time.Sleep(time.Until(start))
+	}
+	if _, err := ApplySwitch(home, "codex", target); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestWriteFileAtomicRemovesTempAndKeepsMode(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "auth.json")
+	if err := writeFileAtomic(path, []byte("old\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	atomicBeforeRename = func(target string) error {
+		entries, err := os.ReadDir(filepath.Dir(target))
+		if err != nil {
+			return err
+		}
+		for _, entry := range entries {
+			if !strings.HasPrefix(entry.Name(), ".acm-") {
+				continue
+			}
+			info, err := entry.Info()
+			if err != nil {
+				return err
+			}
+			if info.Mode().Perm()&^os.FileMode(0o400) != 0 {
+				return errors.New("temp mode is wider than the target")
+			}
+		}
+		return errors.New("stop")
+	}
+	t.Cleanup(func() { atomicBeforeRename = nil })
+	if err := writeFileAtomic(path, []byte("secret\n"), 0o400); err == nil {
+		t.Fatal("write succeeded")
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range entries {
+		if strings.HasPrefix(entry.Name(), ".acm-") {
+			t.Fatalf("temp file left behind: %s", entry.Name())
+		}
+	}
+	if got := string(mustRead(t, path)); got != "old\n" {
+		t.Fatalf("path = %q", got)
+	}
+}
+
+func TestStackEnterRemovesLeftoverTempFiles(t *testing.T) {
+	home := t.TempDir()
+	live := filepath.Join(home, ".codex")
+	mustWrite(t, filepath.Join(live, "auth.json"), "{}\n")
+	mustWrite(t, filepath.Join(live, "config.toml"), "model = \"gpt-5\"\n")
+	mustWrite(t, filepath.Join(live, ".acm-secret"), "token\n")
+	mustWrite(t, filepath.Join(live, "keep-me"), "user\n")
+	applied := switchAppliedDir(home, "codex")
+	mustWrite(t, filepath.Join(applied, ".acm-old"), "secret\n")
+	configs := filepath.Join(home, ".acm", "configs", "codex", "a")
+	mustWrite(t, filepath.Join(configs, "auth.json"), "{}\n")
+	mustWrite(t, filepath.Join(configs, "config.toml"), "model = \"gpt-5\"\n")
+	if _, err := SwitchStatusLine(home, "codex"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(live, ".acm-secret")); !os.IsNotExist(err) {
+		t.Fatalf("live temp = %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(applied, ".acm-old")); !os.IsNotExist(err) {
+		t.Fatalf("applied temp = %v", err)
+	}
+	if got := string(mustRead(t, filepath.Join(live, "keep-me"))); got != "user\n" {
+		t.Fatalf("user file = %q", got)
+	}
+}

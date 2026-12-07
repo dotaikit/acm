@@ -1,6 +1,10 @@
 package core
 
 import (
+	"bytes"
+	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 )
 
@@ -50,4 +54,69 @@ func envAssignmentName(line string) (string, bool) {
 		return "", false
 	}
 	return name, true
+}
+
+func readAccountFile(path string, jsonObject bool) ([]byte, error) {
+	info, err := os.Lstat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, accountAccessError(path)
+	}
+	if info.IsDir() {
+		return nil, invalidAccountFile(path)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, accountAccessError(path)
+	}
+	if jsonObject {
+		if err := validateOptionalJSON(data); err != nil {
+			return nil, invalidJSONFile(path)
+		}
+	}
+	return data, nil
+}
+
+func validateOptionalJSON(data []byte) error {
+	if len(bytes.TrimSpace(data)) == 0 {
+		return nil
+	}
+	if err := requireJSONObject(data); err != nil {
+		return invalidAccountJSON()
+	}
+	return nil
+}
+
+func invalidAccountJSON() error {
+	return &SwitchFailure{Code: 1, Text: "error: the config file is not valid JSON"}
+}
+
+// invalidJSONFile names the broken file. JSON settings files cannot hold
+// comments or trailing commas, so the message says what to look for.
+func invalidJSONFile(path string) error {
+	return &SwitchFailure{Code: 1, Text: "error: " + path + " is not valid JSON (no comments, trailing commas, or a BOM). Fix it and retry. Nothing was changed."}
+}
+
+func invalidAccountFile(path string) error {
+	return &SwitchFailure{Code: 1, Text: "error: " + filepath.Base(path) + " is not a valid config file"}
+}
+
+func accountAccessError(path string) error {
+	return &SwitchFailure{Code: 1, Text: "error: cannot read " + filepath.Base(path)}
+}
+
+func refuseNonRegular(path string) error {
+	info, err := os.Lstat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
+		return &SwitchFailure{Code: 1, Text: "error: " + filepath.Base(path) + " is a symlink or not a regular file. Check what it is first."}
+	}
+	return nil
 }
