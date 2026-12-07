@@ -58,8 +58,8 @@ var commandSpecs = map[string]CommandSpec{
 	},
 	"switch": {
 		Name:    "switch",
-		Usage:   "acm switch [codex|claude|gemini|grok|import|add|rm]",
-		Summary: "Overlay a saved agent account on the client directory.",
+		Usage:   "acm switch [codex|claude|gemini|grok|import|create|add|rm|show|edit]",
+		Summary: "Overlay a saved agent account on the client directory; show or edit its fields.",
 	},
 }
 
@@ -170,7 +170,7 @@ func nextStepsFor(command string) []string {
 	case "client":
 		return []string{"Inspect installed agent clients.", "Install a missing client or update installed clients."}
 	case "switch":
-		return []string{"Import an existing account.", "Overlay the fields it sets on the client directory."}
+		return []string{"Import an existing account or create one from an API key.", "Show or edit a saved account, then overlay the fields it sets on the client directory."}
 	default:
 		return nil
 	}

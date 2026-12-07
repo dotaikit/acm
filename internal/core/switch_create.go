@@ -1,6 +1,234 @@
 package core
 
-import "strings"
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+)
+
+func SwitchCreate(home, client, name, description, endpoint, model, apiKey string) (string, error) {
+	unlock, lockErr := lockSwitchClient(home, client)
+	if lockErr != nil {
+		return "", lockErr
+	}
+	defer unlock()
+	spec, ok := switchSpec(client)
+	if !ok {
+		return "", &SwitchFailure{Code: 2, Text: switchCreateUsage()}
+	}
+	if err := ValidateScopedName("config", name); err != nil || reservedSwitchName(name) {
+		return "", &SwitchFailure{Code: 2, Text: switchCreateUsage()}
+	}
+	if err := stackEnter(home, spec); err != nil {
+		return "", err
+	}
+	endpoint = strings.TrimSpace(endpoint)
+	model = strings.TrimSpace(model)
+	apiKey = strings.TrimSpace(apiKey)
+	if apiKey == "" || strings.ContainsAny(apiKey, "\r\n\x00") {
+		return "", &SwitchFailure{Code: 1, Text: "error: the API key is empty or invalid"}
+	}
+	if err := validateCreateOptions(spec.id, endpoint, model); err != nil {
+		return "", err
+	}
+	destDir := switchConfigDir(home, spec.id, name)
+	if _, err := os.Stat(destDir); err == nil {
+		return "", &SwitchFailure{Code: 1, Text: "error: config already exists: " + destDir}
+	} else if err != nil && !os.IsNotExist(err) {
+		return "", err
+	}
+	files, err := createdAccountFiles(spec.id, name, endpoint, model, apiKey)
+	if err != nil {
+		return "", err
+	}
+	meta, err := json.MarshalIndent(switchMeta{Description: description}, "", "  ")
+	if err != nil {
+		return "", err
+	}
+	files[switchMetaFile] = append(meta, '\n')
+	if err := writeSwitchFiles(destDir, files); err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("created %s/%s\nRun acm switch %s %s to use it.", spec.id, name, spec.id, name), nil
+}
+
+func validateCreateOptions(client, endpoint, model string) error {
+	if endpoint != "" && strings.ContainsAny(endpoint, " \t\r\n\"") {
+		return &SwitchFailure{Code: 2, Text: switchCreateUsage()}
+	}
+	if model != "" && !validModelName(model) {
+		return &SwitchFailure{Code: 2, Text: "error: the model name is invalid"}
+	}
+	switch client {
+	case "grok":
+		if model == "" {
+			return &SwitchFailure{Code: 2, Text: "error: creating a grok config needs --model"}
+		}
+	}
+	return nil
+}
+
+func createdAccountFiles(client, name, endpoint, model, apiKey string) (map[string][]byte, error) {
+	switch client {
+	case "codex":
+		return createdCodexAccount(name, endpoint, model, apiKey)
+	case "claude":
+		return createdClaudeAccount(endpoint, model, apiKey)
+	case "gemini":
+		return createdGeminiAccount(endpoint, model, apiKey)
+	case "grok":
+		return createdGrokAccount(endpoint, model, apiKey)
+	default:
+		return nil, &SwitchFailure{Code: 2, Text: switchCreateUsage()}
+	}
+}
+
+func createdCodexAccount(name, endpoint, model, apiKey string) (map[string][]byte, error) {
+	auth, err := json.MarshalIndent(struct {
+		Key  string `json:"OPENAI_API_KEY"`
+		Mode string `json:"auth_mode"`
+	}{Key: apiKey, Mode: "apikey"}, "", "  ")
+	if err != nil {
+		return nil, err
+	}
+	provider := "openai"
+	var config strings.Builder
+	if model != "" {
+		fmt.Fprintf(&config, "model = %s\n", tomlString(model))
+	}
+	if endpoint != "" {
+		provider = name
+	}
+	fmt.Fprintf(&config, "model_provider = %s\npreferred_auth_method = \"apikey\"\n", tomlString(provider))
+	if endpoint != "" {
+		config.WriteString("disable_response_storage = true\n")
+	}
+	if endpoint != "" {
+		fmt.Fprintf(&config, "\n[model_providers.%s]\nname = %s\nbase_url = %s\nwire_api = \"responses\"\nrequires_openai_auth = true\n", tomlKey(name), tomlString(name), tomlString(endpoint))
+	}
+	toml := []byte(config.String())
+	if err := checkCreatedToml(toml); err != nil {
+		return nil, err
+	}
+	patch, err := json.MarshalIndent(extractCodexPatch(toml, DefaultOverlay(), ""), "", "  ")
+	if err != nil {
+		return nil, err
+	}
+	return map[string][]byte{
+		"auth.json":   append(auth, '\n'),
+		"config.toml": toml,
+		"patch.json":  append(patch, '\n'),
+	}, nil
+}
+
+func createdClaudeAccount(endpoint, model, apiKey string) (map[string][]byte, error) {
+	env := map[string]string{}
+	known := []string{
+		"env.ANTHROPIC_API_KEY",
+		"env.ANTHROPIC_AUTH_TOKEN",
+		"env.ANTHROPIC_BASE_URL",
+		"env.ANTHROPIC_MODEL",
+		"env.ANTHROPIC_DEFAULT_OPUS_MODEL",
+		"env.ANTHROPIC_DEFAULT_SONNET_MODEL",
+		"env.ANTHROPIC_DEFAULT_HAIKU_MODEL",
+		"model",
+	}
+	if endpoint == "" {
+		env["ANTHROPIC_API_KEY"] = apiKey
+	} else {
+		env["ANTHROPIC_AUTH_TOKEN"] = apiKey
+		env["ANTHROPIC_BASE_URL"] = endpoint
+	}
+	settings := map[string]any{"env": env}
+	patch := AccountPatch{Env: env, KnownKeys: known, HasModel: true}
+	if model != "" {
+		env["ANTHROPIC_MODEL"] = model
+		settings["model"] = model
+		patch.Model = &model
+		if endpoint != "" {
+			env["ANTHROPIC_DEFAULT_OPUS_MODEL"] = model
+			env["ANTHROPIC_DEFAULT_SONNET_MODEL"] = model
+			env["ANTHROPIC_DEFAULT_HAIKU_MODEL"] = model
+		}
+	}
+	encoded, err := json.MarshalIndent(settings, "", "  ")
+	if err != nil {
+		return nil, err
+	}
+	patchData, err := json.MarshalIndent(patch, "", "  ")
+	if err != nil {
+		return nil, err
+	}
+	return map[string][]byte{
+		"settings.json": append(encoded, '\n'),
+		"patch.json":    append(patchData, '\n'),
+	}, nil
+}
+
+func createdGeminiAccount(endpoint, model, apiKey string) (map[string][]byte, error) {
+	settingsDoc := map[string]any{
+		"security": map[string]any{
+			"auth": map[string]any{"selectedType": "gemini-api-key"},
+		},
+	}
+	env := "GEMINI_API_KEY=" + tomlString(apiKey) + "\n"
+	if model != "" {
+		settingsDoc["model"] = map[string]any{"name": model}
+		env += "GEMINI_MODEL=" + tomlString(model) + "\n"
+	}
+	if endpoint != "" {
+		env += "GOOGLE_GEMINI_BASE_URL=" + tomlString(endpoint) + "\n"
+	}
+	settings, err := json.MarshalIndent(settingsDoc, "", "  ")
+	if err != nil {
+		return nil, err
+	}
+	return map[string][]byte{
+		"settings.json": append(settings, '\n'),
+		".env":          []byte(env),
+	}, nil
+}
+
+func createdGrokAccount(endpoint, model, apiKey string) (map[string][]byte, error) {
+	var config strings.Builder
+	base := strings.TrimRight(endpoint, "/")
+	if base != "" {
+		fmt.Fprintf(&config, "[endpoints]\nmodels_base_url = %s\nmodels_list_url = %s\nxai_api_base_url = %s\ncli_chat_proxy_base_url = %s\n\n", tomlString(base), tomlString(endpointModelsURL(base)), tomlString(base), tomlString(base))
+	}
+	fmt.Fprintf(&config, "[auth]\npreferred_method = \"api_key\"\n\n[models]\ndefault = %s\nweb_search = %s\nimage_description = %s\n\n", tomlString(model), tomlString(model), tomlString(model))
+	config.WriteString("[model." + tomlKey(model) + "]\n")
+	fmt.Fprintf(&config, "model = %s\napi_key = %s\napi_backend = \"responses\"\n", tomlString(model), tomlString(apiKey))
+	if base != "" {
+		fmt.Fprintf(&config, "base_url = %s\n", tomlString(base))
+	}
+	toml := []byte(config.String())
+	if err := checkCreatedToml(toml); err != nil {
+		return nil, err
+	}
+	return map[string][]byte{"config.toml": toml}, nil
+}
+
+// checkCreatedToml refuses a generated config.toml that a TOML parser cannot
+// read, so create never saves a config the client would reject.
+func checkCreatedToml(data []byte) error {
+	if _, err := decodeTomlTree(data); err != nil {
+		return &SwitchFailure{Code: 1, Text: "error: the generated config.toml does not parse, so this config was not saved: " + err.Error()}
+	}
+	return nil
+}
+
+func endpointModelsURL(base string) string {
+	if strings.HasSuffix(base, "/models") {
+		return base
+	}
+	return base + "/models"
+}
+
+func validModelName(model string) bool {
+	return model != "" && !strings.ContainsAny(model, " \t\r\n\"'\\")
+}
 
 func tomlString(value string) string {
 	return `"` + strings.NewReplacer(`\`, `\\`, `"`, `\"`).Replace(value) + `"`
@@ -24,4 +252,25 @@ func tomlBareKey(value string) bool {
 		return false
 	}
 	return true
+}
+
+func writeSwitchFiles(destDir string, files map[string][]byte) error {
+	parent := filepath.Dir(destDir)
+	if err := os.MkdirAll(parent, 0o700); err != nil {
+		return err
+	}
+	tmp, err := os.MkdirTemp(parent, ".create-")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(tmp)
+	if err := os.Chmod(tmp, 0o700); err != nil {
+		return err
+	}
+	for name, data := range files {
+		if err := writePrivateFile(filepath.Join(tmp, name), data); err != nil {
+			return err
+		}
+	}
+	return os.Rename(tmp, destDir)
 }

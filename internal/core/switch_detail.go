@@ -1,0 +1,459 @@
+package core
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+)
+
+type accountDetail struct {
+	Description string
+	Login       string
+	Account     string
+	Endpoint    string
+	Model       string
+	KeySet      bool
+	Credential  bool
+	Current     string
+}
+
+func SwitchShowUsage() string {
+	return "usage: acm switch show <" + strings.Join(SwitchClientIDs(), "|") + "> [name]"
+}
+
+func SwitchShow(home, client, name string) (string, error) {
+	unlock, lockErr := lockSwitchClient(home, client)
+	if lockErr != nil {
+		return "", lockErr
+	}
+	defer unlock()
+	spec, ok := switchSpec(client)
+	if !ok {
+		return "", &SwitchFailure{Code: 2, Text: SwitchShowUsage()}
+	}
+	if strings.TrimSpace(name) == "" {
+		return showLiveAccount(home, spec)
+	}
+	if err := ValidateScopedName("config", name); err != nil || ignoredSwitchConfigName(name) {
+		return "", &SwitchFailure{Code: 2, Text: SwitchShowUsage()}
+	}
+	config, ok := findSwitchConfig(home, spec, name)
+	if !ok {
+		return "", &SwitchFailure{Code: 1, Text: "error: config file not found: " + switchConfigDir(home, spec.id, name)}
+	}
+	detail, err := readAccountDetail(spec.id, config.Dir)
+	if err != nil {
+		return "", err
+	}
+	detail.Description = config.Description
+	detail.Current = "no"
+	if stackCurrentName(home, spec.id) == name {
+		detail.Current = "yes"
+	}
+	return formatAccountDetail(spec.id+"/"+name, detail), nil
+}
+
+func showLiveAccount(home string, spec switchClientSpec) (string, error) {
+	detail, err := readAccountDetail(spec.id, filepath.Join(home, spec.liveDir))
+	if err != nil {
+		return "", err
+	}
+	token, err := switchToken(home, spec)
+	if err != nil {
+		return "", err
+	}
+	detail.Current = token
+	if name := stackCurrentName(home, spec.id); name != "" {
+		if config, found := findSwitchConfig(home, spec, name); found {
+			detail.Description = config.Description
+		}
+	}
+	return formatAccountDetail(spec.id, detail), nil
+}
+
+func formatAccountDetail(header string, detail accountDetail) string {
+	var b strings.Builder
+	fmt.Fprintln(&b, header)
+	if detail.Description != "" {
+		fmt.Fprintf(&b, "description: %s\n", detail.Description)
+	}
+	login := detail.Login
+	if login == "" {
+		login = "not set"
+	}
+	fmt.Fprintf(&b, "login: %s\n", login)
+	if detail.Account != "" {
+		fmt.Fprintf(&b, "account: %s\n", detail.Account)
+	}
+	if detail.Endpoint != "" {
+		fmt.Fprintf(&b, "endpoint: %s\n", detail.Endpoint)
+	}
+	if detail.Model != "" {
+		fmt.Fprintf(&b, "model: %s\n", detail.Model)
+	}
+	state := "not set"
+	if detail.KeySet {
+		state = "set"
+	}
+	fmt.Fprintf(&b, "key: %s\n", state)
+	if detail.Credential {
+		fmt.Fprintln(&b, "credentials: set")
+	}
+	fmt.Fprintf(&b, "current: %s", detail.Current)
+	return b.String()
+}
+
+func readAccountDetail(client, dir string) (accountDetail, error) {
+	switch client {
+	case "codex":
+		return readCodexDetail(dir)
+	case "claude":
+		return readClaudeDetail(dir)
+	case "gemini":
+		return readGeminiDetail(dir)
+	case "grok":
+		return readGrokDetail(dir)
+	default:
+		return accountDetail{}, &SwitchFailure{Code: 2, Text: SwitchShowUsage()}
+	}
+}
+
+func readCodexDetail(dir string) (accountDetail, error) {
+	auth, _, err := readOptionalFile(filepath.Join(dir, "auth.json"))
+	if err != nil {
+		return accountDetail{}, err
+	}
+	config, _, err := readOptionalFile(filepath.Join(dir, "config.toml"))
+	if err != nil {
+		return accountDetail{}, err
+	}
+	detail := accountDetail{Login: "not set"}
+	if len(bytes.TrimSpace(auth)) > 0 {
+		parsed, err := codexAuthDetail(auth)
+		if err != nil {
+			return accountDetail{}, err
+		}
+		detail = parsed
+	}
+	detail.Model, _ = tomlBlockValue(config, "", "model")
+	provider, _ := tomlBlockValue(config, "", "model_provider")
+	if provider != "" && provider != "openai" {
+		detail.Endpoint, _ = tomlBlockValue(config, "model_providers."+tomlKey(provider), "base_url")
+	}
+	return detail, nil
+}
+
+func codexAuthDetail(data []byte) (accountDetail, error) {
+	var doc map[string]any
+	if err := json.Unmarshal(data, &doc); err != nil {
+		return accountDetail{}, &SwitchFailure{Code: 1, Text: "error: the config file is not valid JSON"}
+	}
+	detail := accountDetail{Login: "not set"}
+	mode, _ := doc["auth_mode"].(string)
+	if key, _ := doc["OPENAI_API_KEY"].(string); strings.TrimSpace(key) != "" {
+		detail.KeySet = true
+	}
+	if tokens, _ := doc["tokens"].(map[string]any); tokens != nil {
+		for _, field := range []string{"refresh_token", "access_token", "id_token"} {
+			if text, _ := tokens[field].(string); strings.TrimSpace(text) != "" {
+				detail.Credential = true
+			}
+		}
+		if email, _ := tokens["email"].(string); plainAccount(email) {
+			detail.Account = email
+		} else if id, _ := tokens["account_id"].(string); plainAccount(id) {
+			detail.Account = id
+		}
+	}
+	switch {
+	case mode == "chatgpt" || (detail.Credential && !detail.KeySet):
+		detail.Login = "chatgpt"
+	case mode == "apikey" || detail.KeySet:
+		detail.Login = "apikey"
+	case mode != "":
+		detail.Login = mode
+	}
+	return detail, nil
+}
+
+func readClaudeDetail(dir string) (accountDetail, error) {
+	data, _, err := readOptionalFile(filepath.Join(dir, "settings.json"))
+	if err != nil {
+		return accountDetail{}, err
+	}
+	detail := accountDetail{Login: "not set"}
+	if len(bytes.TrimSpace(data)) == 0 {
+		return detail, nil
+	}
+	var doc map[string]any
+	if err := json.Unmarshal(data, &doc); err != nil {
+		return accountDetail{}, &SwitchFailure{Code: 1, Text: "error: the config file is not valid JSON"}
+	}
+	if model, _ := doc["model"].(string); strings.TrimSpace(model) != "" {
+		detail.Model = strings.TrimSpace(model)
+	}
+	env, _ := doc["env"].(map[string]any)
+	for key, value := range env {
+		text, _ := value.(string)
+		if strings.TrimSpace(text) == "" {
+			continue
+		}
+		switch key {
+		case "ANTHROPIC_BASE_URL":
+			detail.Endpoint = text
+		case "ANTHROPIC_MODEL":
+			if detail.Model == "" {
+				detail.Model = text
+			}
+		case "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN":
+			detail.KeySet = true
+		default:
+			if strings.HasPrefix(key, "CLAUDE_CODE_OAUTH") {
+				detail.Credential = true
+			}
+		}
+	}
+	if detail.KeySet {
+		detail.Login = "api"
+	} else if detail.Credential {
+		detail.Login = "oauth"
+	}
+	return detail, nil
+}
+
+func readGeminiDetail(dir string) (accountDetail, error) {
+	settings, _, err := readOptionalFile(filepath.Join(dir, "settings.json"))
+	if err != nil {
+		return accountDetail{}, err
+	}
+	env, _, err := readOptionalFile(filepath.Join(dir, ".env"))
+	if err != nil {
+		return accountDetail{}, err
+	}
+	detail := accountDetail{Login: "not set"}
+	selected := ""
+	if len(bytes.TrimSpace(settings)) > 0 {
+		var doc map[string]any
+		if err := json.Unmarshal(settings, &doc); err != nil {
+			return accountDetail{}, &SwitchFailure{Code: 1, Text: "error: the config file is not valid JSON"}
+		}
+		if value, ok := geminiAuthValue(doc, "selectedType"); ok {
+			selected, _ = value.(string)
+		}
+		if name, ok := geminiModelName(doc); ok {
+			detail.Model = name
+		}
+	}
+	if detail.Model == "" {
+		detail.Model = strings.TrimSpace(dotEnvValue(env, "GEMINI_MODEL"))
+	}
+	detail.Endpoint = strings.TrimSpace(dotEnvValue(env, "GOOGLE_GEMINI_BASE_URL"))
+	geminiKey := strings.TrimSpace(dotEnvValue(env, "GEMINI_API_KEY"))
+	googleKey := strings.TrimSpace(dotEnvValue(env, "GOOGLE_API_KEY"))
+	detail.KeySet = geminiKey != "" || googleKey != ""
+	detail.Credential = regularFilePresent(filepath.Join(dir, "oauth_creds.json"))
+	switch {
+	case selected == "gemini-api-key" || detail.KeySet:
+		detail.Login = "api"
+	case detail.Credential || strings.Contains(strings.ToLower(selected), "oauth"):
+		detail.Login = "oauth"
+	case selected != "":
+		detail.Login = selected
+	}
+	return detail, nil
+}
+
+func readGrokDetail(dir string) (accountDetail, error) {
+	config, _, err := readOptionalFile(filepath.Join(dir, "config.toml"))
+	if err != nil {
+		return accountDetail{}, err
+	}
+	auth, _, err := readOptionalFile(filepath.Join(dir, "auth.json"))
+	if err != nil {
+		return accountDetail{}, err
+	}
+	detail := accountDetail{Login: "not set"}
+	detail.Model = grokModelName(config)
+	if detail.Model != "" {
+		table := existingModelTable(config, detail.Model)
+		if table == "" {
+			table = modelTableName(detail.Model)
+		}
+		detail.Endpoint, _ = tomlBlockValue(config, table, "base_url")
+	}
+	detail.KeySet = grokKeySet(config)
+	if len(bytes.TrimSpace(auth)) > 0 {
+		detail.Credential = true
+		detail.Account = jsonAccountLabel(auth)
+	}
+	method, _ := tomlBlockValue(config, "auth", "preferred_method")
+	switch {
+	case detail.KeySet:
+		detail.Login = "api"
+	case detail.Credential:
+		detail.Login = "oauth"
+	case method == "api_key":
+		detail.Login = "api"
+	case method != "":
+		detail.Login = method
+	}
+	return detail, nil
+}
+
+func descriptionOnlyLogin(login string) bool {
+	return login == "chatgpt" || login == "oauth"
+}
+
+func plainAccount(value string) bool {
+	value = strings.TrimSpace(value)
+	return value != "" && !strings.ContainsAny(value, "\r\n") && !strings.Contains(value, "sk-")
+}
+
+func jsonAccountLabel(data []byte) string {
+	var doc map[string]any
+	if json.Unmarshal(data, &doc) != nil {
+		return ""
+	}
+	for _, key := range []string{"email", "account_id"} {
+		if text, _ := doc[key].(string); plainAccount(text) {
+			return text
+		}
+	}
+	if tokens, _ := doc["tokens"].(map[string]any); tokens != nil {
+		for _, key := range []string{"email", "account_id"} {
+			if text, _ := tokens[key].(string); plainAccount(text) {
+				return text
+			}
+		}
+	}
+	return ""
+}
+
+func grokModelName(data []byte) string {
+	if name, ok := tomlBlockValue(data, "models", "default"); ok && name != "" {
+		return name
+	}
+	for _, block := range parseTomlBlocks(data) {
+		if block.kind == "table" && strings.HasPrefix(block.name, "model.") {
+			if value, ok := tomlBlockValue(data, block.name, "api_key"); ok && value != "" {
+				return modelSuffix(block.name)
+			}
+		}
+	}
+	for _, block := range parseTomlBlocks(data) {
+		if block.kind == "table" && strings.HasPrefix(block.name, "model.") {
+			return modelSuffix(block.name)
+		}
+	}
+	return ""
+}
+
+func grokKeySet(data []byte) bool {
+	for _, block := range parseTomlBlocks(data) {
+		if block.kind != "table" || !strings.HasPrefix(block.name, "model.") {
+			continue
+		}
+		if value, ok := tomlBlockValue(data, block.name, "api_key"); ok && strings.TrimSpace(value) != "" {
+			return true
+		}
+	}
+	return false
+}
+
+func modelTableName(model string) string {
+	return "model." + tomlKey(model)
+}
+
+func existingModelTable(data []byte, model string) string {
+	if model == "" {
+		return ""
+	}
+	for _, block := range parseTomlBlocks(data) {
+		if block.kind == "table" && strings.HasPrefix(block.name, "model.") && modelSuffix(block.name) == model {
+			return block.name
+		}
+	}
+	return ""
+}
+
+func modelSuffix(table string) string {
+	suffix := strings.TrimPrefix(table, "model.")
+	if strings.HasPrefix(suffix, `"`) {
+		return tomlAssignedValue("k = " + suffix)
+	}
+	return suffix
+}
+
+func regularFilePresent(path string) bool {
+	info, err := os.Stat(path)
+	return err == nil && info.Mode().IsRegular() && info.Size() > 0
+}
+
+func dotEnvValue(data []byte, key string) string {
+	for _, line := range strings.Split(string(data), "\n") {
+		name, ok := envAssignmentName(line)
+		if !ok || name != key {
+			continue
+		}
+		_, rest, found := strings.Cut(line, "=")
+		if !found {
+			return ""
+		}
+		return tomlAssignedValue("k = " + strings.TrimSpace(rest))
+	}
+	return ""
+}
+
+func tomlBlockValue(data []byte, table, key string) (string, bool) {
+	for _, block := range parseTomlBlocks(data) {
+		if table == "" {
+			if block.kind == "key" && block.name == key {
+				return tomlAssignedValue(strings.TrimSpace(block.raw)), true
+			}
+			continue
+		}
+		if block.kind != "table" || block.name != table {
+			continue
+		}
+		for _, line := range strings.Split(block.raw, "\n") {
+			trimmed := strings.TrimSpace(line)
+			if isTomlAssignment(trimmed) && tomlAssignmentKey(trimmed) == key {
+				return tomlAssignedValue(trimmed), true
+			}
+		}
+	}
+	return "", false
+}
+
+func tomlAssignedValue(line string) string {
+	_, rest, ok := strings.Cut(line, "=")
+	if !ok {
+		return ""
+	}
+	value := strings.TrimSpace(rest)
+	if value == "" {
+		return ""
+	}
+	if value[0] != '"' {
+		if i := strings.Index(value, " #"); i >= 0 {
+			value = strings.TrimSpace(value[:i])
+		}
+		return value
+	}
+	var b strings.Builder
+	for i := 1; i < len(value); i++ {
+		if value[i] == '\\' && i+1 < len(value) {
+			b.WriteByte(value[i+1])
+			i++
+			continue
+		}
+		if value[i] == '"' {
+			return b.String()
+		}
+		b.WriteByte(value[i])
+	}
+	return strings.Trim(value, `"`)
+}

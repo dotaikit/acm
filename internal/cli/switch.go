@@ -33,14 +33,29 @@ func runSwitch(args []string, stdout, stderr io.Writer, options Options) int {
 	if args[0] == "import" {
 		return runSwitchImport(args[1:], stdout, stderr, home)
 	}
+	if args[0] == "create" {
+		return runSwitchCreate(args[1:], stdout, stderr, options, home)
+	}
+	if args[0] == "show" {
+		return runSwitchShow(args[1:], stdout, stderr, home)
+	}
+	if args[0] == "edit" {
+		return runSwitchEdit(args[1:], stdout, stderr, options, home)
+	}
 	if args[0] == "status" || !core.KnownSwitchClient(args[0]) {
-		fmt.Fprintln(stderr, "usage: acm switch [codex|claude|gemini|grok|import|add|rm]")
+		fmt.Fprintln(stderr, "usage: acm switch [codex|claude|gemini|grok|import|create|add|rm|show|edit]")
 		return 2
 	}
 	client := args[0]
 	if len(args) >= 2 {
 		tail := append([]string{client}, args[2:]...)
 		switch args[1] {
+		case "create":
+			return runSwitchCreate(tail, stdout, stderr, options, home)
+		case "show":
+			return runSwitchShow(tail, stdout, stderr, home)
+		case "edit":
+			return runSwitchEdit(tail, stdout, stderr, options, home)
 		case "rm":
 			return runSwitchRemove(tail, stdout, stderr, home)
 		case "add":
@@ -95,6 +110,159 @@ func runSwitchImport(args []string, stdout, stderr io.Writer, home string) int {
 	return 0
 }
 
+func runSwitchCreate(args []string, stdout, stderr io.Writer, options Options, home string) int {
+	if len(args) > 0 && core.KnownSwitchClient(args[0]) {
+		if code := requireInstalledClient(home, args[0], stderr); code != 0 {
+			return code
+		}
+	}
+	if len(args) == 1 && core.KnownSwitchClient(args[0]) && createInputHidden(options) {
+		fmt.Fprint(stderr, "name: ")
+		name, err := readPromptLine(options.Stdin)
+		if err != nil {
+			fmt.Fprintln(stderr, "error: could not read input")
+			return 1
+		}
+		name = strings.TrimSpace(name)
+		if name == "" {
+			fmt.Fprintln(stderr, "error: the name cannot be empty")
+			return 2
+		}
+		args = append(args, name)
+	}
+	client, name, description, endpoint, model, provided, ok := parseSwitchCreate(args)
+	if !ok {
+		fmt.Fprintln(stderr, switchCreateUsage())
+		return 2
+	}
+	if createInputHidden(options) {
+		var code int
+		description, endpoint, model, code = promptCreateFields(client, description, endpoint, model, provided, options, stderr)
+		if code != 0 {
+			return code
+		}
+	}
+	hidden := createInputHidden(options)
+	if hidden {
+		fmt.Fprint(stderr, "API key: ")
+	}
+	apiKey, err := core.ReadSecretLine(options.Stdin)
+	if hidden {
+		fmt.Fprintln(stderr)
+	}
+	if err != nil {
+		fmt.Fprintln(stderr, "error: could not read the API key")
+		return 1
+	}
+	text, err := core.SwitchCreate(home, client, name, description, endpoint, model, apiKey)
+	if err != nil {
+		return printSwitchError(stderr, err)
+	}
+	fmt.Fprintln(stdout, text)
+	return 0
+}
+
+func runSwitchShow(args []string, stdout, stderr io.Writer, home string) int {
+	if len(args) < 1 || len(args) > 2 {
+		fmt.Fprintln(stderr, core.SwitchShowUsage())
+		return 2
+	}
+	name := ""
+	if len(args) == 2 {
+		name = args[1]
+	}
+	text, err := core.SwitchShow(home, args[0], name)
+	if err != nil {
+		return printSwitchError(stderr, err)
+	}
+	fmt.Fprintln(stdout, text)
+	return 0
+}
+
+func runSwitchEdit(args []string, stdout, stderr io.Writer, options Options, home string) int {
+	client, name, edit, apiKey, ok := parseSwitchEdit(args)
+	if !ok {
+		fmt.Fprintln(stderr, core.SwitchEditUsage())
+		return 2
+	}
+	if edit.Description == nil && edit.Endpoint == nil && edit.Model == nil && !apiKey {
+		fmt.Fprintln(stderr, "error: nothing to change")
+		return 2
+	}
+	if apiKey {
+		hidden := createInputHidden(options)
+		if hidden {
+			fmt.Fprint(stderr, "API key: ")
+		}
+		key, err := core.ReadSecretLine(options.Stdin)
+		if hidden {
+			fmt.Fprintln(stderr)
+		}
+		if err != nil {
+			fmt.Fprintln(stderr, "error: could not read the API key")
+			return 1
+		}
+		edit.APIKey = &key
+	}
+	text, err := core.ApplySwitchEdit(home, client, name, edit)
+	prompt, prompted := core.IsSwitchPrompt(err)
+	if prompted && prompt.Kind == "edit" {
+		fmt.Fprintln(stdout, prompt.ConflictText())
+		fmt.Fprint(stderr, "Keep the live value: k. Take the new value: n. Enter cancels: ")
+		line, readErr := readPromptLine(options.Stdin)
+		if readErr != nil || strings.TrimSpace(line) == "" || strings.TrimSpace(line) == "k" {
+			fmt.Fprintln(stdout, "Kept the live values. This edit did not apply.")
+			return 1
+		}
+		if strings.TrimSpace(line) != "n" {
+			return switchCancelled(stdout)
+		}
+		text, err = core.ApplySwitchEditAdopt(home, client, name, edit)
+	}
+	if err != nil {
+		return printSwitchError(stderr, err)
+	}
+	fmt.Fprintln(stdout, text)
+	return 0
+}
+
+func parseSwitchEdit(args []string) (client, name string, edit core.SwitchEdit, apiKey, ok bool) {
+	if len(args) < 2 {
+		return "", "", core.SwitchEdit{}, false, false
+	}
+	client, name = args[0], args[1]
+	for i := 2; i < len(args); i++ {
+		switch args[i] {
+		case "--description", "--endpoint", "--model":
+			if i+1 >= len(args) {
+				return "", "", core.SwitchEdit{}, false, false
+			}
+			value := args[i+1]
+			switch args[i] {
+			case "--description":
+				edit.Description = &value
+			case "--endpoint":
+				edit.Endpoint = &value
+			case "--model":
+				edit.Model = &value
+			}
+			i++
+		case "--api-key":
+			apiKey = true
+		default:
+			return "", "", core.SwitchEdit{}, false, false
+		}
+	}
+	return client, name, edit, apiKey, true
+}
+
+func switchCreateUsage() string {
+	flags := "[--description <text>] [--endpoint <url>] [--model <name>]"
+	clients := "codex|claude|gemini|grok"
+	return "usage: acm switch create <" + clients + "> [name] " + flags + "\n" +
+		"usage: acm switch <" + clients + "> create [name] " + flags
+}
+
 func createInputHidden(options Options) bool {
 	if options.IsTerminal != nil {
 		return options.IsTerminal()
@@ -106,6 +274,103 @@ type createProvided struct {
 	description bool
 	endpoint    bool
 	model       bool
+}
+
+func parseSwitchCreate(args []string) (client, name, description, endpoint, model string, provided createProvided, ok bool) {
+	if len(args) < 2 {
+		return "", "", "", "", "", createProvided{}, false
+	}
+	client, name = args[0], args[1]
+	for i := 2; i < len(args); i++ {
+		value, found := switchFlagValue(args, &i)
+		if !found {
+			return "", "", "", "", "", createProvided{}, false
+		}
+		switch args[i-1] {
+		case "--description":
+			description = value
+			provided.description = true
+		case "--endpoint":
+			endpoint = value
+			provided.endpoint = true
+		case "--model":
+			model = value
+			provided.model = true
+		default:
+			return "", "", "", "", "", createProvided{}, false
+		}
+	}
+	return client, name, description, endpoint, model, provided, true
+}
+
+func promptCreateFields(client, description, endpoint, model string, provided createProvided, options Options, stderr io.Writer) (string, string, string, int) {
+	askDescription := !provided.description
+	askEndpoint := !provided.endpoint
+	askModel := !provided.model
+	if !askDescription && !askEndpoint && !askModel {
+		return description, endpoint, model, 0
+	}
+	if hint := createPromptHint(client, askDescription, askEndpoint, askModel); hint != "" {
+		fmt.Fprintln(stderr, hint)
+	}
+	var err error
+	if askDescription {
+		description, err = promptCreateLine(options.Stdin, stderr, "description: ")
+	}
+	if err == nil && askEndpoint {
+		endpoint, err = promptCreateLine(options.Stdin, stderr, "endpoint: ")
+	}
+	if err == nil && askModel {
+		model, err = promptCreateLine(options.Stdin, stderr, "model: ")
+	}
+	if err != nil {
+		fmt.Fprintln(stderr, "error: could not read input")
+		return "", "", "", 1
+	}
+	if client == "grok" && strings.TrimSpace(model) == "" {
+		fmt.Fprintln(stderr, "error: creating a grok config needs a model")
+		return "", "", "", 2
+	}
+	return strings.TrimSpace(description), strings.TrimSpace(endpoint), strings.TrimSpace(model), 0
+}
+
+func createPromptHint(client string, askDescription, askEndpoint, askModel bool) string {
+	var optional []string
+	if askDescription {
+		optional = append(optional, "description")
+	}
+	if askEndpoint {
+		optional = append(optional, "endpoint")
+	}
+	if askModel && client != "grok" {
+		optional = append(optional, "model")
+	}
+	var parts []string
+	if len(optional) > 0 {
+		parts = append(parts, joinPromptLabels(optional)+" can be left blank.")
+	}
+	if askModel && client == "grok" {
+		parts = append(parts, "Model is required.")
+	}
+	return strings.Join(parts, "")
+}
+
+func joinPromptLabels(items []string) string {
+	switch len(items) {
+	case 0:
+		return ""
+	case 1:
+		return items[0]
+	case 2:
+		return items[0] + " and " + items[1]
+	default:
+		return strings.Join(items[:len(items)-1], ", ") + ", and " + items[len(items)-1]
+	}
+}
+
+func promptCreateLine(r io.Reader, stderr io.Writer, label string) (string, error) {
+	fmt.Fprint(stderr, label)
+	return readPromptLine(r)
 }
 
 func readPromptLine(r io.Reader) (string, error) {
