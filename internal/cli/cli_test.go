@@ -7,7 +7,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
-	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -59,99 +58,6 @@ func TestRunUnknownCommand(t *testing.T) {
 	if !strings.Contains(stderr.String(), "unknown command") {
 		t.Fatal("field stderr")
 	}
-}
-
-func TestRunListColorsOnlyForTerminal(t *testing.T) {
-	var stdout, stderr bytes.Buffer
-	home := t.TempDir()
-	mainDir := filepath.Join(home, ".acm", "runtime", "codex", "main")
-	mustWriteFile(t, filepath.Join(home, ".codex", "config.toml"), "main\n", 0o600)
-	mustWriteFile(t, filepath.Join(mainDir, "config.toml"), "main\n", 0o600)
-
-	code := RunWithOptions([]string{"list", "codex"}, &stdout, &stderr, Options{
-		Home:       home,
-		Env:        []string{},
-		IsTerminal: func() bool { return true },
-	})
-	if code != 0 {
-		t.Fatalf("exit %d field stderr", code)
-	}
-	if !strings.Contains(stdout.String(), "\x1b[") {
-		t.Fatal("field stdout")
-	}
-
-	stdout.Reset()
-	stderr.Reset()
-	code = RunWithOptions([]string{"list", "codex"}, &stdout, &stderr, Options{
-		Home:       home,
-		Env:        []string{"NO_COLOR=1"},
-		IsTerminal: func() bool { return true },
-	})
-	if code != 0 {
-		t.Fatalf("exit %d field stderr", code)
-	}
-	if strings.Contains(stdout.String(), "\x1b[") {
-		t.Fatal("field stdout")
-	}
-}
-
-func TestListLeavesRuntimeDirectoryUnchanged(t *testing.T) {
-	home := t.TempDir()
-	runtime := filepath.Join(home, ".acm", "runtime", "codex", "work")
-	mustWriteFile(t, filepath.Join(runtime, "config.toml"), "keep-me\n", 0o640)
-	mustWriteFile(t, filepath.Join(runtime, "nested", "note.txt"), "same\n", 0o600)
-	before := treeDigest(t, filepath.Join(home, ".acm", "runtime"))
-
-	var stdout, stderr bytes.Buffer
-	code := RunWithOptions([]string{"list"}, &stdout, &stderr, Options{Home: home})
-	if code != 0 {
-		t.Fatalf("exit %d stderr %q", code, stderr.String())
-	}
-	if strings.Contains(stdout.String(), "Old profiles") {
-		t.Fatalf("stdout = %q", stdout.String())
-	}
-	if strings.Contains(stdout.String(), "keep-me") || strings.Contains(stdout.String(), "work") {
-		t.Fatalf("list printed a runtime directory: %q", stdout.String())
-	}
-	if treeDigest(t, filepath.Join(home, ".acm", "runtime")) != before {
-		t.Fatal("legacy runtime directory changed")
-	}
-
-	stdout.Reset()
-	plain := t.TempDir()
-	code = RunWithOptions([]string{"list"}, &stdout, &stderr, Options{Home: plain})
-	if code != 0 || strings.Contains(stdout.String(), "Old profiles") || strings.Contains(stdout.String(), "runtime") {
-		t.Fatalf("plain list = %q exit %d", stdout.String(), code)
-	}
-}
-
-func treeDigest(t *testing.T, root string) string {
-	t.Helper()
-	sum := sha256.New()
-	err := filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		rel, err := filepath.Rel(root, path)
-		if err != nil {
-			return err
-		}
-		sum.Write([]byte(rel))
-		sum.Write([]byte{0})
-		if entry.IsDir() {
-			return nil
-		}
-		data, err := os.ReadFile(path)
-		if err != nil {
-			return err
-		}
-		sum.Write(data)
-		return nil
-	})
-	if err != nil {
-		t.Fatalf("snapshot %s: %v", root, err)
-	}
-	return hex.EncodeToString(sum.Sum(nil))
 }
 
 func TestRunUpgradeCheck(t *testing.T) {
@@ -314,6 +220,243 @@ func TestUpgradeChannelFlagDoesNotSave(t *testing.T) {
 	}
 }
 
+func TestRunListShowsSavedSwitchAccounts(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+	home := t.TempDir()
+	auth := "{\"OPENAI_API_KEY\":\"secret\"}\n"
+	config := "model_provider = \"openai\"\n"
+	mustWriteFile(t, filepath.Join(home, ".acm", "configs", "codex", "apikey", "auth.json"), auth, 0o600)
+	mustWriteFile(t, filepath.Join(home, ".acm", "configs", "codex", "apikey", "config.toml"), config, 0o600)
+	mustWriteFile(t, filepath.Join(home, ".acm", "configs", "codex", "chatgpt", "auth.json"), "{\"auth_mode\":\"chatgpt\"}\n", 0o600)
+	mustWriteFile(t, filepath.Join(home, ".acm", "configs", "codex", "chatgpt", "config.toml"), config, 0o600)
+	mustWriteFile(t, filepath.Join(home, ".codex", "auth.json"), auth, 0o600)
+	mustWriteFile(t, filepath.Join(home, ".codex", "config.toml"), config, 0o600)
+	markInstalled(t, home, "codex")
+
+	code := RunWithOptions([]string{"list"}, &stdout, &stderr, Options{Home: home})
+	if code != 0 {
+		t.Fatalf("exit %d field stderr", code)
+	}
+	output := stdout.String()
+	if strings.Contains(output, "no profiles") {
+		t.Fatal("field stdout")
+	}
+	if !strings.Contains(output, "codex  current config is unknown\n") || !strings.Contains(output, "apikey\n") {
+		t.Fatal("field stdout")
+	}
+	if !strings.Contains(output, "     chatgpt\n") || !strings.Contains(output, "gemini  not installed\n") {
+		t.Fatal("field stdout")
+	}
+}
+
+func TestRunListColorsOnlyForTerminal(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+	home := t.TempDir()
+	mainDir := filepath.Join(home, ".acm", "runtime", "codex", "main")
+	mustWriteFile(t, filepath.Join(home, ".codex", "config.toml"), "main\n", 0o600)
+	mustWriteFile(t, filepath.Join(mainDir, "config.toml"), "main\n", 0o600)
+
+	code := RunWithOptions([]string{"list", "codex"}, &stdout, &stderr, Options{
+		Home:       home,
+		Env:        []string{},
+		IsTerminal: func() bool { return true },
+	})
+	if code != 0 {
+		t.Fatalf("exit %d field stderr", code)
+	}
+	if !strings.Contains(stdout.String(), "\x1b[") {
+		t.Fatal("field stdout")
+	}
+
+	stdout.Reset()
+	stderr.Reset()
+	code = RunWithOptions([]string{"list", "codex"}, &stdout, &stderr, Options{
+		Home:       home,
+		Env:        []string{"NO_COLOR=1"},
+		IsTerminal: func() bool { return true },
+	})
+	if code != 0 {
+		t.Fatalf("exit %d field stderr", code)
+	}
+	if strings.Contains(stdout.String(), "\x1b[") {
+		t.Fatal("field stdout")
+	}
+}
+
+func TestRemovedCommandsMatchUnknownErrors(t *testing.T) {
+	baseCode, baseOut, baseErr := runCLI(t, "nope")
+	if baseCode != 2 || baseOut != "" || !strings.Contains(baseErr, "unknown command \"nope\"") || !strings.Contains(baseErr, "Run `acm help` to see available commands.") {
+		t.Fatalf("unknown = %d %q %q", baseCode, baseOut, baseErr)
+	}
+
+	hints := map[string]string{
+		"new":     "hint: acm switch create <agent> <name>",
+		"use":     "hint: acm switch <agent> <name>",
+		"import":  "hint: acm switch import <agent> <name>",
+		"diff":    "hint: acm switch diff",
+		"current": "hint: acm switch <agent> status",
+		"rm":      "hint: acm switch rm <agent> <name>",
+		"backup":  "hint: acm switch backs up every file it changes to ~/.acm/backups/switch/<agent>/; acm switch restore <agent> puts the client directory back",
+		"restore": "hint: acm switch backs up every file it changes to ~/.acm/backups/switch/<agent>/; acm switch restore <agent> puts the client directory back",
+	}
+	for command, hint := range hints {
+		code, stdout, stderr := runCLI(t, command, "codex")
+		want := strings.ReplaceAll(baseErr, "\"nope\"", "\""+command+"\"")
+		if code != baseCode || stdout != "" || stderr != want+hint+"\n" {
+			t.Fatalf("%s stderr = %q, want %q", command, stderr, want+hint+"\n")
+		}
+	}
+	for _, command := range []string{"alias", "local", "info", "env", "run", "shell", "shim", "__shim", "remove", "delete", "trash"} {
+		code, stdout, stderr := runCLI(t, command)
+		want := strings.ReplaceAll(baseErr, "\"nope\"", "\""+command+"\"")
+		if code != baseCode || stdout != "" || stderr != want {
+			t.Fatalf("%s stderr = %q, want %q", command, stderr, want)
+		}
+	}
+}
+
+func TestListLeavesRuntimeDirectoryUnchanged(t *testing.T) {
+	home := t.TempDir()
+	runtime := filepath.Join(home, ".acm", "runtime", "codex", "work")
+	mustWriteFile(t, filepath.Join(runtime, "config.toml"), "keep-me\n", 0o640)
+	mustWriteFile(t, filepath.Join(runtime, "nested", "note.txt"), "same\n", 0o600)
+	before := treeDigest(t, filepath.Join(home, ".acm", "runtime"))
+
+	var stdout, stderr bytes.Buffer
+	code := RunWithOptions([]string{"list"}, &stdout, &stderr, Options{Home: home})
+	if code != 0 {
+		t.Fatalf("exit %d stderr %q", code, stderr.String())
+	}
+	if strings.Contains(stdout.String(), "Old profiles") {
+		t.Fatalf("stdout = %q", stdout.String())
+	}
+	if strings.Contains(stdout.String(), "keep-me") || strings.Contains(stdout.String(), "work") {
+		t.Fatalf("list printed a runtime directory: %q", stdout.String())
+	}
+	if treeDigest(t, filepath.Join(home, ".acm", "runtime")) != before {
+		t.Fatal("legacy runtime directory changed")
+	}
+
+	stdout.Reset()
+	plain := t.TempDir()
+	code = RunWithOptions([]string{"list"}, &stdout, &stderr, Options{Home: plain})
+	if code != 0 || strings.Contains(stdout.String(), "Old profiles") || strings.Contains(stdout.String(), "runtime") {
+		t.Fatalf("plain list = %q exit %d", stdout.String(), code)
+	}
+}
+
+func TestTemporaryHomeAccountCommands(t *testing.T) {
+	home := t.TempDir()
+	markInstalled(t, home, "codex")
+	source := filepath.Join(home, "import-src")
+	mustWriteFile(t, filepath.Join(source, "auth.json"), "other-auth\n", 0o600)
+	mustWriteFile(t, filepath.Join(source, "config.toml"), "model = \"other\"\n", 0o600)
+
+	runOK := func(args []string, stdin string, want string) string {
+		t.Helper()
+		var stdout, stderr bytes.Buffer
+		code := RunWithOptions(args, &stdout, &stderr, Options{
+			Home:       home,
+			Stdin:      strings.NewReader(stdin),
+			IsTerminal: func() bool { return false },
+		})
+		if code != 0 || !strings.Contains(stdout.String(), want) {
+			t.Fatalf("%v exit %d stdout %q stderr %q", args, code, stdout.String(), stderr.String())
+		}
+		return stdout.String()
+	}
+
+	runOK([]string{"switch", "create", "codex", "work", "--description", "Work", "--endpoint", "https://proxy.example/v1", "--model", "gpt-test"}, "sk-work\n", "created codex/work")
+	runOK([]string{"switch", "import", "codex", "other", "--from", source}, "", "imported codex/other")
+	runOK([]string{"switch", "codex", "work"}, "", "Switched to work")
+	runOK([]string{"switch", "codex", "other"}, "", "Switched to other")
+	runOK([]string{"switch", "diff", "codex"}, "", "current config changes")
+	mustWriteFile(t, filepath.Join(home, ".codex", "config.toml"), "model = \"live\"\n", 0o600)
+	runOK([]string{"switch", "diff", "codex", "other"}, "", "live")
+	runOK([]string{"switch", "apply", "codex"}, "1\n", "saved codex/other")
+	mustWriteFile(t, filepath.Join(home, ".codex", "config.toml"), "model = \"dirty\"\n", 0o600)
+	runOK([]string{"switch", "restore", "codex"}, "y\n", "restored")
+	runOK([]string{"switch", "rm", "codex", "work"}, "", "removed codex/work")
+	runOK([]string{"list"}, "", "codex")
+	runOK([]string{"doctor"}, "", "codex config")
+	var stdout, stderr bytes.Buffer
+	code := RunWithOptions([]string{"doctor"}, &stdout, &stderr, Options{Home: home})
+	if code != 0 || strings.Contains(stdout.String(), "shim") || strings.Contains(stdout.String(), "runtime root") {
+		t.Fatalf("doctor = %q", stdout.String())
+	}
+}
+
+func runCLI(t *testing.T, args ...string) (int, string, string) {
+	t.Helper()
+	var stdout, stderr bytes.Buffer
+	code := Run(args, &stdout, &stderr)
+	return code, stdout.String(), stderr.String()
+}
+
+func treeDigest(t *testing.T, root string) string {
+	t.Helper()
+	sum := sha256.New()
+	err := filepath.Walk(root, func(path string, info os.FileInfo, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(root, path)
+		if err != nil {
+			return err
+		}
+		fmt.Fprintf(sum, "%s %v\n", rel, info.Mode())
+		if info.Mode()&os.ModeSymlink != 0 {
+			target, err := os.Readlink(path)
+			if err != nil {
+				return err
+			}
+			fmt.Fprintf(sum, "link %s\n", target)
+			return nil
+		}
+		if info.Mode().IsRegular() {
+			data, err := os.ReadFile(path)
+			if err != nil {
+				return err
+			}
+			sum.Write(data)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("snapshot %s: %v", root, err)
+	}
+	return hex.EncodeToString(sum.Sum(nil))
+}
+
+func TestRunDoctor(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+	home := t.TempDir()
+	mustWriteFile(t, filepath.Join(home, ".codex", "config.toml"), "", 0o600)
+
+	code := RunWithOptions([]string{"doctor"}, &stdout, &stderr, Options{
+		Home: home,
+	})
+	if code != 0 {
+		t.Fatalf("exit %d field stderr", code)
+	}
+	output := stdout.String()
+	for _, client := range []string{"codex", "claude", "gemini", "grok"} {
+		if !strings.Contains(output, client+" config") {
+			t.Fatalf("doctor output has no %s: %q", client, output)
+		}
+	}
+}
+
+func mustWriteFile(t *testing.T, path, content string, perm os.FileMode) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	if err := os.WriteFile(path, []byte(content), perm); err != nil {
+		t.Fatalf("write file: %v", err)
+	}
+}
+
 func newCLIUpgradeServer(t *testing.T, version string, binary []byte) *httptest.Server {
 	t.Helper()
 	archive := makeCLITarGzip(t, binary)
@@ -362,32 +505,4 @@ func makeCLITarGzip(t *testing.T, binary []byte) []byte {
 		t.Fatalf("close gzip: %v", err)
 	}
 	return buffer.Bytes()
-}
-func TestRunDoctor(t *testing.T) {
-	var stdout, stderr bytes.Buffer
-	home := t.TempDir()
-	mustWriteFile(t, filepath.Join(home, ".codex", "config.toml"), "", 0o600)
-
-	code := RunWithOptions([]string{"doctor"}, &stdout, &stderr, Options{
-		Home: home,
-	})
-	if code != 0 {
-		t.Fatalf("exit %d field stderr", code)
-	}
-	output := stdout.String()
-	for _, client := range []string{"codex", "claude", "gemini", "grok"} {
-		if !strings.Contains(output, client+" config") {
-			t.Fatalf("doctor output has no %s: %q", client, output)
-		}
-	}
-}
-
-func mustWriteFile(t *testing.T, path, content string, perm os.FileMode) {
-	t.Helper()
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		t.Fatalf("mkdir: %v", err)
-	}
-	if err := os.WriteFile(path, []byte(content), perm); err != nil {
-		t.Fatalf("write file: %v", err)
-	}
 }

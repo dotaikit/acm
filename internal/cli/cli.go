@@ -43,10 +43,10 @@ func RunWithOptions(args []string, stdout, stderr io.Writer, options Options) in
 		switch args[0] {
 		case "list":
 			return runList(args[1:], stdout, stderr, options)
-		case "doctor":
-			return runDoctor(args[1:], stdout, stderr, options)
 		case "client":
 			return runClient(args[1:], stdout, stderr, options)
+		case "doctor":
+			return runDoctor(args[1:], stdout, stderr, options)
 		case "schema":
 			return runSchema(args[1:], stdout, stderr, options)
 		case "switch":
@@ -72,7 +72,33 @@ func RunWithOptions(args []string, stdout, stderr io.Writer, options Options) in
 	default:
 		fmt.Fprintf(stderr, "acm: %v\n", err)
 		fmt.Fprintln(stderr, "Run `acm help` to see available commands.")
+		if len(args) > 0 {
+			if hint := removedCommandHint(args[0]); hint != "" {
+				fmt.Fprintln(stderr, hint)
+			}
+		}
 		return 2
+	}
+}
+
+func removedCommandHint(command string) string {
+	switch command {
+	case "new":
+		return "hint: acm switch create <agent> <name>"
+	case "use":
+		return "hint: acm switch <agent> <name>"
+	case "import":
+		return "hint: acm switch import <agent> <name>"
+	case "diff":
+		return "hint: acm switch diff"
+	case "current":
+		return "hint: acm switch <agent> status"
+	case "rm":
+		return "hint: acm switch rm <agent> <name>"
+	case "backup", "restore":
+		return "hint: acm switch backs up every file it changes to ~/.acm/backups/switch/<agent>/; acm switch restore <agent> puts the client directory back"
+	default:
+		return ""
 	}
 }
 

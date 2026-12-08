@@ -159,16 +159,6 @@ func runClient(args []string, stdout, stderr io.Writer, options Options) int {
 		}
 		fmt.Fprintf(stdout, "pinned %s %s\n", args[1], args[2])
 		return 0
-	case "unpin":
-		if len(args) != 2 {
-			fmt.Fprintln(stderr, "usage: acm client unpin <codex|claude|gemini|grok>")
-			return 2
-		}
-		if err := core.UnpinManagedClient(home, args[1]); err != nil {
-			return printSwitchError(stderr, err)
-		}
-		fmt.Fprintf(stdout, "unpinned %s\n", args[1])
-		return 0
 	case "migrate":
 		if len(args) != 1 {
 			fmt.Fprintln(stderr, "usage: acm client migrate")
@@ -180,8 +170,18 @@ func runClient(args []string, stdout, stderr io.Writer, options Options) int {
 		}
 		fmt.Fprintln(stdout, text)
 		return 0
+	case "unpin":
+		if len(args) != 2 {
+			fmt.Fprintln(stderr, "usage: acm client unpin <codex|claude|gemini|grok>")
+			return 2
+		}
+		if err := core.UnpinManagedClient(home, args[1]); err != nil {
+			return printSwitchError(stderr, err)
+		}
+		fmt.Fprintf(stdout, "unpinned %s\n", args[1])
+		return 0
 	default:
-		fmt.Fprintln(stderr, "usage: acm client [list|install|update|run|env|pin|unpin|migrate]")
+		fmt.Fprintln(stderr, "usage: acm client [list|install|update|run|env|pin|migrate]")
 		return 2
 	}
 }

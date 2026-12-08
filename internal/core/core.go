@@ -58,8 +58,8 @@ var commandSpecs = map[string]CommandSpec{
 	},
 	"switch": {
 		Name:    "switch",
-		Usage:   "acm switch [codex|claude|gemini|grok|import|create|add|rm|show|edit|diff|apply|restore|field]",
-		Summary: "Overlay a saved agent account on the client directory; show or edit its fields.",
+		Usage:   "acm switch [codex|claude|gemini|grok|import|create|add|rm|show|edit|diff|apply|restore|field|mv]",
+		Summary: "Overlay a saved agent account on the client directory; compare, save, or restore its fields.",
 	},
 }
 
@@ -114,12 +114,20 @@ func HelpText() string {
 
 	builder.WriteString("\nExamples:\n")
 	builder.WriteString("  acm list\n")
-	builder.WriteString("  acm doctor\n")
 	builder.WriteString("  acm upgrade --check\n")
+	builder.WriteString("  acm switch import gemini studio\n")
+	builder.WriteString("  acm switch create gemini studio\n")
+	builder.WriteString("  acm switch gemini create\n")
+	builder.WriteString("  acm switch codex apikey\n")
+	builder.WriteString("  acm switch claude status\n")
 	builder.WriteString("  acm client list\n")
 	builder.WriteString("  acm client install codex\n")
-	builder.WriteString("  acm switch import codex work\n")
-	builder.WriteString("  acm switch codex work\n")
+	builder.WriteString("  acm client update --check\n")
+	builder.WriteString("  acm switch add codex proxy --description example\n")
+	builder.WriteString("  acm switch rm codex proxy\n")
+	builder.WriteString("  acm switch mv codex proxy work\n")
+	builder.WriteString("  acm switch diff\n")
+	builder.WriteString("  acm switch field claude add settings.json env.HTTPS_PROXY\n")
 
 	return builder.String()
 }
@@ -167,10 +175,10 @@ func nextStepsFor(command string) []string {
 		return []string{"Check the ACM root.", "Check supported agent default config directories."}
 	case "upgrade":
 		return []string{"Check the saved release channel, or the pre-release channel when --pre is set.", "Download, verify, and replace the current binary when confirmed."}
+	case "switch":
+		return []string{"Import an existing account or create one from an API key.", "Show or edit a saved account, then overlay the fields it sets on the client directory.", "Track extra fields with acm switch field."}
 	case "client":
 		return []string{"Inspect installed agent clients.", "Install a missing client or update installed clients."}
-	case "switch":
-		return []string{"Import an existing account or create one from an API key.", "Show or edit a saved account, then overlay the fields it sets on the client directory.", "Compare, save, or restore fields, including a custom tracked field."}
 	default:
 		return nil
 	}

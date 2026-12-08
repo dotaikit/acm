@@ -446,6 +446,64 @@ func SwitchRemove(home, client, name string) (string, error) {
 // there.
 var renameBeforeRecord func() error
 
+// SwitchMove renames a saved config. It does not read or write account files.
+// The description in meta.json stays. The success line is not stored; switch
+// builds it from the new name. When the config is current, the applied
+// record, active.json (if that entry is still the old name), and Codex .mode
+// take the new name.
+func SwitchMove(home, client, oldName, newName string) (string, error) {
+	unlock, lockErr := lockSwitchClient(home, client)
+	if lockErr != nil {
+		return "", lockErr
+	}
+	defer unlock()
+	spec, ok := switchSpec(client)
+	if !ok {
+		return "", &SwitchFailure{Code: 2, Text: switchMoveUsage()}
+	}
+	if err := stackEnter(home, spec); err != nil {
+		return "", err
+	}
+	installed, err := ManagedClientInstalled(home, spec.id)
+	if err != nil {
+		return "", err
+	}
+	if !installed {
+		return "", &SwitchFailure{Code: 1, Text: fmt.Sprintf("error: %s is not installed. Run acm client install %s", spec.id, spec.id)}
+	}
+	if ValidateScopedName("config", oldName) != nil || ValidateScopedName("config", newName) != nil || reservedSwitchName(newName) {
+		return "", &SwitchFailure{Code: 2, Text: switchMoveUsage()}
+	}
+	config, ok := findSwitchConfig(home, spec, oldName)
+	if !ok {
+		return "", &SwitchFailure{Code: 1, Text: "error: config file not found: " + switchConfigDir(home, spec.id, oldName)}
+	}
+	newDir := switchConfigDir(home, spec.id, newName)
+	if _, err := os.Lstat(newDir); err == nil {
+		return "", &SwitchFailure{Code: 1, Text: "error: config already exists: " + newDir}
+	} else if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return "", err
+	}
+	state, err := loadStackState(home, spec.id)
+	current := err == nil && state.Name == oldName
+	journal := stackJournal{RenameFrom: oldName, RenameTo: newName, Current: current}
+	if err := writeStackJournal(home, spec.id, journal); err != nil {
+		return "", err
+	}
+	if err := os.Rename(config.Dir, newDir); err != nil {
+		return "", errors.Join(err, removeStackJournal(home, spec.id))
+	}
+	if renameBeforeRecord != nil {
+		if err := renameBeforeRecord(); err != nil {
+			return "", err
+		}
+	}
+	if err := finishStackRename(home, spec, journal); err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("renamed %s/%s %s", spec.id, oldName, newName), nil
+}
+
 func clearActive(home, client, name string) error {
 	path := filepath.Join(home, ".acm", switchActiveFile)
 	data, err := os.ReadFile(path)

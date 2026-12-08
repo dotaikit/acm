@@ -54,8 +54,11 @@ func runSwitch(args []string, stdout, stderr io.Writer, options Options) int {
 	if args[0] == "field" {
 		return runSwitchField(args[1:], stdout, stderr, home)
 	}
+	if args[0] == "mv" {
+		return runSwitchMove(args[1:], stdout, stderr, home)
+	}
 	if args[0] == "status" || !core.KnownSwitchClient(args[0]) {
-		fmt.Fprintln(stderr, "usage: acm switch [codex|claude|gemini|grok|import|create|add|rm|show|edit|diff|apply|restore|field]")
+		fmt.Fprintln(stderr, "usage: acm switch [codex|claude|gemini|grok|import|create|add|rm|show|edit|diff|apply|restore|field|mv]")
 		return 2
 	}
 	client := args[0]
@@ -74,6 +77,8 @@ func runSwitch(args []string, stdout, stderr io.Writer, options Options) int {
 			return runSwitchAdd(tail, stdout, stderr, home)
 		case "import":
 			return runSwitchImport(tail, stdout, stderr, home)
+		case "mv":
+			return runSwitchMove(tail, stdout, stderr, home)
 		}
 	}
 	if code := requireInstalledClient(home, client, stderr); code != 0 {
@@ -759,6 +764,44 @@ func resolveSwitchConflict(prompt *core.SwitchAction, home string, stdout, stder
 	return 0
 }
 
+func runSwitchMove(args []string, stdout, stderr io.Writer, home string) int {
+	if len(args) != 3 || !core.KnownSwitchClient(args[0]) {
+		fmt.Fprintln(stderr, "usage: acm switch mv <codex|claude|gemini|grok> <old> <new>")
+		return 2
+	}
+	text, err := core.SwitchMove(home, args[0], args[1], args[2])
+	if err != nil {
+		return printSwitchError(stderr, err)
+	}
+	fmt.Fprintln(stdout, text)
+	return 0
+}
+
+func runSwitchField(args []string, stdout, stderr io.Writer, home string) int {
+	if len(args) != 4 || (args[1] != "add" && args[1] != "rm") {
+		fmt.Fprintln(stderr, "usage: acm switch field <codex|claude|gemini|grok> <add|rm> <file> <key>")
+		return 2
+	}
+	var err error
+	notice := ""
+	if args[1] == "add" {
+		notice, err = core.AddSwitchField(home, args[0], args[2], args[3])
+	} else {
+		err = core.RemoveSwitchField(home, args[0], args[2], args[3])
+	}
+	if err != nil {
+		return printSwitchError(stderr, err)
+	}
+	fmt.Fprintf(stdout, "updated %s field %s %s\n", args[0], args[2], args[3])
+	if notice != "" {
+		fmt.Fprintln(stdout, notice)
+	}
+	return 0
+}
+
+// switchCancelled ends a command whose prompt was cancelled or could not be
+// answered (stdin closed or not a terminal). Nothing was changed; the exit
+// code is 1 so scripts can tell it did not take effect.
 func switchCancelled(stdout io.Writer) int {
 	fmt.Fprintln(stdout, "Cancelled. Nothing was changed.")
 	return 1
@@ -822,26 +865,4 @@ func savedSwitchNames(home, client string) []string {
 
 func switchTerminal(options Options) bool {
 	return createInputHidden(options)
-}
-
-func runSwitchField(args []string, stdout, stderr io.Writer, home string) int {
-	if len(args) != 4 || (args[1] != "add" && args[1] != "rm") {
-		fmt.Fprintln(stderr, "usage: acm switch field <codex|claude|gemini|grok> <add|rm> <file> <key>")
-		return 2
-	}
-	var err error
-	notice := ""
-	if args[1] == "add" {
-		notice, err = core.AddSwitchField(home, args[0], args[2], args[3])
-	} else {
-		err = core.RemoveSwitchField(home, args[0], args[2], args[3])
-	}
-	if err != nil {
-		return printSwitchError(stderr, err)
-	}
-	fmt.Fprintf(stdout, "updated %s field %s %s\n", args[0], args[2], args[3])
-	if notice != "" {
-		fmt.Fprintln(stdout, notice)
-	}
-	return 0
 }

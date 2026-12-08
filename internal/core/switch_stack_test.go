@@ -2104,6 +2104,319 @@ func markTestClient(t *testing.T, home, id string) {
 	}
 }
 
+func TestRenameLeavesStoredSuccess(t *testing.T) {
+	home := t.TempDir()
+	markTestClient(t, home, "codex")
+	live := filepath.Join(home, ".codex")
+	mustWrite(t, filepath.Join(live, "config.toml"), "model = \"gpt-5\"\n")
+	mustWrite(t, filepath.Join(live, "auth.json"), "{\"OPENAI_API_KEY\":\"sk\"}\n")
+	if _, err := SwitchAdd(home, "codex", "work", "work log", ""); err != nil {
+		t.Fatal(err)
+	}
+	metaPath := filepath.Join(home, ".acm", "configs", "codex", "work", "meta.json")
+	mustWrite(t, metaPath, "{\"description\":\"work log\",\"success\":\"→ 已切换到 work 模式（work log）\"}\n")
+	if _, err := ApplySwitch(home, "codex", "work"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := SwitchMove(home, "codex", "work", "desk"); err != nil {
+		t.Fatal(err)
+	}
+	meta, err := readSwitchMeta(filepath.Join(home, ".acm", "configs", "codex", "desk", "meta.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if meta.Description != "work log" || meta.Success != "→ 已切换到 work 模式（work log）" {
+		t.Fatalf("meta rewritten: %#v", meta)
+	}
+	spec := codexSwitchSpec()
+	line := switchedLine(spec, SwitchConfig{Name: "desk", Description: meta.Description})
+	if line != "→ Switched to desk (work log)\nRestart Codex if it is running." {
+		t.Fatalf("line = %q", line)
+	}
+	if strings.Contains(line, "已切换到") {
+		t.Fatalf("stored success used: %q", line)
+	}
+}
+
+func TestSwitchMoveRenamesConfig(t *testing.T) {
+	t.Run("not current", func(t *testing.T) {
+		home := t.TempDir()
+		markTestClient(t, home, "codex")
+		live := filepath.Join(home, ".codex")
+		mustWrite(t, filepath.Join(live, "config.toml"), "model = \"gpt-5\"\n")
+		mustWrite(t, filepath.Join(live, "auth.json"), "{\"OPENAI_API_KEY\":\"sk-live\"}\n")
+		if _, err := SwitchAdd(home, "codex", "work", "keep me", ""); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := SwitchCreate(home, "codex", "other", "other", "https://proxy.example/v1", "gpt-x", "sk-other"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := ApplySwitch(home, "codex", "other"); err != nil {
+			t.Fatal(err)
+		}
+		liveBefore := string(mustRead(t, filepath.Join(live, "config.toml")))
+		authBefore := string(mustRead(t, filepath.Join(live, "auth.json")))
+		modeBefore := string(mustRead(t, filepath.Join(live, ".mode")))
+		text, err := SwitchMove(home, "codex", "work", "desk")
+		if err != nil || text != "renamed codex/work desk" {
+			t.Fatalf("move = %q %v", text, err)
+		}
+		if _, err := os.Stat(filepath.Join(home, ".acm", "configs", "codex", "work")); !os.IsNotExist(err) {
+			t.Fatal("old dir remains")
+		}
+		requireRenamedMeta(t, filepath.Join(home, ".acm", "configs", "codex", "desk", "meta.json"), "keep me")
+		if stackCurrentName(home, "codex") != "other" {
+			t.Fatalf("current = %s", stackCurrentName(home, "codex"))
+		}
+		if string(mustRead(t, filepath.Join(live, "config.toml"))) != liveBefore || string(mustRead(t, filepath.Join(live, "auth.json"))) != authBefore || string(mustRead(t, filepath.Join(live, ".mode"))) != modeBefore {
+			t.Fatal("move wrote the client directory")
+		}
+	})
+	t.Run("current keeps edits and mode", func(t *testing.T) {
+		home := t.TempDir()
+		markTestClient(t, home, "codex")
+		live := filepath.Join(home, ".codex")
+		mustWrite(t, filepath.Join(live, "config.toml"), "model = \"gpt-5\"\nsandbox_mode = \"read-only\"\n")
+		mustWrite(t, filepath.Join(live, "auth.json"), "{\"OPENAI_API_KEY\":\"sk-live\"}\n")
+		if _, err := SwitchAdd(home, "codex", "work", "keep me", ""); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := ApplySwitch(home, "codex", "work"); err != nil {
+			t.Fatal(err)
+		}
+		os.Remove(filepath.Join(home, ".acm", "active.json"))
+		mustWrite(t, filepath.Join(live, "config.toml"), "model = \"gpt-6\"\nsandbox_mode = \"workspace-write\"\n")
+		statusBefore, err := SwitchStatusLine(home, "codex")
+		if err != nil {
+			t.Fatal(err)
+		}
+		diffBefore, err := SwitchDiff(home, "codex", "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		overviewBefore, err := SwitchOverview(home)
+		if err != nil {
+			t.Fatal(err)
+		}
+		authBefore := string(mustRead(t, filepath.Join(live, "auth.json")))
+		tomlBefore := string(mustRead(t, filepath.Join(live, "config.toml")))
+		if _, err := SwitchMove(home, "codex", "work", "desk"); err != nil {
+			t.Fatal(err)
+		}
+		statusAfter, err := SwitchStatusLine(home, "codex")
+		if err != nil {
+			t.Fatal(err)
+		}
+		diffAfter, err := SwitchDiff(home, "codex", "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		overviewAfter, err := SwitchOverview(home)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if statusAfter != strings.ReplaceAll(statusBefore, "work", "desk") || diffAfter != diffBefore || overviewAfter != strings.ReplaceAll(overviewBefore, "work", "desk") {
+			t.Fatalf("status %q -> %q\ndiff\n%s\n->\n%s\noverview\n%s\n->\n%s", statusBefore, statusAfter, diffBefore, diffAfter, overviewBefore, overviewAfter)
+		}
+		if got := string(mustRead(t, filepath.Join(live, ".mode"))); got != "desk\n" {
+			t.Fatalf(".mode = %q", got)
+		}
+		if string(mustRead(t, filepath.Join(live, "auth.json"))) != authBefore || string(mustRead(t, filepath.Join(live, "config.toml"))) != tomlBefore {
+			t.Fatal("account files changed")
+		}
+		requireRenamedMeta(t, filepath.Join(home, ".acm", "configs", "codex", "desk", "meta.json"), "keep me")
+		if _, err := os.Stat(filepath.Join(home, ".acm", "active.json")); !os.IsNotExist(err) {
+			t.Fatal("active.json was recreated")
+		}
+		if stackCurrentName(home, "codex") != "desk" {
+			t.Fatalf("current = %s", stackCurrentName(home, "codex"))
+		}
+	})
+	t.Run("active.json follows current name", func(t *testing.T) {
+		home := t.TempDir()
+		markTestClient(t, home, "claude")
+		mustWrite(t, filepath.Join(home, ".claude", "settings.json"), "{\"model\":\"opus\"}\n")
+		if _, err := SwitchAdd(home, "claude", "work", "", ""); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := ApplySwitch(home, "claude", "work"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := SwitchMove(home, "claude", "work", "desk"); err != nil {
+			t.Fatal(err)
+		}
+		if readActiveName(home, "claude") != "desk" {
+			t.Fatalf("active = %q", readActiveName(home, "claude"))
+		}
+		meta, err := readSwitchMeta(filepath.Join(home, ".acm", "configs", "claude", "desk", "meta.json"))
+		if err != nil || meta.Success != "" {
+			t.Fatalf("success = %#v %v", meta, err)
+		}
+		if line := switchedLine(claudeSwitchSpec(), SwitchConfig{Name: "desk"}); line != "→ Switched to desk\nRestart Claude Code if it is running." {
+			t.Fatalf("line = %q", line)
+		}
+		if _, err := os.Stat(filepath.Join(home, ".claude", ".mode")); !os.IsNotExist(err) {
+			t.Fatal("claude .mode was written")
+		}
+	})
+}
+
+func TestSwitchMoveRejectsWithoutWriting(t *testing.T) {
+	home := t.TempDir()
+	markTestClient(t, home, "codex")
+	live := filepath.Join(home, ".codex")
+	mustWrite(t, filepath.Join(live, "config.toml"), "model = \"gpt-5\"\n")
+	mustWrite(t, filepath.Join(live, "auth.json"), "{\"OPENAI_API_KEY\":\"sk\"}\n")
+	if _, err := SwitchAdd(home, "codex", "work", "keep", ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := SwitchAdd(home, "codex", "other", "", ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ApplySwitch(home, "codex", "work"); err != nil {
+		t.Fatal(err)
+	}
+	meta := string(mustRead(t, filepath.Join(home, ".acm", "configs", "codex", "work", "meta.json")))
+	mode := string(mustRead(t, filepath.Join(live, ".mode")))
+	stack := string(mustRead(t, filepath.Join(switchAppliedDir(home, "codex"), "stack.json")))
+	cases := []struct {
+		oldName, newName string
+		text             string
+	}{
+		{"work", "other", "already exists"},
+		{"work", "field", "usage"},
+		{"work", "mv", "usage"},
+		{"work", "status", "usage"},
+		{"work", "../x", "usage"},
+		{"missing", "fresh", "not found"},
+		{"../x", "fresh", "usage"},
+	}
+	for _, c := range cases {
+		_, err := SwitchMove(home, "codex", c.oldName, c.newName)
+		if err == nil || !strings.Contains(err.Error(), c.text) {
+			t.Errorf("move %s -> %s = %v", c.oldName, c.newName, err)
+		}
+	}
+	plain := t.TempDir()
+	mustWrite(t, filepath.Join(plain, ".acm", "configs", "codex", "work", "config.toml"), "model = \"gpt-5\"\n")
+	mustWrite(t, filepath.Join(plain, ".acm", "configs", "codex", "work", "auth.json"), "{\"OPENAI_API_KEY\":\"sk\"}\n")
+	if _, err := SwitchMove(plain, "codex", "work", "desk"); err == nil || !strings.Contains(err.Error(), "not installed") {
+		t.Fatalf("uninstalled = %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(plain, ".acm", "configs", "codex", "desk")); !os.IsNotExist(err) {
+		t.Fatal("uninstalled move renamed the directory")
+	}
+	if _, err := os.Stat(filepath.Join(home, ".acm", "configs", "codex", "desk")); !os.IsNotExist(err) {
+		t.Fatal("rejected move created a directory")
+	}
+	if got := string(mustRead(t, filepath.Join(home, ".acm", "configs", "codex", "work", "meta.json"))); got != meta {
+		t.Fatal("meta changed")
+	}
+	if got := string(mustRead(t, filepath.Join(live, ".mode"))); got != mode {
+		t.Fatal(".mode changed")
+	}
+	if got := string(mustRead(t, filepath.Join(switchAppliedDir(home, "codex"), "stack.json"))); got != stack {
+		t.Fatal("stack changed")
+	}
+}
+
+func TestSwitchMoveFinishesAfterDirectoryRename(t *testing.T) {
+	for _, current := range []bool{false, true} {
+		name := "not current"
+		if current {
+			name = "current"
+		}
+		t.Run(name, func(t *testing.T) {
+			home := t.TempDir()
+			markTestClient(t, home, "codex")
+			live := filepath.Join(home, ".codex")
+			mustWrite(t, filepath.Join(live, "config.toml"), "model = \"gpt-5\"\n")
+			mustWrite(t, filepath.Join(live, "auth.json"), "{\"OPENAI_API_KEY\":\"sk\"}\n")
+			if _, err := SwitchAdd(home, "codex", "work", "keep", ""); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := SwitchAdd(home, "codex", "other", "", ""); err != nil {
+				t.Fatal(err)
+			}
+			target := "other"
+			if current {
+				target = "work"
+			}
+			if _, err := ApplySwitch(home, "codex", target); err != nil {
+				t.Fatal(err)
+			}
+			renameBeforeRecord = func() error { return errors.New("stopped") }
+			t.Cleanup(func() { renameBeforeRecord = nil })
+			if _, err := SwitchMove(home, "codex", "work", "desk"); err == nil {
+				t.Fatal("move did not stop")
+			}
+			if _, err := os.Stat(filepath.Join(home, ".acm", "configs", "codex", "desk")); err != nil {
+				t.Fatal(err)
+			}
+			if stackCurrentName(home, "codex") == "desk" {
+				t.Fatal("record was updated before the stop")
+			}
+			if _, err := os.Stat(filepath.Join(switchAppliedDir(home, "codex"), "journal.json")); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := SwitchDiff(home, "codex", ""); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := os.Stat(filepath.Join(switchAppliedDir(home, "codex"), "journal.json")); !os.IsNotExist(err) {
+				t.Fatal("journal left")
+			}
+			if _, err := os.Stat(filepath.Join(home, ".acm", "configs", "codex", "work")); !os.IsNotExist(err) {
+				t.Fatal("old dir came back")
+			}
+			want := target
+			if current {
+				want = "desk"
+			}
+			if got := stackCurrentName(home, "codex"); got != want {
+				t.Fatalf("current = %s", got)
+			}
+			if current {
+				if got := string(mustRead(t, filepath.Join(live, ".mode"))); got != "desk\n" {
+					t.Fatalf(".mode = %q", got)
+				}
+			} else if got := string(mustRead(t, filepath.Join(live, ".mode"))); got != "other\n" {
+				t.Fatalf(".mode = %q", got)
+			}
+		})
+	}
+}
+
+func TestExistingReservedConfigStillWorks(t *testing.T) {
+	home := t.TempDir()
+	markTestClient(t, home, "codex")
+	configs := filepath.Join(home, ".acm", "configs", "codex")
+	mustWrite(t, filepath.Join(configs, "field", "config.toml"), "model = \"gpt-5\"\n")
+	mustWrite(t, filepath.Join(configs, "field", "auth.json"), "{\"OPENAI_API_KEY\":\"sk-field\"}\n")
+	mustWrite(t, filepath.Join(configs, "field", "meta.json"), "{\"description\":\"kept\"}\n")
+	mustWrite(t, filepath.Join(configs, "mv", "config.toml"), "model = \"gpt-4\"\n")
+	mustWrite(t, filepath.Join(configs, "mv", "auth.json"), "{\"OPENAI_API_KEY\":\"sk-mv\"}\n")
+	mustWrite(t, filepath.Join(home, ".codex", "config.toml"), "model = \"base\"\n")
+	mustWrite(t, filepath.Join(home, ".codex", "auth.json"), "{\"OPENAI_API_KEY\":\"sk-base\"}\n")
+	if _, err := ApplySwitch(home, "codex", "field"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := SwitchAdd(home, "codex", "field", "", ""); err == nil {
+		t.Fatal("created a new config named field")
+	}
+	if _, err := SwitchMove(home, "codex", "mv", "fresh"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := SwitchMove(home, "codex", "fresh", "field"); err == nil {
+		t.Fatal("renamed onto field")
+	}
+	if _, err := os.Stat(filepath.Join(configs, "field")); err != nil {
+		t.Fatal(err)
+	}
+	if stackCurrentName(home, "codex") != "field" {
+		t.Fatalf("current = %s", stackCurrentName(home, "codex"))
+	}
+}
+
 func TestStackFieldAddRejectsObjects(t *testing.T) {
 	for _, run := range []struct{ client, file, live, key string }{
 		{"claude", "settings.json", `{"statusLine":{"type":"command","command":"x"}}`, "statusLine"},
