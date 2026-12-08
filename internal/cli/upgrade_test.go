@@ -46,16 +46,23 @@ func TestRunUpgradeInstallsConfirmedReleaseWithoutRequery(t *testing.T) {
 	path := filepath.Join(home, "acm")
 	mustWriteFile(t, path, "original", 0o755)
 	var stdout, stderr bytes.Buffer
+	var refreshed []string
 	code := RunWithOptions([]string{"upgrade"}, &stdout, &stderr, Options{
-		Home: home, Stdin: strings.NewReader("yes\n"),
-		Upgrade: UpgradeOptions{APIBaseURL: server.URL, GOOS: "linux", GOARCH: "amd64", Executable: path, Client: server.Client()},
+		Home: home, Stdin: strings.NewReader("yes\n"), IsTerminal: func() bool { return true },
+		Upgrade: UpgradeOptions{APIBaseURL: server.URL, GOOS: "linux", GOARCH: "amd64", Executable: path, Client: server.Client(),
+			RefreshShims: func(executable string) error { refreshed = append(refreshed, executable); return nil }},
 	})
+	// The new binary is asked to rewrite the shims, once, after the swap.
+	if len(refreshed) != 1 || refreshed[0] != path {
+		t.Fatalf("shim refresh = %v", refreshed)
+	}
 	data, err := os.ReadFile(path)
-	if code != 0 || stderr.Len() != 0 || err != nil || string(data) != "confirmed-release" {
+	question := ") with " + version + ". The current binary is kept as " + path + ".old. Continue? [y/N] "
+	if code != 0 || !strings.HasPrefix(stderr.String(), "This replaces "+path+" (") || !strings.HasSuffix(stderr.String(), question) || err != nil || string(data) != "confirmed-release" {
 		t.Fatalf("confirmed release not installed, exit=%d, read error=%v", code, err)
 	}
 	if lists.Load() != 1 || latest.Load() != 1 ||
-		!strings.Contains(stdout.String(), "replace the current acm binary with version "+version) ||
+		strings.Contains(stdout.String(), "This replaces") ||
 		!strings.Contains(stdout.String(), "updated acm to "+version) {
 		t.Fatal("confirmation, installed release, and query count disagree")
 	}
@@ -64,7 +71,7 @@ func TestRunUpgradeInstallsConfirmedReleaseWithoutRequery(t *testing.T) {
 func TestRunUpgradeFailureStagesPreserveBinaryAndRedactURLs(t *testing.T) {
 	const canary = "fixture-url-canary"
 	const asset = "acm_0.2.0_linux_amd64.tar.gz"
-	const retry = "Check the network connection, then retry acm upgrade."
+	const retry = "Check the network connection, then retry 'acm upgrade'."
 	for _, tc := range []struct{ stage, message, next string }{
 		{"query", "release query failed: fetch releases: HTTP status 502", retry},
 		{"checksum download", "download failed (checksum): HTTP status 502", retry},
@@ -106,7 +113,7 @@ func TestRunUpgradeFailureStagesPreserveBinaryAndRedactURLs(t *testing.T) {
 				Home:    home,
 				Upgrade: UpgradeOptions{APIBaseURL: server.URL, GOOS: "linux", GOARCH: "amd64", Executable: path, Client: server.Client()},
 			})
-			want := "acm: " + tc.message + ". Current version kept. " + tc.next + "\n"
+			want := "acm: error: " + tc.message + ". Current version kept. " + tc.next + "\n"
 			if code != 1 || stderr.String() != want {
 				t.Fatal("incorrect exit code or upgrade diagnostic")
 			}
@@ -133,7 +140,7 @@ func TestRunUpgradeChannelRepairAndNetworkRetry(t *testing.T) {
 		Upgrade: UpgradeOptions{Client: &http.Client{Transport: failingUpgradeTransport{}}},
 	}
 	if code := RunWithOptions([]string{"upgrade", "--check"}, &stdout, &stderr, options); code != 1 ||
-		stderr.String() != "acm: invalid update channel settings. Current version kept. Reset the channel with acm upgrade channel stable or acm upgrade channel pre.\n" {
+		stderr.String() != "acm: error: invalid update channel settings. Current version kept. Reset the channel with 'acm upgrade channel stable' or 'acm upgrade channel pre'.\n" {
 		t.Fatalf("saved channel error, exit %d, stderr %q", code, stderr.String())
 	}
 	stderr.Reset()
@@ -141,7 +148,7 @@ func TestRunUpgradeChannelRepairAndNetworkRetry(t *testing.T) {
 		t.Fatalf("channel repair, exit %d, stderr %q", code, stderr.String())
 	}
 	if code := RunWithOptions([]string{"upgrade", "--check", "--pre"}, &stdout, &stderr, options); code != 1 ||
-		stderr.String() != "acm: release query failed: fetch releases: network request failed. Current version kept. Check the network connection, then retry acm upgrade --pre.\n" {
+		stderr.String() != "acm: error: release query failed: fetch releases: network request failed. Current version kept. Check the network connection, then retry 'acm upgrade --pre'.\n" {
 		t.Fatalf("network error, exit %d, stderr %q", code, stderr.String())
 	}
 }

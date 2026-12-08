@@ -17,7 +17,7 @@ func UpdateBlockedMessage(id string) string {
 	case "grok":
 		name = "Grok"
 	}
-	return fmt.Sprintf("acm: blocked the %s upgrade. Run acm client update.", name)
+	return fmt.Sprintf("acm: error: npm did not upgrade %s, because acm manages that copy. Nothing was changed. Run 'acm client update %s'.", name, id)
 }
 
 func NpmManagedGlobalUpgrade(args []string) (string, bool) {

@@ -15,10 +15,6 @@ type SwitchEdit struct {
 	APIKey      *string
 }
 
-func SwitchEditUsage() string {
-	return "usage: acm switch edit <" + strings.Join(SwitchClientIDs(), "|") + "> <name> [--description <text>] [--endpoint <url>] [--model <name>] [--api-key]"
-}
-
 func (edit SwitchEdit) changesAccount() bool {
 	return edit.Endpoint != nil || edit.Model != nil || edit.APIKey != nil
 }
@@ -30,25 +26,28 @@ func ApplySwitchEdit(home, client, name string, edit SwitchEdit) (string, error)
 	}
 	defer unlock()
 	if edit.Description == nil && !edit.changesAccount() {
-		return "", &SwitchFailure{Code: 2, Text: "error: nothing to change"}
+		return "", fail(2, "nothing to change", nothingChanged, "Give at least one of --description, --endpoint, --model, or --api-key-stdin")
 	}
 	spec, ok := switchSpec(client)
-	if !ok || ValidateScopedName("config", name) != nil || ignoredSwitchConfigName(name) {
-		return "", &SwitchFailure{Code: 2, Text: SwitchEditUsage()}
+	if !ok {
+		return "", unknownClient(client)
+	}
+	if ValidateScopedName("config", name) != nil {
+		return "", invalidConfigName(name)
 	}
 	if err := validateSwitchEdit(spec.id, edit); err != nil {
 		return "", err
 	}
 	config, ok := findSwitchConfig(home, spec, name)
 	if !ok {
-		return "", &SwitchFailure{Code: 1, Text: "error: config file not found: " + switchConfigDir(home, spec.id, name)}
+		return "", missingConfig(spec.id, name)
 	}
 	detail, err := readAccountDetail(spec.id, config.Dir)
 	if err != nil {
 		return "", err
 	}
 	if edit.changesAccount() && descriptionOnlyLogin(detail.Login) {
-		return "", &SwitchFailure{Code: 1, Text: "error: a login account can only change its description. To use an API account, run acm switch create"}
+		return "", fail(1, "a provider login can only change its description", nothingChanged, "To use an API key, run 'acm config create "+spec.id+"'")
 	}
 	if !edit.changesAccount() {
 		if err := writeSwitchDescription(config, strings.TrimSpace(*edit.Description)); err != nil {
@@ -98,11 +97,11 @@ func ApplySwitchEditAdopt(home, client, name string, edit SwitchEdit) (string, e
 	defer unlock()
 	spec, ok := switchSpec(client)
 	if !ok {
-		return "", &SwitchFailure{Code: 2, Text: SwitchEditUsage()}
+		return "", unknownClient(client)
 	}
 	config, ok := findSwitchConfig(home, spec, name)
 	if !ok {
-		return "", &SwitchFailure{Code: 1, Text: "error: config file not found: " + switchConfigDir(home, spec.id, name)}
+		return "", missingConfig(spec.id, name)
 	}
 	state, err := stackStateForEdit(home, spec, name)
 	if err != nil {
@@ -172,13 +171,13 @@ func stackRestoreConfig(dir string, files map[string][]byte) error {
 
 func validateSwitchEdit(client string, edit SwitchEdit) error {
 	if edit.Description != nil && strings.ContainsAny(*edit.Description, "\r\n\x00") {
-		return &SwitchFailure{Code: 2, Text: SwitchEditUsage()}
+		return fail(1, "the description cannot contain a line break", nothingChanged, "Run again with a one-line --description")
 	}
 	endpoint := ""
 	if edit.Endpoint != nil {
 		endpoint = strings.TrimSpace(*edit.Endpoint)
 		if endpoint == "" || strings.ContainsAny(endpoint, "\r\n\x00") {
-			return &SwitchFailure{Code: 2, Text: SwitchEditUsage()}
+			return fail(1, "the endpoint is empty or invalid", nothingChanged, "Run again with an --endpoint URL such as https://relay.example/v1")
 		}
 		*edit.Endpoint = endpoint
 	}
@@ -186,14 +185,14 @@ func validateSwitchEdit(client string, edit SwitchEdit) error {
 	if edit.Model != nil {
 		model = strings.TrimSpace(*edit.Model)
 		if model == "" || strings.ContainsAny(model, "\r\n\x00") {
-			return &SwitchFailure{Code: 2, Text: SwitchEditUsage()}
+			return fail(1, "the model is empty or invalid", nothingChanged, "Run again with a --model name without spaces or quotes")
 		}
 		*edit.Model = model
 	}
 	if edit.APIKey != nil {
 		key := strings.TrimSpace(*edit.APIKey)
 		if key == "" || strings.ContainsAny(key, "\r\n\x00") {
-			return &SwitchFailure{Code: 1, Text: "error: the API key is empty or invalid"}
+			return fail(1, "the API key is empty or invalid", nothingChanged, "Run again and give the key on one line")
 		}
 		*edit.APIKey = key
 	}
@@ -233,7 +232,7 @@ func editSavedAccount(home string, spec switchClientSpec, config SwitchConfig, e
 	case "grok":
 		return editGrokAccount(config, edit)
 	default:
-		return &SwitchFailure{Code: 2, Text: SwitchEditUsage()}
+		return unknownClient(spec.id)
 	}
 }
 
@@ -251,14 +250,14 @@ func editCodexAccount(home string, config SwitchConfig, edit SwitchEdit) error {
 	original := toml
 	touched := []string{"model", "preferred_auth_method"}
 	if edit.APIKey != nil {
-		auth, err = setJSONStringField(auth, "OPENAI_API_KEY", *edit.APIKey)
+		auth, err = setJSONStringField(authPath, auth, "OPENAI_API_KEY", *edit.APIKey)
 		if err != nil {
 			return err
 		}
 		var doc map[string]any
 		if json.Unmarshal(auth, &doc) == nil {
 			if _, ok := doc["auth_mode"]; !ok {
-				auth, err = setJSONStringField(auth, "auth_mode", "apikey")
+				auth, err = setJSONStringField(authPath, auth, "auth_mode", "apikey")
 				if err != nil {
 					return err
 				}
@@ -470,7 +469,7 @@ func editGrokAccount(config SwitchConfig, edit SwitchEdit) error {
 		target = strings.TrimSpace(*edit.Model)
 	}
 	if target == "" {
-		return &SwitchFailure{Code: 2, Text: "error: changing a grok key needs --model"}
+		return fail(1, "changing a grok key needs a model, and this config has none", nothingChanged, "Run again with --model <name>")
 	}
 	original := data
 	oldTable := existingModelTable(data, current)
@@ -541,11 +540,11 @@ func unionStrings(values []string, extra []string) []string {
 	return out
 }
 
-func setJSONStringField(data []byte, key, value string) ([]byte, error) {
+func setJSONStringField(path string, data []byte, key, value string) ([]byte, error) {
 	doc := map[string]any{}
 	if len(bytes.TrimSpace(data)) > 0 {
 		if err := json.Unmarshal(data, &doc); err != nil {
-			return nil, &SwitchFailure{Code: 1, Text: "error: the config file is not valid JSON"}
+			return nil, invalidJSONFile(path)
 		}
 	}
 	doc[key] = value

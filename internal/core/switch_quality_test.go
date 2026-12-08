@@ -52,7 +52,7 @@ func TestClaudeAPIKeyHelperIsIdentity(t *testing.T) {
 	mustWrite(t, filepath.Join(right, "settings.json"), "{\"env\":{\"ANTHROPIC_AUTH_TOKEN\":\"same-token\"},\"apiKeyHelper\":\"helper-right\"}\n")
 	mustWrite(t, filepath.Join(home, ".claude", "settings.json"), "{\"env\":{\"ANTHROPIC_AUTH_TOKEN\":\"same-token\"},\"apiKeyHelper\":\"helper-right\"}\n")
 
-	status, err := SwitchStatusLine(home, "claude")
+	status, err := statusLine(home, "claude")
 	if err != nil || status != "current config: unknown" {
 		t.Fatal("status guessed an account before a switch")
 	}
@@ -70,8 +70,8 @@ func TestAccountReadErrorsFailWithoutActiveRecord(t *testing.T) {
 	dir := filepath.Join(home, ".acm", "configs", "claude", "relay")
 	mustWrite(t, filepath.Join(dir, "settings.json"), "{\"env\":{\"ANTHROPIC_AUTH_TOKEN\":\"real-token\"}}\n")
 
-	status, err := SwitchStatusLine(home, "claude")
-	if err != nil || status != "current config: not configured (settings.json is missing)" {
+	status, err := statusLine(home, "claude")
+	if err != nil || status != "current config: not configured" {
 		t.Fatal("missing settings.json was not empty")
 	}
 
@@ -126,15 +126,6 @@ func TestCodexSwitchRestoresFilesAfterAuthWrite(t *testing.T) {
 	}{
 		{name: "config", fail: 1},
 		{name: "mode", fail: 2},
-		{
-			name: "active",
-			fail: 0,
-			setup: func(t *testing.T, home string) {
-				if err := os.MkdirAll(filepath.Join(home, ".acm", "active.json"), 0o700); err != nil {
-					t.Fatal("setup failed")
-				}
-			},
-		},
 	}
 	for _, test := range cases {
 		t.Run(test.name, func(t *testing.T) {
@@ -193,7 +184,7 @@ func TestAccountNameDelimiterDoesNotLookAmbiguous(t *testing.T) {
 	if _, err := ApplySwitch(home, "claude", "a、b"); err != nil {
 		t.Fatal(err)
 	}
-	status, err := SwitchStatusLine(home, "claude")
+	status, err := statusLine(home, "claude")
 	if err != nil || status != "current config: a、b" {
 		t.Fatal("status treated one delimited name as several accounts")
 	}
@@ -201,7 +192,7 @@ func TestAccountNameDelimiterDoesNotLookAmbiguous(t *testing.T) {
 
 func assertAccountReadFailure(t *testing.T, home, name string) {
 	t.Helper()
-	if _, err := SwitchStatusLine(home, "claude"); err == nil {
+	if _, err := statusLine(home, "claude"); err == nil {
 		t.Fatal("status accepted an unreadable account file")
 	}
 	if _, err := ApplySwitch(home, "claude", name); err == nil {

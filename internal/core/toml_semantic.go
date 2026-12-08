@@ -65,8 +65,9 @@ func tomlWriteFailure(path string, err error) error {
 	if !asTOMLWriteError(err, &tomlErr) {
 		return err
 	}
-	text := "error: did not rewrite " + path + ". This command was cancelled and no file was changed.\n" + tomlErr.Error()
-	return &SwitchFailure{Code: 1, Text: text}
+	failure := fail(1, "did not rewrite "+path, nothingChanged, "Change the live file as described below, then retry")
+	failure.Text += ".\n" + tomlErr.Error()
+	return failure
 }
 
 func asTOMLWriteError(err error, target **TOMLWriteError) bool {

@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"errors"
 	"os"
-	"path/filepath"
 	"strings"
 )
 
@@ -84,27 +83,23 @@ func validateOptionalJSON(data []byte) error {
 		return nil
 	}
 	if err := requireJSONObject(data); err != nil {
-		return invalidAccountJSON()
+		return err
 	}
 	return nil
-}
-
-func invalidAccountJSON() error {
-	return &SwitchFailure{Code: 1, Text: "error: the config file is not valid JSON"}
 }
 
 // invalidJSONFile names the broken file. JSON settings files cannot hold
 // comments or trailing commas, so the message says what to look for.
 func invalidJSONFile(path string) error {
-	return &SwitchFailure{Code: 1, Text: "error: " + path + " is not valid JSON (no comments, trailing commas, or a BOM). Fix it and retry. Nothing was changed."}
+	return fail(1, path+" is not valid JSON (no comments, trailing commas, or a BOM)", nothingChanged, "Fix the file, then retry")
 }
 
 func invalidAccountFile(path string) error {
-	return &SwitchFailure{Code: 1, Text: "error: " + filepath.Base(path) + " is not a valid config file"}
+	return fail(1, path+" is not a regular file", nothingChanged, "Move it aside, then retry")
 }
 
 func accountAccessError(path string) error {
-	return &SwitchFailure{Code: 1, Text: "error: cannot read " + filepath.Base(path)}
+	return fail(1, "cannot read "+path, nothingChanged, "Check that the file is readable, then retry")
 }
 
 func refuseNonRegular(path string) error {
@@ -116,7 +111,7 @@ func refuseNonRegular(path string) error {
 		return err
 	}
 	if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
-		return &SwitchFailure{Code: 1, Text: "error: " + filepath.Base(path) + " is a symlink or not a regular file. Check what it is first."}
+		return fail(1, path+" is a symlink or not a regular file", nothingChanged, "Check what it is, replace it with a regular file, then retry")
 	}
 	return nil
 }

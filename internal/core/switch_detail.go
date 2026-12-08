@@ -20,58 +20,83 @@ type accountDetail struct {
 	Current     string
 }
 
-func SwitchShowUsage() string {
-	return "usage: acm switch show <" + strings.Join(SwitchClientIDs(), "|") + "> [name]"
+// ConfigDetail is what 'acm config show' reports about one saved config.
+// Secrets are never included; KeySet and Credentials only say whether one
+// is present.
+type ConfigDetail struct {
+	Client      string
+	Name        string
+	Description string
+	Login       string
+	Identity    string
+	Endpoint    string
+	Model       string
+	KeySet      bool
+	Credentials bool
+	Current     bool
 }
 
 func SwitchShow(home, client, name string) (string, error) {
-	unlock, lockErr := lockSwitchClient(home, client)
+	detail, err := SwitchShowDetail(home, client, name)
+	if err != nil {
+		return "", err
+	}
+	return FormatConfigDetail(detail), nil
+}
+
+// SwitchShowDetail reads one saved config. It does not wait for another acm
+// process (IsBusy).
+func SwitchShowDetail(home, client, name string) (ConfigDetail, error) {
+	unlock, lockErr := lockSwitchClientNow(home, client)
 	if lockErr != nil {
-		return "", lockErr
+		return ConfigDetail{}, lockErr
 	}
 	defer unlock()
 	spec, ok := switchSpec(client)
 	if !ok {
-		return "", &SwitchFailure{Code: 2, Text: SwitchShowUsage()}
+		return ConfigDetail{}, unknownClient(client)
 	}
-	if strings.TrimSpace(name) == "" {
-		return showLiveAccount(home, spec)
-	}
-	if err := ValidateScopedName("config", name); err != nil || ignoredSwitchConfigName(name) {
-		return "", &SwitchFailure{Code: 2, Text: SwitchShowUsage()}
+	if err := ValidateScopedName("config", name); err != nil {
+		return ConfigDetail{}, invalidConfigName(name)
 	}
 	config, ok := findSwitchConfig(home, spec, name)
 	if !ok {
-		return "", &SwitchFailure{Code: 1, Text: "error: config file not found: " + switchConfigDir(home, spec.id, name)}
+		return ConfigDetail{}, missingConfig(spec.id, name)
 	}
 	detail, err := readAccountDetail(spec.id, config.Dir)
 	if err != nil {
-		return "", err
+		return ConfigDetail{}, err
 	}
-	detail.Description = config.Description
-	detail.Current = "no"
-	if stackCurrentName(home, spec.id) == name {
-		detail.Current = "yes"
-	}
-	return formatAccountDetail(spec.id+"/"+name, detail), nil
+	return ConfigDetail{
+		Client:      spec.id,
+		Name:        name,
+		Description: config.Description,
+		Login:       detail.Login,
+		Identity:    detail.Account,
+		Endpoint:    detail.Endpoint,
+		Model:       detail.Model,
+		KeySet:      detail.KeySet,
+		Credentials: detail.Credential,
+		Current:     stackCurrentName(home, spec.id) == name,
+	}, nil
 }
 
-func showLiveAccount(home string, spec switchClientSpec) (string, error) {
-	detail, err := readAccountDetail(spec.id, filepath.Join(home, spec.liveDir))
-	if err != nil {
-		return "", err
+// FormatConfigDetail is the human form of a config detail.
+func FormatConfigDetail(detail ConfigDetail) string {
+	current := "no"
+	if detail.Current {
+		current = "yes"
 	}
-	token, err := switchToken(home, spec)
-	if err != nil {
-		return "", err
-	}
-	detail.Current = token
-	if name := stackCurrentName(home, spec.id); name != "" {
-		if config, found := findSwitchConfig(home, spec, name); found {
-			detail.Description = config.Description
-		}
-	}
-	return formatAccountDetail(spec.id, detail), nil
+	return formatAccountDetail(detail.Client+"/"+detail.Name, accountDetail{
+		Description: detail.Description,
+		Login:       detail.Login,
+		Account:     detail.Identity,
+		Endpoint:    detail.Endpoint,
+		Model:       detail.Model,
+		KeySet:      detail.KeySet,
+		Credential:  detail.Credentials,
+		Current:     current,
+	})
 }
 
 func formatAccountDetail(header string, detail accountDetail) string {
@@ -86,7 +111,7 @@ func formatAccountDetail(header string, detail accountDetail) string {
 	}
 	fmt.Fprintf(&b, "login: %s\n", login)
 	if detail.Account != "" {
-		fmt.Fprintf(&b, "account: %s\n", detail.Account)
+		fmt.Fprintf(&b, "identity: %s\n", detail.Account)
 	}
 	if detail.Endpoint != "" {
 		fmt.Fprintf(&b, "endpoint: %s\n", detail.Endpoint)
@@ -117,7 +142,7 @@ func readAccountDetail(client, dir string) (accountDetail, error) {
 	case "grok":
 		return readGrokDetail(dir)
 	default:
-		return accountDetail{}, &SwitchFailure{Code: 2, Text: SwitchShowUsage()}
+		return accountDetail{}, unknownClient(client)
 	}
 }
 
@@ -132,7 +157,7 @@ func readCodexDetail(dir string) (accountDetail, error) {
 	}
 	detail := accountDetail{Login: "not set"}
 	if len(bytes.TrimSpace(auth)) > 0 {
-		parsed, err := codexAuthDetail(auth)
+		parsed, err := codexAuthDetail(filepath.Join(dir, "auth.json"), auth)
 		if err != nil {
 			return accountDetail{}, err
 		}
@@ -146,10 +171,10 @@ func readCodexDetail(dir string) (accountDetail, error) {
 	return detail, nil
 }
 
-func codexAuthDetail(data []byte) (accountDetail, error) {
+func codexAuthDetail(path string, data []byte) (accountDetail, error) {
 	var doc map[string]any
 	if err := json.Unmarshal(data, &doc); err != nil {
-		return accountDetail{}, &SwitchFailure{Code: 1, Text: "error: the config file is not valid JSON"}
+		return accountDetail{}, invalidJSONFile(path)
 	}
 	detail := accountDetail{Login: "not set"}
 	mode, _ := doc["auth_mode"].(string)
@@ -190,7 +215,7 @@ func readClaudeDetail(dir string) (accountDetail, error) {
 	}
 	var doc map[string]any
 	if err := json.Unmarshal(data, &doc); err != nil {
-		return accountDetail{}, &SwitchFailure{Code: 1, Text: "error: the config file is not valid JSON"}
+		return accountDetail{}, invalidJSONFile(filepath.Join(dir, "settings.json"))
 	}
 	if model, _ := doc["model"].(string); strings.TrimSpace(model) != "" {
 		detail.Model = strings.TrimSpace(model)
@@ -238,7 +263,7 @@ func readGeminiDetail(dir string) (accountDetail, error) {
 	if len(bytes.TrimSpace(settings)) > 0 {
 		var doc map[string]any
 		if err := json.Unmarshal(settings, &doc); err != nil {
-			return accountDetail{}, &SwitchFailure{Code: 1, Text: "error: the config file is not valid JSON"}
+			return accountDetail{}, invalidJSONFile(filepath.Join(dir, "settings.json"))
 		}
 		if value, ok := geminiAuthValue(doc, "selectedType"); ok {
 			selected, _ = value.(string)

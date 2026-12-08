@@ -1,13 +1,13 @@
 package cli
 
 import (
-	"bufio"
 	"context"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"os"
+	"os/exec"
 	"strings"
 	"time"
 
@@ -15,14 +15,22 @@ import (
 )
 
 type Options struct {
-	Home       string
-	Env        []string
-	Getenv     func(string) string
-	Stdin      io.Reader
+	Home   string
+	Env    []string
+	Getenv func(string) string
+	Stdin  io.Reader
+	// IsTerminal reports whether stdin and stderr are terminals, so acm may
+	// prompt. Tests set it; nil means check the real files.
 	IsTerminal func() bool
-	Upgrade    UpgradeOptions
-	Client     core.ClientRuntime
-	Schema     core.SchemaRuntime
+	// StdoutTerminal reports whether stdout is a terminal, for color. Tests
+	// set it; nil means check the real file.
+	StdoutTerminal func() bool
+	Upgrade        UpgradeOptions
+	// ShellAliases finds shell aliases named like the client binaries for
+	// 'acm doctor'. Tests set it; nil means run '$SHELL -ic alias' once.
+	ShellAliases func(names []string) (map[string]string, error)
+	Client       core.ClientRuntime
+	Schema       core.SchemaRuntime
 }
 
 type UpgradeOptions struct {
@@ -31,6 +39,9 @@ type UpgradeOptions struct {
 	GOARCH     string
 	Executable string
 	Client     *http.Client
+	// RefreshShims runs the new binary after an upgrade so it rewrites the
+	// shims it generates. Tests set it; nil runs '<executable> __refresh-shims'.
+	RefreshShims func(executable string) error
 }
 
 func Run(args []string, stdout, stderr io.Writer) int {
@@ -39,87 +50,48 @@ func Run(args []string, stdout, stderr io.Writer) int {
 
 func RunWithOptions(args []string, stdout, stderr io.Writer, options Options) int {
 	options = options.withDefaults()
-	if len(args) > 0 {
-		switch args[0] {
-		case "list":
-			return runList(args[1:], stdout, stderr, options)
-		case "client":
-			return runClient(args[1:], stdout, stderr, options)
-		case "doctor":
-			return runDoctor(args[1:], stdout, stderr, options)
-		case "schema":
-			return runSchema(args[1:], stdout, stderr, options)
-		case "switch":
-			return runSwitch(args[1:], stdout, stderr, options)
-		case "upgrade":
-			return runUpgrade(args[1:], stdout, stderr, options)
-		}
-	}
-
-	plan, err := core.PlanCommand(args)
-	if err == nil {
-		printPlan(stdout, plan)
-		return 0
-	}
-
-	switch err {
-	case core.ErrHelp:
-		fmt.Fprint(stdout, core.HelpText())
-		return 0
-	case core.ErrVersion:
-		fmt.Fprintln(stdout, core.VersionText())
-		return 0
-	default:
-		fmt.Fprintf(stderr, "acm: %v\n", err)
-		fmt.Fprintln(stderr, "Run `acm help` to see available commands.")
-		if len(args) > 0 {
-			if hint := removedCommandHint(args[0]); hint != "" {
-				fmt.Fprintln(stderr, hint)
-			}
-		}
+	if line, ok := removedForm(args); ok {
+		fmt.Fprintln(stderr, line)
 		return 2
 	}
-}
-
-func removedCommandHint(command string) string {
-	switch command {
-	case "new":
-		return "hint: acm switch create <agent> <name>"
-	case "use":
-		return "hint: acm switch <agent> <name>"
-	case "import":
-		return "hint: acm switch import <agent> <name>"
-	case "diff":
-		return "hint: acm switch diff"
-	case "current":
-		return "hint: acm switch <agent> status"
-	case "rm":
-		return "hint: acm switch rm <agent> <name>"
-	case "backup", "restore":
-		return "hint: acm switch backs up every file it changes to ~/.acm/backups/switch/<agent>/; acm switch restore <agent> puts the client directory back"
-	default:
-		return ""
-	}
-}
-
-func runUpgrade(args []string, stdout, stderr io.Writer, options Options) int {
-	if len(args) > 0 && args[0] == "channel" {
-		return runUpgradeChannel(args[1:], stdout, stderr, options)
-	}
-	args, assumeYes := consumeYes(args)
-	checkOnly := false
-	pre := false
-	for _, arg := range args {
-		switch arg {
-		case "--check":
-			checkOnly = true
-		case "--pre":
-			pre = true
-		default:
-			fmt.Fprintln(stderr, "acm: usage: acm upgrade [--check] [--pre] [--yes]")
+	call, err := parseCommand(args)
+	if err != nil {
+		var perr *parseError
+		if errorsAs(err, &perr) {
+			writeUsageError(stderr, perr.node, perr.what)
 			return 2
 		}
+		return printCLIError(stderr, err)
 	}
+	if call.help || call.node.run == nil {
+		fmt.Fprint(stdout, helpText(call.node))
+		return 0
+	}
+	if code := checkArguments(call, stderr); code != 0 {
+		return code
+	}
+	if len(call.node.path) > 0 && call.node.path[0] == "client" {
+		refreshShims(stderr, options)
+	}
+	return call.node.run(stdout, stderr, options, call)
+}
+
+func runVersionCommand(stdout, _ io.Writer, _ Options, call *parsed) int {
+	if call.boolFlag("json") {
+		return writeJSON(stdout, versionJSON{Version: core.Version, Commit: core.Commit, BuildDate: core.BuildDate})
+	}
+	fmt.Fprintln(stdout, core.VersionText())
+	return 0
+}
+
+func runUpgradeCommand(stdout, stderr io.Writer, options Options, call *parsed) int {
+	checkOnly := call.boolFlag("check")
+	pre := call.boolFlag("pre")
+	assumeYes := call.boolFlag("yes")
+	asJSON := call.boolFlag("json")
+	// The question is asked on the real stderr; progress and failures go
+	// through the diagnostics writer so a blocked stderr cannot hang acm.
+	interactive := canPrompt(options, stderr)
 
 	diagnostics, finishDiagnostics := upgradeDiagnostics(stderr)
 	defer finishDiagnostics()
@@ -153,63 +125,121 @@ func runUpgrade(args []string, stdout, stderr io.Writer, options Options) int {
 	if err != nil {
 		return upgradeFailed(report, err, pre)
 	}
-	printUpgradeCheck(stdout, check)
-	if checkOnly || check.AlreadyLatest {
+	status := "update available"
+	if check.AlreadyLatest {
+		status = "up-to-date"
+	}
+	if checkOnly || check.AlreadyLatest || check.PackageManager != "" {
+		if asJSON {
+			return writeJSON(stdout, upgradeToJSON(check, status))
+		}
+		printUpgradeCheck(stdout, check)
+		if check.PackageManager != "" && !checkOnly && !check.AlreadyLatest {
+			fmt.Fprintln(stderr, "acm: hint: this acm is installed by a package manager; run the upgrade command above.")
+		}
 		return 0
 	}
-	if check.PackageManager != "" {
-		fmt.Fprintln(stdout, "package-managed install detected; use the package manager command above to upgrade.")
-		return 0
+	if !asJSON {
+		printUpgradeCheck(stdout, check)
 	}
-	if !assumeYes && !confirmDangerous(stdout, diagnostics, options.Stdin, fmt.Sprintf("replace the current acm binary with version %s", check.LatestVersion)) {
-		report("acm: cancelled")
-		return 1
+	if !assumeYes {
+		if !interactive {
+			finishDiagnostics()
+			return needAnswer(stderr, "replacing the acm binary needs confirmation", "--yes")
+		}
+		finishDiagnostics()
+		question := fmt.Sprintf("This replaces %s (%s) with %s. The current binary is kept as %s.old. Continue?", check.Executable, check.CurrentVersion, check.LatestVersion, check.Executable)
+		if !confirm(options, stderr, question) {
+			return cancelled(stderr)
+		}
+		diagnostics, finishDiagnostics = upgradeDiagnostics(stderr)
+		defer finishDiagnostics()
 	}
 
 	result, err := core.InstallUpgrade(context.Background(), upgradeOptions, check)
 	if err != nil {
 		if err == core.ErrPackageManagedInstall {
+			if asJSON {
+				return writeJSON(stdout, upgradeToJSON(result, "update available"))
+			}
 			printUpgradeCheck(stdout, result)
-			fmt.Fprintln(stdout, "package-managed install detected; use the package manager command above to upgrade.")
+			fmt.Fprintln(stderr, "acm: hint: this acm is installed by a package manager; run the upgrade command above.")
 			return 0
 		}
 		if err == core.ErrSelfUpdateUnsupported {
-			report("acm: self-update is not supported on Windows yet. Current version kept. Run acm upgrade --check, then install the release asset manually.")
+			report(formatErrorLine("self-update is not supported on Windows yet. Current version kept. Run 'acm upgrade --check', then install the release asset manually"))
 			return 1
 		}
 		return upgradeFailed(report, err, pre)
 	}
+	if asJSON {
+		state := "up-to-date"
+		if result.Updated {
+			state = "updated"
+		}
+		return writeJSON(stdout, upgradeToJSON(result, state))
+	}
 	if result.Updated {
 		fmt.Fprintf(stdout, "updated acm to %s\n", result.LatestVersion)
 		fmt.Fprintf(stdout, "executable: %s\n", result.Executable)
+		refreshShimsAfterUpgrade(result.Executable, stderr, options)
 	}
 	return 0
 }
 
-func runUpgradeChannel(args []string, stdout, stderr io.Writer, options Options) int {
-	if len(args) > 1 {
-		fmt.Fprintln(stderr, "acm: usage: acm upgrade channel [pre|stable]")
-		return 2
+// refreshShimsAfterUpgrade asks the new binary to rewrite the shims, so they
+// match what it generates rather than what this binary generated.
+func refreshShimsAfterUpgrade(executable string, stderr io.Writer, options Options) {
+	refresh := options.Upgrade.RefreshShims
+	if refresh == nil {
+		refresh = func(executable string) error {
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			command := exec.CommandContext(ctx, executable, "__refresh-shims")
+			command.Stdout = io.Discard
+			command.Stderr = io.Discard
+			return command.Run()
+		}
 	}
-	home := homeDir(options)
+	if err := refresh(executable); err != nil {
+		fmt.Fprintln(stderr, "acm: warning: the new acm could not rewrite the client shims ("+err.Error()+"). Run 'acm client list' to rewrite them.")
+	}
+}
+
+// runRefreshShims is 'acm __refresh-shims', run by 'acm upgrade' with the new
+// binary.
+func runRefreshShims(_, stderr io.Writer, options Options, _ *parsed) int {
+	home, code := needHome(options, stderr)
+	if code != 0 {
+		return code
+	}
+	if _, err := core.RefreshShims(home); err != nil {
+		return printCLIError(stderr, err)
+	}
+	return 0
+}
+
+func runUpgradeChannelCommand(stdout, stderr io.Writer, options Options, call *parsed) int {
+	home, code := needHome(options, stderr)
+	if code != 0 {
+		return code
+	}
 	channel := ""
-	if len(args) == 1 {
-		switch args[0] {
+	if value := call.arg(0); value != "" {
+		switch value {
 		case "pre", "stable":
-			channel = args[0]
+			channel = value
 		default:
-			fmt.Fprintln(stderr, "acm: usage: acm upgrade channel [pre|stable]")
+			writeUsageError(stderr, call.node, fmt.Sprintf("invalid channel %q: use pre or stable", value))
 			return 2
 		}
 		if err := core.WriteUpdateChannel(home, channel); err != nil {
-			fmt.Fprintf(stderr, "acm: %v\n", err)
-			return 1
+			return printCLIError(stderr, err)
 		}
 	} else {
 		saved, err := core.ReadUpdateChannel(home)
 		if err != nil {
-			fmt.Fprintf(stderr, "acm: %v\n", err)
-			return 1
+			return printCLIError(stderr, err)
 		}
 		channel = saved
 	}
@@ -242,7 +272,12 @@ func upgradeDiagnostics(stderr io.Writer) (upgradeOutput, func()) {
 			io.WriteString(stderr, line)
 		}
 	}()
+	finished := false
 	return lines, func() {
+		if finished {
+			return
+		}
+		finished = true
 		lines <- ""
 		timer := time.NewTimer(100 * time.Millisecond)
 		defer timer.Stop()
@@ -255,7 +290,7 @@ func upgradeDiagnostics(stderr io.Writer) (upgradeOutput, func()) {
 
 func upgradeFailed(report func(string), err error, pre bool) int {
 	if errors.Is(err, core.ErrUpgradeInstall) {
-		report(fmt.Sprintf("acm: %s. Check the executable and its .old backup, then run acm upgrade --check.", err))
+		report(formatErrorLine(fmt.Sprintf("%s. The current binary was kept. If it is missing, copy its .old backup back, then run 'acm upgrade --check'", err)))
 		return 1
 	}
 	command, check := "acm upgrade", "acm upgrade --check"
@@ -266,17 +301,17 @@ func upgradeFailed(report func(string), err error, pre bool) int {
 	var next string
 	switch {
 	case errors.Is(err, core.ErrUpgradeChannel):
-		next = "Reset the channel with acm upgrade channel stable or acm upgrade channel pre."
+		next = "Reset the channel with 'acm upgrade channel stable' or 'acm upgrade channel pre'."
 	case errors.Is(err, core.ErrUpgradeVerification):
 		next = "The release files may be invalid. Report the failure before attempting another installation."
 	case errors.Is(err, core.ErrNoStableRelease):
-		next = "Check the pre-release channel with acm upgrade --pre --check."
+		next = "Check the pre-release channel with 'acm upgrade --pre --check'."
 	case errors.Is(err, core.ErrUpgradeDownload), errors.Is(err, core.ErrUpgradeNetwork), errors.Is(err, core.ErrUpgradeQueryDeadline):
-		next = "Check the network connection, then retry " + command + "."
+		next = "Check the network connection, then retry '" + command + "'."
 	default:
-		next = "Check for an available release with " + check + "."
+		next = "Check for an available release with '" + check + "'."
 	}
-	report(fmt.Sprintf("acm: %s. Current version kept. %s", err, next))
+	report(formatErrorLine(fmt.Sprintf("%s. Current version kept. %s", err, next)))
 	return 1
 }
 
@@ -296,100 +331,30 @@ func printUpgradeCheck(stdout io.Writer, result core.UpgradeResult) {
 	}
 }
 
-func consumeYes(args []string) ([]string, bool) {
-	filtered := make([]string, 0, len(args))
-	assumeYes := false
-	for _, arg := range args {
-		if arg == "--yes" || arg == "-y" {
-			assumeYes = true
-			continue
-		}
-		filtered = append(filtered, arg)
-	}
-	return filtered, assumeYes
-}
-
-func confirmDangerous(stdout, stderr io.Writer, stdin io.Reader, action string) bool {
-	fmt.Fprintf(stdout, "This will %s.\n", action)
-	fmt.Fprintln(stdout, "A safety backup will be created first when an existing default config is present.")
-	fmt.Fprint(stdout, "Continue? [y/N] ")
-
-	reader := bufio.NewReader(stdin)
-	answer, err := reader.ReadString('\n')
-	if err != nil && len(answer) == 0 {
-		fmt.Fprintf(stderr, "acm: read confirmation: %v\n", err)
-		return false
-	}
-	answer = strings.ToLower(strings.TrimSpace(answer))
-	return answer == "y" || answer == "yes"
-}
-
-func runList(args []string, stdout, stderr io.Writer, options Options) int {
-	if len(args) > 1 {
-		fmt.Fprintln(stderr, "acm: usage: acm list [agent]")
-		return 2
-	}
-
-	agent := ""
-	if len(args) == 1 {
-		agent = args[0]
-		if !core.KnownSwitchClient(agent) {
-			fmt.Fprintf(stderr, "acm: unsupported agent %q\n", agent)
-			return 1
-		}
-	}
-	home := homeDir(options)
-	ids := core.SwitchClientIDs()
-	if agent != "" {
-		ids = []string{agent}
-	}
-
-	switchText, _, err := formatSwitchAccounts(home, ids, styleFor(options, stdout))
-	if err != nil {
-		fmt.Fprintf(stderr, "acm: %v\n", err)
-		return 1
-	}
-	if switchText != "" {
-		fmt.Fprintln(stdout, switchText)
-	}
-	return 0
-}
-
-func formatSwitchAccounts(home string, ids []string, style outputStyle) (string, bool, error) {
-	if len(ids) == 0 {
-		return "", false, nil
-	}
-	overview, err := core.SwitchOverview(home)
-	if err != nil {
-		return "", false, err
-	}
-	tokens := map[string]string{}
-	for _, line := range strings.Split(overview, "\n") {
-		id, token, ok := strings.Cut(line, "\t")
-		if ok {
-			tokens[id] = token
-		}
-	}
+// formatConfigList prints each client as a heading followed by its configs,
+// with "->" on the current one. The heading carries only what the "->" line
+// cannot show: the edit marks, or the state when no config is current.
+func formatConfigList(home string, statuses []core.SwitchStatus, style outputStyle) string {
 	var sections []string
-	any := false
-	for _, id := range ids {
-		configs, err := core.SwitchConfigs(home, id)
-		if err != nil {
-			sections = append(sections, fmt.Sprintf("%s  error: %s. Check that client's config directory and retry.", style.agent(id), err.Error()))
-			continue
-		}
-		if len(configs) > 0 {
-			any = true
-		}
-		token := tokens[id]
-		if token == "" {
-			token = "not imported"
+	for _, status := range statuses {
+		heading := style.agent(status.Client)
+		switch {
+		case status.State == core.StateCurrent:
+			if marks := status.Marks(); marks != "" {
+				heading += "  (" + marks + ")"
+			}
+		default:
+			heading += "  " + status.Word()
 		}
 		var b strings.Builder
-		fmt.Fprintf(&b, "%s  %s\n", style.agent(id), token)
-		current := listedCurrent(token)
+		b.WriteString(heading + "\n")
+		configs, err := core.SwitchConfigs(home, status.Client)
+		if err != nil {
+			sections = append(sections, fmt.Sprintf("%s  error: %s. Check that client's config directory and retry.", style.agent(status.Client), publicErrorText(err)))
+			continue
+		}
 		for _, config := range configs {
-			if config.Name == current {
+			if status.State == core.StateCurrent && config.Name == status.Name {
 				fmt.Fprintf(&b, "  %s %s\n", style.current("->"), style.current(config.Name))
 				continue
 			}
@@ -397,32 +362,41 @@ func formatSwitchAccounts(home string, ids []string, style outputStyle) (string,
 		}
 		sections = append(sections, strings.TrimRight(b.String(), "\n"))
 	}
-	return strings.Join(sections, "\n\n"), any, nil
+	return strings.Join(sections, "\n\n")
 }
 
-func listedCurrent(token string) string {
-	if token == "" || token == "not imported" || token == "not configured" || token == "not installed" || strings.HasPrefix(token, "custom or changed") || strings.Contains(token, "error:") {
-		return ""
-	}
-	name, _, _ := strings.Cut(token, " (")
-	return name
-}
-
-func runDoctor(args []string, stdout, stderr io.Writer, options Options) int {
-	if len(args) != 0 {
-		fmt.Fprintln(stderr, "acm: usage: acm doctor")
-		return 2
-	}
-
+// runDoctorCommand exits 1 when any check is an error. A missing path is
+// normal before first use and keeps exit 0.
+func runDoctorCommand(stdout, stderr io.Writer, options Options, call *parsed) int {
 	checks, err := core.Doctor(homeDir(options))
 	if err != nil {
-		fmt.Fprintf(stderr, "acm: %v\n", err)
-		return 1
+		return printCLIError(stderr, err)
+	}
+	probe := options.ShellAliases
+	if probe == nil {
+		probe = func(names []string) (map[string]string, error) {
+			return probeShellAliases(options.Getenv("SHELL"), names)
+		}
+	}
+	checks = append(checks, core.DoctorAliases(probe(core.ClientBinaries()))...)
+	code := 0
+	for _, check := range checks {
+		if check.Status == "error" {
+			code = 1
+		}
+	}
+	if call.boolFlag("json") {
+		out := doctorJSON{Checks: []doctorCheckJSON{}}
+		for _, check := range checks {
+			out.Checks = append(out.Checks, doctorCheckJSON{check.Name, check.Status, check.Message})
+		}
+		writeJSON(stdout, out)
+		return code
 	}
 	for _, check := range checks {
 		fmt.Fprintf(stdout, "%s\t%s\t%s\n", check.Status, check.Name, check.Message)
 	}
-	return 0
+	return code
 }
 
 func (options Options) withDefaults() Options {
@@ -450,29 +424,6 @@ func envSliceMap(env []string) map[string]string {
 		}
 	}
 	return values
-}
-
-func printPlan(w io.Writer, plan core.Plan) {
-	fmt.Fprintf(w, "acm %s\n", plan.Command)
-	fmt.Fprintf(w, "  %s\n", plan.Summary)
-	fmt.Fprintln(w, "status: planned")
-	fmt.Fprintf(w, "mutates: %s\n", yesNo(plan.Mutates))
-	if len(plan.Args) > 0 {
-		fmt.Fprintf(w, "args: %s\n", strings.Join(plan.Args, " "))
-	}
-	if len(plan.NextSteps) > 0 {
-		fmt.Fprintln(w, "next:")
-		for _, step := range plan.NextSteps {
-			fmt.Fprintf(w, "  - %s\n", step)
-		}
-	}
-}
-
-func yesNo(value bool) string {
-	if value {
-		return "yes"
-	}
-	return "no"
 }
 
 func homeDir(options Options) string {

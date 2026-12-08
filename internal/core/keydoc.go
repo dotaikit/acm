@@ -269,7 +269,7 @@ type changeRow struct {
 }
 
 // rows renders one change as human-readable rows: a field name and either
-// "old → new", the new value alone for untracked keys, or 已更换 for secrets.
+// "old -> new", the new value alone for untracked keys, or "changed" for secrets.
 func (change accountChange) rows() []changeRow {
 	label := change.label()
 	if change.Secret {
@@ -285,7 +285,7 @@ func (change accountChange) rows() []changeRow {
 	if change.Untracked {
 		return []changeRow{{label, to, change.File, change.Key}}
 	}
-	return []changeRow{{label, accountDisplayValue(change.File, change.From) + " → " + to, change.File, change.Key}}
+	return []changeRow{{label, accountDisplayValue(change.File, change.From) + " -> " + to, change.File, change.Key}}
 }
 
 func (change accountChange) tableRows() []changeRow {
@@ -320,7 +320,7 @@ func (change accountChange) tableRows() []changeRow {
 			rows = append(rows, changeRow{label, after, change.File, change.Key + "." + key})
 			continue
 		}
-		rows = append(rows, changeRow{label, before + " → " + after, change.File, change.Key + "." + key})
+		rows = append(rows, changeRow{label, before + " -> " + after, change.File, change.Key + "." + key})
 	}
 	if len(rows) == 0 {
 		rows = append(rows, changeRow{change.label(), opaqueChangeText(change.From, change.To, change.Untracked), change.File, change.Key})
@@ -536,7 +536,7 @@ func changeLines(changes []accountChange) []string {
 }
 
 // qualifyChangeRows adds the source to labels that appear more than once in
-// one block, such as model（设置） and model（环境变量）. If the source still
+// one block, such as "model (settings)" and "model (env)". If the source still
 // does not tell two rows apart, the key name is used instead.
 func qualifyChangeRows(rows []changeRow) []changeRow {
 	out := append([]changeRow(nil), rows...)

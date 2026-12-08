@@ -51,7 +51,7 @@ func TestSwitchCreateWritesAccountWithoutTouchingLive(t *testing.T) {
 		if _, err := ApplySwitch(home, apply.client, apply.name); err != nil {
 			t.Fatalf("switch %s: %v", apply.client, err)
 		}
-		status, err := SwitchStatusLine(home, apply.client)
+		status, err := statusLine(home, apply.client)
 		if err != nil || status != "current config: "+apply.name {
 			t.Fatalf("status %s = %q %v", apply.client, status, err)
 		}

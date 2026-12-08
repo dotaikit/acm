@@ -47,7 +47,7 @@ func SchemaUpdate(home, id string, runtime SchemaRuntime) (string, error) {
 
 func SchemaImport(home, id, version string, data []byte) (string, error) {
 	if !knownSchemaClient(id) {
-		return "", &SwitchFailure{Code: 2, Text: "usage: acm schema import <codex|claude|gemini|grok> --file <path>"}
+		return "", unknownClient(id)
 	}
 	if !json.Valid(data) {
 		return "", errors.New("schema file is not JSON")
@@ -66,8 +66,14 @@ func SchemaImport(home, id, version string, data []byte) (string, error) {
 }
 
 func SchemaSetSource(home, id, kind, location string) error {
-	if !knownSchemaClient(id) || (kind != "url" && kind != "command") || location == "" {
-		return &SwitchFailure{Code: 2, Text: "usage: acm schema source <id> --url <url> | --command <command>"}
+	if !knownSchemaClient(id) {
+		return unknownClient(id)
+	}
+	if kind != "url" && kind != "command" {
+		return fail(2, fmt.Sprintf("unknown schema source kind %q", kind), nothingChanged, "Use --url or --command")
+	}
+	if strings.TrimSpace(location) == "" {
+		return fail(2, "the schema "+kind+" is empty", nothingChanged, "Run again with a non-empty --"+kind)
 	}
 	current, _ := readSchemaSource(home, id)
 	current.Kind = kind
@@ -76,40 +82,81 @@ func SchemaSetSource(home, id, kind, location string) error {
 	return writeSchemaSource(home, id, current)
 }
 
-func SchemaShow(home, id string) (string, error) {
+// ClientSchema is a client's schema source as stored, or the built-in
+// source when none is stored.
+type ClientSchema struct {
+	Client string
+	Source SchemaSource
+}
+
+// SchemaOf reads one client's schema source.
+func SchemaOf(home, id string) (ClientSchema, error) {
+	if !knownSchemaClient(id) {
+		return ClientSchema{}, unknownClient(id)
+	}
 	source, err := readSchemaSource(home, id)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return "", err
+		return ClientSchema{}, err
 	}
 	if source.Kind == "" {
 		source = builtinSource(id)
 	}
-	encoded, err := json.MarshalIndent(source, "", "  ")
+	return ClientSchema{Client: id, Source: source}, nil
+}
+
+// SchemaShow is the human form of one client's schema source.
+func SchemaShow(home, id string) (string, error) {
+	schema, err := SchemaOf(home, id)
 	if err != nil {
 		return "", err
 	}
-	return string(encoded), nil
+	source := schema.Source
+	lines := []string{"client: " + id, "kind: " + source.Kind}
+	if source.Location != "" {
+		lines = append(lines, "location: "+source.Location)
+	}
+	version := source.Version
+	if version == "" {
+		version = "-"
+	}
+	lines = append(lines, "version: "+version)
+	if !source.FetchedAt.IsZero() {
+		lines = append(lines, "fetched: "+source.FetchedAt.UTC().Format(time.RFC3339))
+	}
+	if source.Error != "" {
+		lines = append(lines, "last error: "+source.Error)
+	}
+	return strings.Join(lines, "\n"), nil
+}
+
+// Schemas lists every client's schema source.
+func Schemas(home string) []ClientSchema {
+	var out []ClientSchema
+	for _, id := range []string{"codex", "claude", "gemini", "grok"} {
+		source, err := readSchemaSource(home, id)
+		if err != nil || source.Kind == "" {
+			source = builtinSource(id)
+		}
+		out = append(out, ClientSchema{Client: id, Source: source})
+	}
+	return out
 }
 
 func SchemaList(home string) (string, error) {
 	var lines []string
-	for _, id := range []string{"codex", "claude", "gemini", "grok"} {
-		source, err := readSchemaSource(home, id)
-		if err != nil {
-			source = builtinSource(id)
-		}
-		version := source.Version
+	for _, schema := range Schemas(home) {
+		version := schema.Source.Version
 		if version == "" {
 			version = "-"
 		}
-		lines = append(lines, fmt.Sprintf("%s\t%s\t%s", id, source.Kind, version))
+		lines = append(lines, fmt.Sprintf("%s\t%s\t%s", schema.Client, schema.Source.Kind, version))
 	}
 	return strings.Join(lines, "\n"), nil
 }
 
 func updateOneSchema(home, id string, runtime SchemaRuntime) (string, error) {
 	if !knownSchemaClient(id) {
-		return "", &SwitchFailure{Code: 2, Text: "usage: acm schema update [codex|claude|gemini|grok]"}
+		return "", unknownClient(id)
 	}
 	source, err := readSchemaSource(home, id)
 	if err != nil {
@@ -124,8 +171,7 @@ func updateOneSchema(home, id string, runtime SchemaRuntime) (string, error) {
 	now := time.Now().UTC()
 	body, etag, err := fetchSchema(source, runtime)
 	if err != nil {
-		source.Error = err.Error()
-		_ = writeSchemaSource(home, id, source)
+		// A failed fetch changes nothing on disk.
 		return "", fmt.Errorf("%s: %w", id, err)
 	}
 	version := schemaVersion(body)

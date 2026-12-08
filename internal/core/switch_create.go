@@ -16,10 +16,10 @@ func SwitchCreate(home, client, name, description, endpoint, model, apiKey strin
 	defer unlock()
 	spec, ok := switchSpec(client)
 	if !ok {
-		return "", &SwitchFailure{Code: 2, Text: switchCreateUsage()}
+		return "", unknownClient(client)
 	}
-	if err := ValidateScopedName("config", name); err != nil || reservedSwitchName(name) {
-		return "", &SwitchFailure{Code: 2, Text: switchCreateUsage()}
+	if err := ValidateScopedName("config", name); err != nil {
+		return "", invalidConfigName(name)
 	}
 	if err := stackEnter(home, spec); err != nil {
 		return "", err
@@ -28,14 +28,14 @@ func SwitchCreate(home, client, name, description, endpoint, model, apiKey strin
 	model = strings.TrimSpace(model)
 	apiKey = strings.TrimSpace(apiKey)
 	if apiKey == "" || strings.ContainsAny(apiKey, "\r\n\x00") {
-		return "", &SwitchFailure{Code: 1, Text: "error: the API key is empty or invalid"}
+		return "", fail(1, "the API key is empty or invalid", nothingChanged, "Run again and give the key on one line")
 	}
 	if err := validateCreateOptions(spec.id, endpoint, model); err != nil {
 		return "", err
 	}
 	destDir := switchConfigDir(home, spec.id, name)
 	if _, err := os.Stat(destDir); err == nil {
-		return "", &SwitchFailure{Code: 1, Text: "error: config already exists: " + destDir}
+		return "", configExists(spec.id, name)
 	} else if err != nil && !os.IsNotExist(err) {
 		return "", err
 	}
@@ -51,20 +51,20 @@ func SwitchCreate(home, client, name, description, endpoint, model, apiKey strin
 	if err := writeSwitchFiles(destDir, files); err != nil {
 		return "", err
 	}
-	return fmt.Sprintf("created %s/%s\nRun acm switch %s %s to use it.", spec.id, name, spec.id, name), nil
+	return fmt.Sprintf("created %s/%s\nRun 'acm config use %s %s' to use it.", spec.id, name, spec.id, name), nil
 }
 
 func validateCreateOptions(client, endpoint, model string) error {
 	if endpoint != "" && strings.ContainsAny(endpoint, " \t\r\n\"") {
-		return &SwitchFailure{Code: 2, Text: switchCreateUsage()}
+		return fail(1, "the endpoint is invalid: it contains a space or a quote", nothingChanged, "Run again with an --endpoint URL such as https://relay.example/v1")
 	}
 	if model != "" && !validModelName(model) {
-		return &SwitchFailure{Code: 2, Text: "error: the model name is invalid"}
+		return fail(1, fmt.Sprintf("the model name %q is invalid", model), nothingChanged, "Run again with a --model name without spaces or quotes")
 	}
 	switch client {
 	case "grok":
 		if model == "" {
-			return &SwitchFailure{Code: 2, Text: "error: creating a grok config needs --model"}
+			return fail(1, "creating a grok config needs a model", nothingChanged, "Run again with --model <name>")
 		}
 	}
 	return nil
@@ -81,7 +81,7 @@ func createdAccountFiles(client, name, endpoint, model, apiKey string) (map[stri
 	case "grok":
 		return createdGrokAccount(endpoint, model, apiKey)
 	default:
-		return nil, &SwitchFailure{Code: 2, Text: switchCreateUsage()}
+		return nil, unknownClient(client)
 	}
 }
 
@@ -214,7 +214,7 @@ func createdGrokAccount(endpoint, model, apiKey string) (map[string][]byte, erro
 // read, so create never saves a config the client would reject.
 func checkCreatedToml(data []byte) error {
 	if _, err := decodeTomlTree(data); err != nil {
-		return &SwitchFailure{Code: 1, Text: "error: the generated config.toml does not parse, so this config was not saved: " + err.Error()}
+		return fail(1, "the generated config.toml does not parse ("+err.Error()+")", "The config was not saved", "Check the --endpoint and --model values, then retry")
 	}
 	return nil
 }

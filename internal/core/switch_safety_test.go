@@ -113,24 +113,46 @@ func TestGeminiSwitchKeepsRemovedOAuthInBackup(t *testing.T) {
 	}
 }
 
-func TestMigrateSavesLiveWithoutChangingIt(t *testing.T) {
-	home := t.TempDir()
-	env := "GEMINI_API_KEY=secret\n"
-	mustWrite(t, filepath.Join(home, ".gemini", "settings.json"), "{\"security\":{\"auth\":{\"selectedType\":\"gemini-api-key\"}}}\n")
-	mustWrite(t, filepath.Join(home, ".gemini", ".env"), env)
+func installGeminiFixture(t *testing.T, home string) {
+	t.Helper()
 	if err := os.MkdirAll(filepath.Join(home, ".acm", "clients", "gemini"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.Symlink("1.0.0", filepath.Join(home, ".acm", "clients", "gemini", "current")); err != nil {
 		t.Fatal(err)
 	}
+}
 
-	text, err := MigrateLiveAccounts(home)
+func migrateStep(t *testing.T, steps []MigrateStep, client string) MigrateStep {
+	t.Helper()
+	for _, step := range steps {
+		if step.Client == client {
+			return step
+		}
+	}
+	t.Fatalf("no migrate step for %s in %+v", client, steps)
+	return MigrateStep{}
+}
+
+func TestMigrateSavesLiveWithoutChangingIt(t *testing.T) {
+	home := t.TempDir()
+	env := "GEMINI_API_KEY=secret\n"
+	mustWrite(t, filepath.Join(home, ".gemini", "settings.json"), "{\"security\":{\"auth\":{\"selectedType\":\"gemini-api-key\"}}}\n")
+	mustWrite(t, filepath.Join(home, ".gemini", ".env"), env)
+	installGeminiFixture(t, home)
+
+	steps, err := PlanMigrate(home)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(text, "gemini\tsaved\tlive") || !strings.Contains(text, "/.acm/bin:$PATH") || !strings.Contains(text, "Aliases and functions were not changed") {
-		t.Fatalf("migrate = %q", text)
+	if step := migrateStep(t, steps, "gemini"); step.Action != MigrateCreate || step.Name != "live" || step.Status.State != StateNotImported {
+		t.Fatalf("plan = %+v", step)
+	}
+	if _, err := os.Stat(filepath.Join(home, ".acm", "configs", "gemini", "live")); !os.IsNotExist(err) {
+		t.Fatal("planning wrote a config")
+	}
+	if _, err := ApplyMigrate(home, steps); err != nil {
+		t.Fatal(err)
 	}
 	got, err := os.ReadFile(filepath.Join(home, ".gemini", ".env"))
 	if err != nil || string(got) != env {
@@ -145,13 +167,107 @@ func TestMigrateSavesLiveWithoutChangingIt(t *testing.T) {
 func TestMigrateSkipsClientThatIsNotInstalled(t *testing.T) {
 	home := t.TempDir()
 	mustWrite(t, filepath.Join(home, ".gemini", ".env"), "GEMINI_API_KEY=secret\n")
-	text, err := MigrateLiveAccounts(home)
-	if err != nil || !strings.Contains(text, "gemini\tnot installed") {
-		t.Fatalf("migrate = %q %v", text, err)
+	steps, err := PlanMigrate(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if step := migrateStep(t, steps, "gemini"); step.Action != MigrateSkip || step.Status.State != StateNotInstalled {
+		t.Fatalf("plan = %+v", step)
+	}
+	if _, err := ApplyMigrate(home, steps); err != nil {
+		t.Fatal(err)
 	}
 	if _, err := os.Stat(filepath.Join(home, ".acm", "configs", "gemini")); !os.IsNotExist(err) {
 		t.Fatal("migrate saved a config for a client that is not installed")
 	}
+}
+
+// TestMigrateEachState pins what migrate does per state: a clean current
+// config is reported as saved by its name, edits are refused, and unknown or
+// detached live files are saved as a new config. No state word is ever used
+// as a config name.
+func TestMigrateEachState(t *testing.T) {
+	env := "GEMINI_API_KEY=secret\n"
+	setup := func(t *testing.T) string {
+		home := t.TempDir()
+		mustWrite(t, filepath.Join(home, ".gemini", ".env"), env)
+		installGeminiFixture(t, home)
+		return home
+	}
+	t.Run("clean", func(t *testing.T) {
+		home := setup(t)
+		if _, err := SwitchAdd(home, "gemini", "work", "", ""); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := ApplySwitch(home, "gemini", "work"); err != nil {
+			t.Fatal(err)
+		}
+		steps, err := PlanMigrate(home)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if step := migrateStep(t, steps, "gemini"); step.Action != MigrateSaved || step.Name != "work" {
+			t.Fatalf("plan = %+v", step)
+		}
+	})
+	t.Run("edited", func(t *testing.T) {
+		home := setup(t)
+		if _, err := SwitchAdd(home, "gemini", "work", "", ""); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := ApplySwitch(home, "gemini", "work"); err != nil {
+			t.Fatal(err)
+		}
+		mustWrite(t, filepath.Join(home, ".gemini", ".env"), "GEMINI_API_KEY=other\n")
+		steps, err := PlanMigrate(home)
+		if err != nil {
+			t.Fatal(err)
+		}
+		step := migrateStep(t, steps, "gemini")
+		if step.Action != MigrateRefuse || step.Name != "work" || !step.Status.Edited {
+			t.Fatalf("plan = %+v", step)
+		}
+		if _, err := ApplyMigrate(home, steps); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := os.Stat(filepath.Join(home, ".acm", "configs", "gemini", "live")); !os.IsNotExist(err) {
+			t.Fatal("migrate saved edited live files")
+		}
+	})
+	t.Run("unknown", func(t *testing.T) {
+		home := setup(t)
+		if _, err := SwitchAdd(home, "gemini", "work", "", ""); err != nil {
+			t.Fatal(err)
+		}
+		steps, err := PlanMigrate(home)
+		if err != nil {
+			t.Fatal(err)
+		}
+		step := migrateStep(t, steps, "gemini")
+		if step.Status.State != StateUnknown || step.Action != MigrateCreate || step.Name != "live" {
+			t.Fatalf("plan = %+v", step)
+		}
+		if _, err := ApplyMigrate(home, steps); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := os.Stat(filepath.Join(home, ".acm", "configs", "gemini", "live", ".env")); err != nil {
+			t.Fatal(err)
+		}
+	})
+	t.Run("detached", func(t *testing.T) {
+		home := setup(t)
+		if err := markStackDetached(home, "gemini"); err != nil {
+			t.Fatal(err)
+		}
+		steps, err := PlanMigrate(home)
+		if err != nil {
+			t.Fatal(err)
+		}
+		step := migrateStep(t, steps, "gemini")
+		if step.Status.State != StateDetached || step.Action != MigrateCreate || step.Name != "live" {
+			t.Fatalf("plan = %+v", step)
+		}
+	})
 }
 
 func TestManagedClientBlockedSkipsFlags(t *testing.T) {
@@ -186,7 +302,7 @@ func TestCodexIdentityComparesUserNotWorkspace(t *testing.T) {
 	draft := filepath.Join(configs, "alice", "auth.json")
 	// Same user, refreshed token: taken into the draft, the old draft backed up.
 	mustWrite(t, live, codexChatGPTAuth("alice", "alice@corp.com", "ws-team", "r-alice2"))
-	if status, err := SwitchStatusLine(home, "codex"); err != nil || status != "current config: alice" {
+	if status, err := statusLine(home, "codex"); err != nil || status != "current config: alice" {
 		t.Fatalf("status = %q, %v", status, err)
 	}
 	if got := string(mustRead(t, draft)); !strings.Contains(got, "r-alice2") {
@@ -198,7 +314,7 @@ func TestCodexIdentityComparesUserNotWorkspace(t *testing.T) {
 	}
 	// Another member of the same workspace is another account.
 	mustWrite(t, live, codexChatGPTAuth("bob", "bob@corp.com", "ws-team", "r-bob-new"))
-	if status, err := SwitchStatusLine(home, "codex"); err != nil || status != "current config: alice (current config changed)" {
+	if status, err := statusLine(home, "codex"); err != nil || status != "current config: alice (edited)" {
 		t.Fatalf("status = %q, %v", status, err)
 	}
 	if got := string(mustRead(t, draft)); !strings.Contains(got, "r-alice2") {
@@ -237,7 +353,7 @@ func TestStateWritesKeepOldContentWhenStopped(t *testing.T) {
 	applied := switchAppliedDir(home, "claude")
 	stack := filepath.Join(applied, "stack.json")
 	before := map[string]string{}
-	paths := []string{stack, filepath.Join(applied, "name"), filepath.Join(home, ".acm", "active.json")}
+	paths := []string{stack, filepath.Join(applied, "name")}
 	for _, path := range paths {
 		before[path] = string(mustRead(t, path))
 	}
@@ -420,7 +536,7 @@ func TestStackEnterRemovesLeftoverTempFiles(t *testing.T) {
 	configs := filepath.Join(home, ".acm", "configs", "codex", "a")
 	mustWrite(t, filepath.Join(configs, "auth.json"), "{}\n")
 	mustWrite(t, filepath.Join(configs, "config.toml"), "model = \"gpt-5\"\n")
-	if _, err := SwitchStatusLine(home, "codex"); err != nil {
+	if _, err := statusLine(home, "codex"); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(filepath.Join(live, ".acm-secret")); !os.IsNotExist(err) {
@@ -475,5 +591,39 @@ func TestSwitchWaitsForLockThenGivesUp(t *testing.T) {
 	_ = holder.Wait()
 	if _, err := ApplySwitch(home, "codex", "chatgpt"); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestBatchDirSyncsDefersAndClears(t *testing.T) {
+	dir := t.TempDir()
+	first := filepath.Join(dir, "a", "one")
+	second := filepath.Join(dir, "b", "two")
+	failed := errors.New("stop")
+	err := batchDirSyncs(func() error {
+		if err := writeFileAtomic(first, []byte("1\n"), 0o600); err != nil {
+			return err
+		}
+		// A nested batch joins the outer one.
+		if err := batchDirSyncs(func() error { return writeFileAtomic(second, []byte("2\n"), 0o600) }); err != nil {
+			return err
+		}
+		pendingDirSyncsMu.Lock()
+		got := len(pendingDirSyncs)
+		pendingDirSyncsMu.Unlock()
+		if got != 2 {
+			t.Errorf("pending directory syncs = %d, want 2", got)
+		}
+		return failed
+	})
+	if !errors.Is(err, failed) {
+		t.Fatalf("batch error = %v, want %v", err, failed)
+	}
+	if pendingDirSyncs != nil {
+		t.Fatalf("pending directory syncs left after the batch: %v", pendingDirSyncs)
+	}
+	for path, want := range map[string]string{first: "1\n", second: "2\n"} {
+		if data, err := os.ReadFile(path); err != nil || string(data) != want {
+			t.Errorf("%s = %q, %v; want %q", path, data, err, want)
+		}
 	}
 }

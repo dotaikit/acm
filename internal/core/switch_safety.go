@@ -7,7 +7,9 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -78,9 +80,12 @@ func restoreSwitchFiles(files []switchFileSnapshot) error {
 	return first
 }
 
-func prepareSwitchReplacement(home string, spec switchClientSpec, liveFiles []string) (string, error) {
+func prepareSwitchReplacement(home string, spec switchClientSpec, liveFiles []string, backup bool) (string, error) {
 	if err := writeBackRefreshedAccount(home, spec); err != nil {
 		return "", err
+	}
+	if !backup {
+		return "", nil
 	}
 	return backupLiveSwitchFiles(home, spec.id, liveFiles)
 }
@@ -120,7 +125,33 @@ func backupLiveSwitchFiles(home, client string, files []string) (string, error) 
 	if !wrote {
 		return "", nil
 	}
+	pruneSwitchBackups(filepath.Dir(dir))
 	return dir, nil
+}
+
+// switchBackupsKept is how many switch backups acm keeps per client.
+const switchBackupsKept = 20
+
+// pruneSwitchBackups keeps the newest switchBackupsKept backups in a
+// client's backups/switch directory. The names are UTC stamps, so they sort
+// by time. Removed configs live elsewhere and are never pruned. A failure
+// here leaves extra backups and is not reported.
+func pruneSwitchBackups(dir string) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	var stamps []string
+	for _, entry := range entries {
+		if entry.IsDir() {
+			stamps = append(stamps, entry.Name())
+		}
+	}
+	sort.Strings(stamps)
+	for len(stamps) > switchBackupsKept {
+		_ = os.RemoveAll(filepath.Join(dir, stamps[0]))
+		stamps = stamps[1:]
+	}
 }
 
 // stackAbsorbRefresh takes in a whole credential file the client rewrote for
@@ -158,6 +189,11 @@ func stackAbsorbRefresh(home string, spec switchClientSpec) error {
 		liveKeys, _ := jsonObject(live)
 		if missingJSONKeys(seenKeys, liveKeys) {
 			continue
+		}
+		// The record cannot rebuild the refreshed file, so it is copied
+		// to the switch backups before it is written back to the config.
+		if _, err := backupLiveSwitchFiles(home, spec.id, []string{filepath.Join(home, spec.liveDir, file)}); err != nil {
+			return err
 		}
 		draftPath := filepath.Join(config.Dir, file)
 		draft, err := readAccountFile(draftPath, false)
@@ -433,8 +469,52 @@ func writeFileAtomic(path string, data []byte, mode os.FileMode) error {
 		return err
 	}
 	cleanup = false
-	syncDir(dir)
+	syncDirNowOrLater(dir)
 	return nil
+}
+
+// pendingDirSyncs, while a batch runs, collects the directories that
+// received a rename, so each is synced once at the end of the batch instead
+// of once per file.
+var (
+	pendingDirSyncsMu sync.Mutex
+	pendingDirSyncs   map[string]bool
+)
+
+// batchDirSyncs runs write with directory syncs deferred, then syncs each
+// directory that received a rename once, whether or not write failed. Every
+// file is still synced before its rename, so each file is either the old one
+// or the new one after a crash, as with single writes; only the point where
+// the renames become durable moves to the end of the batch. A nested call
+// joins the outer batch.
+func batchDirSyncs(write func() error) error {
+	pendingDirSyncsMu.Lock()
+	if pendingDirSyncs != nil {
+		pendingDirSyncsMu.Unlock()
+		return write()
+	}
+	pendingDirSyncs = map[string]bool{}
+	pendingDirSyncsMu.Unlock()
+	err := write()
+	pendingDirSyncsMu.Lock()
+	dirs := pendingDirSyncs
+	pendingDirSyncs = nil
+	pendingDirSyncsMu.Unlock()
+	for _, dir := range sortedKeys(dirs) {
+		syncDir(dir)
+	}
+	return err
+}
+
+func syncDirNowOrLater(dir string) {
+	pendingDirSyncsMu.Lock()
+	if pendingDirSyncs != nil {
+		pendingDirSyncs[dir] = true
+		pendingDirSyncsMu.Unlock()
+		return
+	}
+	pendingDirSyncsMu.Unlock()
+	syncDir(dir)
 }
 
 // syncDir makes a rename in dir durable. Some systems cannot sync a

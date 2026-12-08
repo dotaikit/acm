@@ -19,7 +19,7 @@ func TestClaudeIdentityIgnoresSparsePatch(t *testing.T) {
 	mustWrite(t, filepath.Join(hub, "meta.json"), "{\"description\":\"relay.example 中转配置\"}\n")
 	mustWrite(t, filepath.Join(home, ".claude", "settings.json"), "{\"permissions\":{\"allow\":[\"Bash(dotai:*)\"]},\"env\":{\"ANTHROPIC_AUTH_TOKEN\":\"secret\",\"ANTHROPIC_BASE_URL\":\"https://hub.example\"}}\n")
 
-	status, err := SwitchStatusLine(home, "claude")
+	status, err := statusLine(home, "claude")
 	if err != nil || status != "current config: unknown" {
 		t.Fatalf("status = %q %v", status, err)
 	}
@@ -36,8 +36,8 @@ func TestClaudeIdentityIgnoresSparsePatch(t *testing.T) {
 	}
 
 	mustWrite(t, filepath.Join(home, ".claude", "settings.json"), "{\"permissions\":{\"allow\":[\"Bash(dotai:*)\"]},\"env\":{\"ANTHROPIC_AUTH_TOKEN\":\"secret\",\"ANTHROPIC_BASE_URL\":\"https://hub.example\",\"ANTHROPIC_MODEL\":\"added-by-client\"}}\n")
-	status, err = SwitchStatusLine(home, "claude")
-	if err != nil || status != "current config: relay (base changed)" {
+	status, err = statusLine(home, "claude")
+	if err != nil || status != "current config: relay (base edited)" {
 		t.Fatalf("extra key status = %q %v", status, err)
 	}
 	if _, err := RestoreSwitch(home, "claude", "relay"); err != nil {
@@ -51,9 +51,8 @@ func TestClaudeIdentityIgnoresSparsePatch(t *testing.T) {
 	if err != nil || strings.Contains(string(absorbed), "added-by-client") {
 		t.Fatal("untracked field was saved without confirmation")
 	}
-	active, err := os.ReadFile(filepath.Join(home, ".acm", "active.json"))
-	if err != nil || !strings.Contains(string(active), "\"claude\": \"relay\"") {
-		t.Fatal("active claude mismatch")
+	if _, err := os.Stat(filepath.Join(home, ".acm", "active.json")); !os.IsNotExist(err) {
+		t.Fatalf("active.json was written: %v", err)
 	}
 
 	switched, err := ApplySwitch(home, "claude", "claude")
@@ -64,7 +63,7 @@ func TestClaudeIdentityIgnoresSparsePatch(t *testing.T) {
 	if err != nil || !strings.Contains(string(live), "ANTHROPIC_AUTH_TOKEN") || !strings.Contains(string(live), "https://hub.example") || !strings.Contains(string(live), "Bash(dotai:*)") {
 		t.Fatal("live settings field mismatch")
 	}
-	status, err = SwitchStatusLine(home, "claude")
+	status, err = statusLine(home, "claude")
 	if err != nil || status != "current config: claude" {
 		t.Fatalf("official status = %q %v", status, err)
 	}
@@ -76,12 +75,12 @@ func TestDuplicateAccountUsesActiveRecord(t *testing.T) {
 	mustWrite(t, filepath.Join(home, ".acm", "configs", "claude", "claude", "settings.json"), body)
 	mustWrite(t, filepath.Join(home, ".acm", "configs", "claude", "relay", "settings.json"), body)
 	mustWrite(t, filepath.Join(home, ".claude", "settings.json"), body)
-	status, err := SwitchStatusLine(home, "claude")
+	status, err := statusLine(home, "claude")
 	if err != nil || status != "current config: unknown" {
 		t.Fatalf("ambiguous = %q %v", status, err)
 	}
 	mustWrite(t, filepath.Join(home, ".acm", "active.json"), "{\"claude\":\"relay\"}\n")
-	status, err = SwitchStatusLine(home, "claude")
+	status, err = statusLine(home, "claude")
 	if err != nil || status != "current config: relay" {
 		t.Fatalf("active = %q %v", status, err)
 	}

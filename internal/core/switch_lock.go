@@ -1,6 +1,7 @@
 package core
 
 import (
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -33,6 +34,32 @@ var switchLocks = struct {
 // command stops before changing anything. The lock is released when the
 // process exits, even if it is killed.
 func lockSwitchClient(home, client string) (func(), error) {
+	return lockSwitchClientWait(home, client, switchLockWait)
+}
+
+// lockSwitchClientNow is the lock for read commands: it does not wait. When
+// another acm process holds the lock, it returns a busy failure (IsBusy).
+func lockSwitchClientNow(home, client string) (func(), error) {
+	return lockSwitchClientWait(home, client, 0)
+}
+
+// errSwitchBusy marks the failure a read command gets for a held lock.
+var errSwitchBusy = errors.New("busy")
+
+type busyFailure struct{ SwitchFailure }
+
+func (e *busyFailure) Unwrap() []error { return []error{&e.SwitchFailure, errSwitchBusy} }
+
+func switchBusy(client string) error {
+	return &busyFailure{*fail(1, client+" is busy: another acm command is using it", nothingChanged, "Retry shortly")}
+}
+
+// IsBusy reports the failure of a read that found the client locked.
+func IsBusy(err error) bool {
+	return errors.Is(err, errSwitchBusy)
+}
+
+func lockSwitchClientWait(home, client string, wait time.Duration) (func(), error) {
 	if _, ok := switchSpec(client); !ok {
 		return func() {}, nil
 	}
@@ -47,7 +74,7 @@ func lockSwitchClient(home, client string) (func(), error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, err
 	}
-	deadline := time.Now().Add(switchLockWait)
+	deadline := time.Now().Add(wait)
 	for {
 		handle, acquired, err := tryLockFile(path)
 		if err != nil {
@@ -57,8 +84,11 @@ func lockSwitchClient(home, client string) (func(), error) {
 			switchLocks.held[path] = &heldSwitchLock{handle: handle, count: 1}
 			return func() { releaseSwitchLock(path) }, nil
 		}
+		if wait <= 0 {
+			return nil, switchBusy(client)
+		}
 		if time.Now().After(deadline) {
-			return nil, &SwitchFailure{Code: 1, Text: "error: another acm command is using " + client + " and was still running after " + strconv.Itoa(int(switchLockWait/time.Second)) + " seconds. Nothing was changed. Retry shortly."}
+			return nil, fail(1, "another acm command is using "+client+" and was still running after "+strconv.Itoa(int(switchLockWait/time.Second))+" seconds", nothingChanged, "Retry shortly")
 		}
 		time.Sleep(25 * time.Millisecond)
 	}
@@ -79,18 +109,8 @@ func releaseSwitchLock(path string) {
 	_ = held.handle.Close()
 }
 
-// lockSwitchTarget locks the client a review command names, or the only
-// client with a current config when it names none. An unknown client is left
-// for the command to report.
+// lockSwitchTarget locks the client a review command names. An unknown or
+// empty client is left for the command to report.
 func lockSwitchTarget(home, client string) (func(), error) {
-	if client == "" {
-		active := readActiveMap(home)
-		if len(active) != 1 {
-			return func() {}, nil
-		}
-		for id := range active {
-			client = id
-		}
-	}
 	return lockSwitchClient(home, client)
 }

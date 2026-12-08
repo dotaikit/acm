@@ -22,8 +22,8 @@ func styleFor(options Options, stdout io.Writer) outputStyle {
 	if value := options.Getenv("NO_COLOR"); value != "" {
 		return outputStyle{}
 	}
-	if options.IsTerminal != nil {
-		return outputStyle{color: options.IsTerminal()}
+	if options.StdoutTerminal != nil {
+		return outputStyle{color: options.StdoutTerminal()}
 	}
 	file, ok := stdout.(*os.File)
 	if !ok {

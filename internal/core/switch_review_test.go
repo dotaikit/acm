@@ -27,7 +27,7 @@ func TestBaselineStaysWhenSnapshotChanges(t *testing.T) {
 	if err != nil || string(after) != string(before) {
 		t.Fatal("editing the saved config changed the baseline")
 	}
-	status, err := SwitchStatusLine(home, "codex")
+	status, err := statusLine(home, "codex")
 	if err != nil || status != "current config: apikey" {
 		t.Fatalf("status = %q %v", status, err)
 	}
@@ -60,14 +60,14 @@ func TestSwitchDiffListsTrackedAndUntrackedWithoutSecrets(t *testing.T) {
 	}
 	want := "current config changes:\n" +
 		"  auth.json  changed\n" +
-		"  model      saved → new\n" +
+		"  model      saved -> new\n" +
 		"base changes:\n" +
-		"  sandbox  read-only → workspace-write"
+		"  sandbox  read-only -> workspace-write"
 	if text != want {
 		t.Fatalf("diff =\n%s\nwant\n%s", text, want)
 	}
-	status, err := SwitchStatusLine(home, "codex")
-	if err != nil || !strings.Contains(status, "changed") {
+	status, err := statusLine(home, "codex")
+	if err != nil || !strings.Contains(status, "edited") {
 		t.Fatalf("status = %q %v", status, err)
 	}
 }
@@ -84,12 +84,12 @@ func TestChangeRowsReadLikeValues(t *testing.T) {
 		{File: "config.toml", Key: "notify", To: `notify = ["say", "done"]`, Untracked: true},
 	}
 	got := strings.Join(changeLines(changes), "\n")
-	want := "model (settings)     gpt-test-a → gpt-test-b\n" +
-		"reasoning effort     high → (none)\n" +
-		"endpoint (settings)  https://a → https://b\n" +
-		"model (env)          pro → flash\n" +
-		"endpoint (env)       https://old → https://new\n" +
-		"includeCoAuthoredBy  true → false\n" +
+	want := "model (settings)     gpt-test-a -> gpt-test-b\n" +
+		"reasoning effort     high -> (none)\n" +
+		"endpoint (settings)  https://a -> https://b\n" +
+		"model (env)          pro -> flash\n" +
+		"endpoint (env)       https://old -> https://new\n" +
+		"includeCoAuthoredBy  true -> false\n" +
 		"auth.json            changed\n" +
 		"notify               [\"say\", \"done\"]"
 	if got != want {
@@ -103,13 +103,13 @@ func TestChangeRowsQualifyCollidingLabels(t *testing.T) {
 		{File: "settings.json", Key: "model", From: `"opus"`, To: `"sonnet"`},
 	}
 	got := strings.Join(changeLines(claude), "\n")
-	want := "model (env)       relay-a → relay-b\n" +
-		"model (settings)  opus → sonnet"
+	want := "model (env)       relay-a -> relay-b\n" +
+		"model (settings)  opus -> sonnet"
 	if got != want {
 		t.Fatalf("claude rows =\n%s\nwant\n%s", got, want)
 	}
 	single := strings.Join(changeLines(claude[1:]), "\n")
-	if single != "model  opus → sonnet" {
+	if single != "model  opus -> sonnet" {
 		t.Fatalf("label without a collision = %q", single)
 	}
 	codex := []accountChange{
@@ -117,13 +117,13 @@ func TestChangeRowsQualifyCollidingLabels(t *testing.T) {
 		{File: "config.toml", Key: "x.base_url", From: `base_url = "c"`, To: `base_url = "d"`},
 	}
 	got = strings.Join(changeLines(codex), "\n")
-	want = "endpoint (base_url)  a → b\n" +
-		"endpoint (x.base_url)  c → d"
+	want = "endpoint (base_url)  a -> b\n" +
+		"endpoint (x.base_url)  c -> d"
 	if got != want {
 		t.Fatalf("same-source rows =\n%s\nwant\n%s", got, want)
 	}
-	conflict := (&SwitchAction{Kind: "conflict", Groups: claude}).ConflictText()
-	wantConflict := "The switch conflicts with the live files. Nothing was written.\n" +
+	conflict := (&SwitchAction{Kind: "edit", Groups: claude}).ConflictText()
+	wantConflict := "The values in use differ from this edit. Nothing was written.\n" +
 		"1) model (env)\n   live: relay-a\n   this config: relay-b\n" +
 		"2) model (settings)\n   live: opus\n   this config: sonnet"
 	if conflict != wantConflict {
@@ -223,7 +223,7 @@ func TestSaveAndRestoreTrackedKeys(t *testing.T) {
 		t.Fatal("review wrote the live file")
 	}
 	preview, err := RestorePreview(home, "codex", "apikey")
-	if err != nil || !strings.Contains(preview, "live → saved") || !strings.Contains(preview, "workspace-write → read-only") {
+	if err != nil || !strings.Contains(preview, "live -> saved") || !strings.Contains(preview, "workspace-write -> read-only") {
 		t.Fatalf("restore preview = %q", preview)
 	}
 	if _, err := SaveSwitch(home, "codex", "apikey", true, false); err != nil {
@@ -317,9 +317,9 @@ func TestChangeRowsModelLabelOnlyForTopLevelKeys(t *testing.T) {
 		{File: "config.toml", Key: "profiles.fast.model", From: `model = "c"`, To: `model = "d"`},
 	}
 	got := strings.Join(changeLines(codex), "\n")
-	want := "model                gpt-a → gpt-b\n" +
-		"model_providers.one.name  One → Uno\n" +
-		"profiles.fast.model  c → d"
+	want := "model                gpt-a -> gpt-b\n" +
+		"model_providers.one.name  One -> Uno\n" +
+		"profiles.fast.model  c -> d"
 	if got != want {
 		t.Fatalf("codex rows =\n%s\nwant\n%s", got, want)
 	}
@@ -344,9 +344,9 @@ func TestChangeRowsAlignmentIgnoresLongLabels(t *testing.T) {
 		{File: "config.toml", Key: "model_reasoning_effort", From: `model_reasoning_effort = "low"`, To: `model_reasoning_effort = "high"`},
 	}
 	got := strings.Join(changeLines(codex), "\n")
-	want := "model             gpt-a → gpt-b\n" +
-		`projects."/home/me/work/some/long/path".trust_level  untrusted → trusted` + "\n" +
-		"reasoning effort  low → high"
+	want := "model             gpt-a -> gpt-b\n" +
+		`projects."/home/me/work/some/long/path".trust_level  untrusted -> trusted` + "\n" +
+		"reasoning effort  low -> high"
 	if got != want {
 		t.Fatalf("rows =\n%s\nwant\n%s", got, want)
 	}
@@ -389,7 +389,7 @@ func TestSwitchDiffFoldsCodexClientState(t *testing.T) {
 	wantMixed := "current config changes:\n" +
 		"  (none)\n" +
 		"base changes:\n" +
-		"  sandbox  (none) → workspace-write"
+		"  sandbox  (none) -> workspace-write"
 	if text != wantMixed || tracked != 0 || untracked != 1 {
 		t.Fatalf("diff = %d %d\n%s\nwant\n%s", tracked, untracked, text, wantMixed)
 	}

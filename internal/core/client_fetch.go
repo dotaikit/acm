@@ -10,10 +10,17 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"time"
 )
 
+// MetadataTimeout bounds each HTTP request for version metadata and
+// schemas.
+const MetadataTimeout = 15 * time.Second
+
 func ManagedClientLatest(id string) (string, error) {
-	return latestManagedVersion(context.Background(), http.DefaultClient, id)
+	ctx, cancel := context.WithTimeout(context.Background(), MetadataTimeout)
+	defer cancel()
+	return latestManagedVersion(ctx, http.DefaultClient, id)
 }
 
 func FetchManagedClient(id, version, dest string) error {

@@ -1,25 +1,29 @@
 # acm maturity scorecard
 
-Last updated 2026-12-06 (round 6 performance). Confirmed on 2026-12-06: the target for all seven dimensions is L4.
+Last updated 2026-12-09 (round 9 readiness refresh). Confirmed on 2026-12-06: the target for all seven dimensions is L4.
 
-The product as a whole is L1. Performance reached L1 in round 6. The other six dimensions keep the L1 from round 5.
+The product as a whole is L1. All seven dimensions are L1. No level rose this round.
 
-## Round 5 environment
+## Round 9 environment
 
 | Item | Value |
 | --- | --- |
 | Machine | development machine, x86_64 Linux |
-| Branch | `dev`, HEAD `6127945` (2026-12-06 12:58:09 +0800, Merge saved configs by key) |
-| Installed binary | `acm version` reported `acm 0.1.0-pre.5 (commit 75a5dd8+local, built 2026-12-06T03:29:29Z)`, a local build from round 2, older than HEAD `6127945` |
-| Test image | `acm-switch-test`, created 2026-12-06T13:41:01+08:00, Go 1.22.12, image `HOME=/home/acm` |
-| Host Go | 1.26.1, version query only |
-| Docker | server |
+| Branch | `dev` at HEAD, 2026-12-08 23:00:00 +0800, subject "Redesign the command line" |
+| Installed binary | `acm version` exited 0 and printed `acm 0.1.0-pre.1 (commit 82d6a9850e55de1e093ac13be68caf896397d57a, built 2026-12-08T09:25:11Z)`. It is not a build of HEAD. Host `acm help` exited 0. Its command list is the grammar from before the redesign. |
+| Test image | `acm-switch-test`, id `sha256:5f0625a6e17eb037ff7b0be4ed4b37ce63f004e0bbdeec508cd441603a913a78`, created 2026-12-09T01:20:23+08:00, Go 1.22.12 linux/amd64, image `HOME=/home/acm` |
+| Docker | `docker build --network=none -f Dockerfile.test -t acm-switch-test` from a copy of `Dockerfile.test`, `go.mod`, `go.sum`, `cmd/`, `internal/`, and `vendor/` |
+| SHA-256 | 115 `.go` files and `go.mod` in the image match the same paths at HEAD. Method: SHA-256 of each HEAD blob, compared with SHA-256 of the same relative path in the image. Missing 0, extra 0, mismatch 0. The copied paths had no worktree changes. |
+| Recorded timer run | 2026-12-09T01:32:03+08:00 to 2026-12-09T01:33:40+08:00, 97 s, exit 0. Host load average at start 39.65, 41.83, 43.67. At end 39.52, 41.33, 43.32. |
+| Second solo timer run | 2026-12-09T01:33:40+08:00 to 2026-12-09T01:35:16+08:00, 96 s, exit 0. Start load 39.52, 41.33, 43.32. End load 39.76, 41.06, 43.04. |
 
-The 81 `.go` files and `go.mod` in the image were checked SHA-256 against the same paths at HEAD. All 82 files match. The test container has no network and uses its own temporary directory and test fixtures.
+The timer command was `docker run --rm --init --network=none --entrypoint go acm-switch-test run ./internal/performance`. The two runs were sequential. No other container from this image was running during either run. Containers already on the host were left running.
 
-## Round 5 dev workspace
+The test container has no network. Command walks used a temporary HOME inside the container. The host `~/.acm` and client directories were not mounted, read, or modified. The installed binary was not replaced.
 
-`dev` points at `6127945`. When the audit started, tracked files had no staged or unstaged changes. The image was built from `Dockerfile.test`, `go.mod`, `cmd/`, and `internal/` exported from that commit, and the matching Go files in the workspace also match HEAD. Round 5 commands and results are in `.ai/tmp/evidence-r5-readiness-refresh.md`.
+## Round 9 workspace
+
+`dev` is at the HEAD named above. When the image was built, `go.mod`, `go.sum`, `cmd/`, `internal/`, `vendor/`, and `Dockerfile.test` had no staged or unstaged changes. The image was built from those paths. The Dockerfile does not copy the round plan or `.ai/skills/`.
 
 ## Level definitions
 
@@ -27,7 +31,7 @@ The 81 `.go` files and `go.mod` in the image were checked SHA-256 against the sa
 | --- | --- |
 | L1 | Prototype. Only the happy path, and it has been verified |
 | L2 | Usable on the author's machine. The main failure modes are known and written down |
-| L3 | Another user can complete the core path. Automated tests cover the core path. Known gaps are written down. The original definition's "a proxy address on a lab network" does not apply to acm |
+| L3 | Another user can complete the core path. Automated tests cover the core path. Known gaps are written down. The original definition's "a proxy address on a lab network" is outside acm |
 | L4 | Shippable as a commercial product. Failure modes are handled and measured against written targets. Someone other than the author can operate it |
 | L5 | Mature. Measured continuously, regressions are caught automatically, and capacity and cost are planned |
 
@@ -37,271 +41,243 @@ A level is recorded only when every applicable check for that level has evidence
 
 **Current L1. Target L4, confirmed on 2026-12-06.**
 
-The core path includes installing acm, installing Codex, Claude, Gemini, and Grok into `~/.acm/clients`, importing or creating an account, merging saved config by key on switch, and viewing and editing saved accounts. acm announces a new version and blocks client self-update, `acm upgrade` upgrades on an explicit channel, and the interactive shim hands the terminal back after exit and suspend.
+The core path includes installing acm, installing Codex, Claude, Gemini, and Grok into `~/.acm/clients`, creating or importing a config, overlaying it on the live files, showing and editing it, renaming it, adopting older state with `client migrate`, announcing a new version without installing it, turning client self-update off, upgrading on an explicit channel, and handing the terminal back after exit and suspend.
 
-| Level | Checkable statement | 2026-12-06 |
+| Level | Checkable statement | 2026-12-09 |
 | --- | --- | --- |
-| L1 | Image tests cover client install staying inside the acm prefix, account create for all four clients leaving live files unchanged, a switch keeping framework fields that are not in the snapshot (permissions, hooks, sandbox, MCP), show not printing secrets, a new version announced and not installed, client self-update turned off at launch, `--pre` not writing the channel file, and the terminal restoring echo after exit and suspend | Met. Install, create, and channel are `TestManagedClientInstallStaysInsideAcmPrefix`, `TestSwitchCreateWritesAccountWithoutTouchingLive`, and `TestUpgradeChannelFlagDoesNotSave`. The rest are in the quality, security, and reliability tests |
-| L1 | The CLI reports `acm ui` as an unknown command | Met. `acm ui` built from HEAD inside the container exits 2 |
-| L2 | The author, with the acm installed on this machine, installs a client, imports or creates, switches, views, and edits | Not measured |
+| L1 | Image tests cover client install staying inside the acm prefix, create leaving live files unchanged, an overlay keeping fields the config does not set, show not printing a planted key, a newer version announced and not installed, client self-update turned off at launch, `--pre` not writing the channel file, and the terminal putting echo back after exit and suspend | Met. `TestManagedClientInstallStaysInsideAcmPrefix`, `TestSwitchCreateWritesAccountWithoutTouchingLive`, `TestStackSwitchOverlaysSetFieldsAndRestoresBase`, `TestSwitchShowHidesSecrets`, `TestClientPromptReportsNewerVersionWithoutInstalling`, `TestManagedLaunchDisablesClientSelfUpdate`, `TestUpgradeChannelFlagDoesNotSave`, `TestRunAttachedRestoresEchoAndModes`, `TestRunAttachedRestoresTerminalWhileClientIsStopped`. All passed in the image |
+| L1 | The CLI reports `acm ui` as an unknown command | Met. Inside the container, `acm ui` exited 2. stderr was `acm: error: unknown command "ui".`, then `Usage: acm`, then `Run 'acm help' for details.` |
+| L2 | The author, with the acm installed on this machine, installs a client, creates or imports a config, switches, views, and edits | Not measured. The installed binary is not a build of HEAD |
 | L3 | Automated tests cover the core path above and the gaps are in this file; another user completes the same path independently | Tests partly met. Another user not measured. L3 not met |
 | L4 | Failure modes are handled against written targets, and someone other than the author can operate it | Not met |
 | L5 | Measured continuously, regressions caught automatically, capacity and cost planned | Not met |
 
+Evidence added since round 6:
+
+| Behaviour | Evidence |
+| --- | --- |
+| Adoption of older state and `client migrate` | `TestStackAdoptsLegacyActiveRecord`, `TestMigrateSavesLiveWithoutChangingIt`, `TestMigrateRecordsLiveAsCurrent`, and `TestClientMigratePromptsAndFlags` passed. A TTY migrate was not walked |
+| `config rename` | `acm config rename codex work renamed` exited 0. `acm config show codex renamed` exited 0. `acm config show codex work` then exited 1: `acm: error: no codex config named "work". Run 'acm config list codex'.` `TestRenameLeavesStoredSuccess` and `TestSwitchMoveRenamesConfig` passed |
+
 Gaps:
 
-- There is no Web UI. Boundaries that are confirmed and not implemented this round are at the end of this file.
-- The host core path was not rerun this round, and the installed binary is not the source tree in the image.
-- A real client download was not run. The install test uses a stand-in fetch function.
+- There is no Web UI. Boundaries that are confirmed and not implemented are at the end of this file.
+- The host core path was not rerun, and the installed binary is not the source tree in the image.
+- A real client download was not run. The install test uses a stand-in fetch.
 - There is no record of a second user.
 
 ## quality
 
 **Current L1. Target L4, confirmed on 2026-12-06.**
 
-| Level | Checkable statement | 2026-12-06 |
+| Level | Checkable statement | 2026-12-09 |
 | --- | --- | --- |
-| L1 | After a switch, account fields become the selected account, and framework fields not in the snapshot, such as permissions, hooks, sandbox, and MCP, stay on the live files | Met. `TestSwitchKeepsDotaiFrameworkFields`, `TestSwitchGeminiKeepsFrameworkAndReplacesAccount`, `TestSwitchGrokKeepsPermissionAndReplacesAuth` |
-| L1 | Creating an account does not change live files; incomplete input is refused; an incompatible Codex switch is refused before any write | Met. `TestSwitchCreateWritesAccountWithoutTouchingLive`, `TestSwitchCreateRejectsIncompleteInput`, `TestCodexSwitchRejectsIncompatibleBeforeWriting` |
-| L1 | show output does not contain the secret the test planted, and it shows whether a secret is set | Met. `TestSwitchShowHidesSecrets` |
-| L1 | Claude is compared by account identity. A sparse patch does not match live files that have a secret. Several accounts with the same identity are disambiguated with `active.json` | Met. `TestClaudeIdentityIgnoresSparsePatch`, `TestClaudeAPIKeyHelperIsIdentity`, `TestDuplicateAccountUsesActiveRecord` |
-| L1 | A Claude switch follows `settings.json` in the snapshot and rewrites a conflicting old patch first | Met. `TestClaudeSwitchRewritesConflictingPatchFromSettings` |
-| L1 | Compare the target snapshot, the last applied baseline, and the live files by key. On a conflict, stop first. After cancel, the whole switch writes nothing to the live files | Met. `TestBaselineStaysWhenSnapshotChanges`, `TestThreeWaySwitchKeepsLiveOrStops`, `TestSwitchDiffApplyAndConflictConfirm`. The container Codex fixture also compared SHA-256 of every file before and after cancel |
-| L2 | One real switch on the author's machine matches the rules above, and the main failure modes come from that machine | Not measured |
+| L1 | After `config use`, fields the config sets become the selected config, and fields it does not set stay on the live files | Met. In the container, a planted `sandbox_mode = "read-only"` line was saved to base, then `acm config use codex other` exited 0. The sandbox line remained, and the model line was `model = "other-model"`. `TestStackSwitchOverlaysSetFieldsAndRestoresBase`, `TestSwitchKeepsDotaiFrameworkFields`, `TestSwitchGeminiKeepsFrameworkAndReplacesAccount`, and `TestSwitchGrokKeepsPermissionAndReplacesAuth` passed |
+| L1 | Creating a config does not change live files; incomplete input is refused; an incompatible Codex switch is refused before any write | Met. `TestSwitchCreateWritesAccountWithoutTouchingLive`, `TestSwitchCreateRejectsIncompleteInput`, and `TestCodexSwitchRejectsIncompatibleBeforeWriting` passed. `acm config create` with no client exited 2 and named `<client>`. `acm config create codex` exited 2 and named `<name>` |
+| L1 | show output does not contain the planted key, and it shows whether a key is set | Met. `TestSwitchShowHidesSecrets` passed. `acm config show codex work` exited 0 and printed `key: set`. The planted key was absent from show, status, list, diff, and doctor |
+| L1 | Claude is compared by identity. A sparse patch does not match live files that have a key. Several configs with the same identity are disambiguated by the active record | Met. `TestClaudeIdentityIgnoresSparsePatch`, `TestClaudeAPIKeyHelperIsIdentity`, and `TestDuplicateAccountUsesActiveRecord` passed |
+| L1 | A Claude switch follows `settings.json` in the saved config and rewrites a conflicting old patch first | Met. `TestClaudeSwitchRewritesConflictingPatchFromSettings` passed |
+| L1 | Compare the target, the last applied record, and the live files. On a conflict, stop before writing. A cancelled switch writes nothing | Met. `TestBaselineStaysWhenSnapshotChanges`, `TestThreeWaySwitchKeepsLiveOrStops`, `TestSwitchDiffApplyAndConflictConfirm`, and `TestStackEditStopsWhenLiveAlsoChanged` passed. With an unsaved model edit, `acm config use codex work` exited 2, said nothing was changed, and named `--save` or `--discard` |
+| L2 | One real switch on the author's machine matches the rules above | Not measured |
 | L3 | Core correctness has automated tests, known gaps are written down, and another user gets the same result | Tests partly met. Another user not measured |
-| L4 | Failure modes are handled and measured against written targets | Not met. There is no written quality target |
+| L4 | Failure modes are handled and measured against written targets | Not met. There is no written quality target beyond the tests |
 | L5 | Measured continuously, regressions caught automatically | Not met |
 
-Gaps include real account switch, import, and edit on the host, and `acm list` built from HEAD.
+Evidence added since round 6:
+
+| Behaviour | Evidence |
+| --- | --- |
+| Config stack with base and overlay | The container transcript in the first L1 row, and `TestStackSwitchOverlaysSetFieldsAndRestoresBase` |
+| Unsaved-edit detection, `save --to`, and `discard` | `acm config save codex` exited 2 and named `--to`. `acm config save codex --to base --yes` exited 0. `acm config discard codex` exited 2 and named `--yes`. `acm config discard codex --yes` exited 0. `TestStackSaveAndEditRequireSeen` and `TestRemoveCurrentChecksUnsavedChangesFirst` passed |
+
+Gaps include a real switch, import, and edit on the host.
 
 ## reliability
 
 **Current L1. Target L4, confirmed on 2026-12-06.**
 
-| Level | Checkable statement | 2026-12-06 |
+| Level | Checkable statement | 2026-12-09 |
 | --- | --- | --- |
-| L1 | `docker run --rm --network=none acm-switch-test` exits 0 | Met. `acm/internal/cli` 0.148s, `acm/internal/core` 1.271s, `acm/cmd/acm` has no test files |
-| L1 | `go test -race ./...` in the same image exits 0 | Met. cli 1.222s, core 7.463s, no data race reported |
-| L1 | The terminal restores echo after the child exits; while the child is suspended, acm hands the terminal back and restores echo for the suspend | Met. `TestRunAttachedRestoresEchoAndModes`, `TestRunAttachedRestoresTerminalWhileClientIsStopped` |
-| L1 | Upgrade refuses to write on a checksum mismatch; a failed schema fetch keeps the last usable copy; `use` / `restore` take a safe backup first | Met. `TestUpgradeRejectsChecksumMismatch`, `TestSchemaUpdateKeepsLastGoodCopyWhenFetchFails`, `TestRunUseBacksUpAndReplacesDefault`, `TestRunRestoreBacksUpCurrentAndRestoresBackup` |
-| L1 | When a Claude account file is damaged or unreadable, status and switch both fail and do not write `active.json` | Met. `TestAccountReadErrorsFailWithoutActiveRecord`, and a CLI check in the container confirmed both commands exit 1 on damaged JSON |
-| L1 | When a Codex switch fails on the config, `.mode`, or `active.json` write path, it restores live `auth.json`, `config.toml`, and `.mode` | Met. `TestCodexSwitchRestoresFilesAfterAuthWrite` |
-| L1 | When the target snapshot lacks a whole file, only Gemini `oauth_creds.json` or Grok `auth.json` is removed, and only after a backup | Met. `TestGeminiSwitchKeepsRemovedOAuthInBackup`, `TestSwitchRemovesOnlySessionCredentialsWhenFileIsAbsent`, `TestSwitchGrokKeepsPermissionAndReplacesAuth`. Both temporary configs checked that a failed backup blocks the delete and that a successful backup can recover the original file |
+| L1 | `docker run --rm --network=none acm-switch-test` exits 0 | Met. `acm/internal/cli` 32.486s, `acm/internal/core` 23.316s. `acm/cmd/acm` and `acm/internal/performance` have no test files. Duration 47 s |
+| L1 | `go test -race ./...` in the same image exits 0 | Met. cli 33.528s, core 74.274s, duration 94 s. The output did not report a data race |
+| L1 | `go vet ./...` exits 0 and `gofmt -l internal` is empty | Met. vet duration 14 s, empty output. gofmt listed no files |
+| L1 | The terminal puts echo back after the child exits; while the child is suspended, acm hands the terminal back | Met. `TestRunAttachedRestoresEchoAndModes`, `TestRunAttachedRestoresTerminalWhileClientIsStopped` |
+| L1 | Upgrade refuses to write on a checksum mismatch; a failed schema fetch keeps the last usable copy; a backup is written only when the record cannot rebuild the content; the newest 20 switch backups are kept | Met. `TestUpgradeRejectsChecksumMismatch`, `TestSchemaUpdateKeepsLastGoodCopyWhenFetchFails`, `TestSwitchBacksUpOnlyWhatTheRecordCannotRebuild`, `TestSwitchBackupsArePrunedToTwenty`, `TestStackRestoreBacksUpLive`. The older tests that required a backup before every switch are gone. These tests are the current names |
+| L1 | When a Claude config file is damaged or unreadable, status and switch both fail and do not write the active record | Met by `TestAccountReadErrorsFailWithoutActiveRecord`. A damaged-file walk was not repeated in the container this round |
+| L1 | When a Codex switch fails on a later write, it puts the live files back | Met. `TestCodexSwitchRestoresFilesAfterAuthWrite` |
+| L1 | When the target lacks a whole file, only the session credential file is removed, and only after a backup | Met. `TestGeminiSwitchKeepsRemovedOAuthInBackup`, `TestSwitchRemovesOnlySessionCredentialsWhenFileIsAbsent` |
 | L2 | On the author's machine, a failed upgrade or client update leaves a previous copy that can still be used | Not measured |
 | L2 | After a restart, use can continue without a manual repair | Not measured |
 | L3 | The core path has automated tests, known gaps are written down, and another user can reproduce them | Tests partly met. Restart and real failure recovery not measured |
 | L4 | Failure modes are handled against written targets, and someone other than the author can operate it | Not met |
-| L5 | Measured continuously, regressions caught automatically, capacity and cost planned | Not met. `-race` was run only once |
+| L5 | Measured continuously, regressions caught automatically, capacity and cost planned | Not met. `-race` was run once this round |
 
-Gaps: no boot-time start test, no real upgrade rollback, and no log sample after a crash or power loss. The default image command does not include `-race`; this round ran it once extra.
+Evidence added since round 6:
+
+| Behaviour | Evidence |
+| --- | --- |
+| Backups only when needed, 20 kept, and `config backups` | The two backup tests above passed. Before any backup, `acm config backups` and `acm config backups --json` exited 0, and the JSON object had an empty list. After a removal, `acm config backups codex` exited 0 and printed one `switch` row and one `removed` row |
+| Lock-free reads showing `busy` | `TestReadCommandsDoNotWaitOnALock` passed. A lock was not held in the container walk |
+| Versioned shims | After `client list`, the Codex shim began `#!/bin/sh` and `# generated by acm 0.1.0-dev; protocol 2`. The walk binary was built without version ldflags, so that version string is the default. `TestClientCommandsRewriteOldShims` passed |
+| Schema fetch decoupled from other commands | `acm schema list` and `acm schema show codex` exited 0. `acm schema update codex` with the network off exited 1 and said the stored schema and its source were not changed. The call failed at once; the 15 s bound was not timed. `TestSchemaFetchIsOnlySchemaUpdate` passed |
+| Interrupted switch | `TestStackInterruptedSwitchHasOneWayOut` passed. It was not walked in the container |
+
+`acm client update --check` with the network off exited 0 and printed `unknown` for each planted client. A failed lookup did not fail the command.
+
+Gaps:
+
+- `ReadUpdateChannel` still reads `~/.acm/update.json` with `os.ReadFile` and no size cap. A FIFO was not measured.
+- `client update --check` exits 0 when the latest version cannot be read.
+- No boot-time start test, no real upgrade rollback, and no log sample after a crash. The default image command does not include `-race`; this round ran it once extra.
+- Carried and not re-run: a notice write under stderr backpressure; a failed refresh write that starts another refresh; the window while acm replaces its own binary; a checksum match that is not an executable for this platform; the timer keeping child output in memory.
 
 ## security
 
 **Current L1. Target L4, confirmed on 2026-12-06.**
 
-| Level | Checkable statement | 2026-12-06 |
+| Level | Checkable statement | 2026-12-09 |
 | --- | --- | --- |
-| L1 | Test output of show and of current / doctor does not contain the planted secret, and only reports set, unset, or a marker such as `<secret>` | Met. `TestSwitchShowHidesSecrets`, `TestCodexEnvOverlayFeedsPlanWithoutPrintingSecrets`, `TestRunCurrentReportsUnmanagedEnvRedacted`, `TestRunDoctorReportsUnmanagedEnvRedacted` |
-| L1 | show, edit, diff, and list output related to switch hide secrets. When a damaged config raises an error, status and switch output also hide the fixture secret and the config body | Met. When a secret assertion in `TestSwitchShowAndEditCommands` fails, it reports only the exit code and the field name. `TestSwitchDiffListsTrackedAndUntrackedWithoutSecrets` covers diff and list. The damaged-Claude-config CLI case checked stdout and stderr |
-| L1 | Upgrade refuses to install on a checksum mismatch | Met. `TestUpgradeRejectsChecksumMismatch` |
-| L1 | Client install writes under the acm prefix, does not change stand-in system binaries, and npm arguments do not include a global install | Met. `TestManagedClientInstallStaysInsideAcmPrefix`, `TestNPMPrefixArgsStayInsideAcmPrefix` |
+| L1 | show, status, list, diff, and doctor do not contain the planted key, and show reports whether a key is set | Met. `TestSwitchShowHidesSecrets` and `TestSwitchDiffListsTrackedAndUntrackedWithoutSecrets` passed. In the container, show, status, list, diff, and doctor, including `--json`, did not contain the planted key. show printed `key: set`. JSON show had `"key_set": true`. The older current-command redaction tests are gone; status and doctor were checked in their place |
+| L1 | Upgrade refuses to install on a checksum mismatch, and a failed upgrade does not print the fixture URL | Met. `TestUpgradeRejectsChecksumMismatch` and `TestRunUpgradeFailureStagesPreserveBinaryAndRedactURLs` passed |
+| L1 | Client install writes under the acm prefix, and npm arguments do not include a global install | Met. `TestManagedClientInstallStaysInsideAcmPrefix`, `TestNPMPrefixArgsStayInsideAcmPrefix` |
 | L1 | Client self-update is turned off, and a newer version only prints a notice | Met. `TestManagedLaunchDisablesClientSelfUpdate`, `TestClientPromptReportsNewerVersionWithoutInstalling` |
-| L2 | On the author's machine, permissions of saved account files, the channel file, and the rollback script have been checked, and the check record does not contain config bodies | Not measured |
+| L2 | On the author's machine, permissions of saved config files and the channel file have been checked, and the check record does not contain config bodies | Not measured. In the container, the saved and live credential files were mode 600 and the config directory was mode 700. That is not the author's machine |
 | L3 | Core security paths have automated tests, and known gaps are written down | Tests partly met. Signatures, host permissions, and an independent operator not measured |
-| L4 | Updates are signed, and someone other than the author can follow the written steps without pasting a secret into a conversation | Not met. Release artifacts have SHA-256, and tests and the install script check the checksum. There is no signature evidence |
+| L4 | Updates are signed, and someone other than the author can follow the written steps without pasting a key into a conversation | Not met. The release workflow writes SHA-256 checksums. This round found no signature step in that workflow |
 | L5 | Measured continuously, regressions caught automatically | Not met |
 
-Account writes use mode `0600`. This round did not record the actual file mode in test output or on the host, so the permission check stays not measured. There is no Web UI, so there is no Web login, CSRF, or listen address to measure.
+There is no Web UI, so there is no Web login, CSRF, or listen address to measure.
 
-Gaps include update signatures, host file permissions, and repository history. The output scope that was checked is the container tests in the table above and the damaged-config cases. Some other test failure branches still print captured stdout and stderr.
+Gaps include update signatures and host file permissions. The output scope checked this round is the tests named above and the container walk. Some test failure branches still print captured stdout and stderr; that was not re-audited line by line.
 
 ## ux
 
 **Current L1. Target L4, confirmed on 2026-12-06.**
 
-| Level | Checkable statement | 2026-12-06 |
+| Level | Checkable statement | 2026-12-09 |
 | --- | --- | --- |
-| L1 | An unknown command gives one sentence and points at `acm help`; `acm help` exits 0 | Met. Inside the container, `acm ui` exits 2 and stderr says the command is unknown and points at `acm help`. `acm help` exits 0 |
-| L1 | Non-interactive create exits 1 when the client is not installed and says it is not installed; interactive create asks for the missing fields; color is applied only to terminal output | Met. `TestSwitchCreateRequiresInstalledClient`, `TestSwitchCreatePromptsForAccountFields`, `TestRunListColorsOnlyForTerminal` |
+| L1 | An unknown command gives one sentence and points at `acm help`; `acm help` exits 0 | Met. `acm ui` exited 2 and pointed at `acm help`. `acm help`, `acm help config`, and `acm help config use` exited 0. `acm config`, `acm client`, and `acm schema` exited 0 and printed that noun's help |
+| L1 | Non-interactive create exits 1 when the client is not installed and says it is not installed; interactive create asks for the missing fields; color is applied only to terminal output | Met. `TestSwitchCreateRequiresInstalledClient`, `TestSwitchCreatePromptsForAccountFields`, and `TestRunListColorsOnlyForTerminal` passed. The timer's create-missing-client cases completed, so those assertions held. A TTY prompt was not walked |
 | L1 | After an interactive client exits or is suspended, terminal echo comes back | Met. See the two terminal tests under reliability |
-| L2 | The author completes the core path on this machine without reading source, and the main unclear errors are listed | Not measured |
+| L1 | Exit codes are 0, 1, and 2. Without a TTY, a missing answer exits 2 and names the flag | Met for the commands walked. Successes exited 0. After rename, `acm config show codex work` exited 1. Missing arguments and `acm ui` exited 2. `acm config save` without `--to`, and `acm config discard` without `--yes`, exited 2 and named the flag. `TestErrorLinesHaveTheShape`, `TestFailuresHaveErrorShape`, `TestArgumentErrorsNameTheArgument`, and `TestClientMigratePromptsAndFlags` passed |
+| L1 | Read commands accept `--json` | Met. `acm version --json`, `acm doctor --json`, `acm client list --json`, `acm config list --json`, `acm config status --json`, `acm config diff --json`, `acm config show codex work --json`, and `acm schema list --json` exited 0. `TestJSONShapesArePinned` passed |
+| L2 | The author completes the core path on this machine without reading source, and the main unclear errors are listed | Not measured. Host help is the pre-redesign grammar |
 | L3 | Another user completes the CLI core path without asking the author; gaps are written down | Not measured |
-| L4 | Someone other than the author can operate it, the next step on failure is plain language, and desktop and narrow screens are both checked | Not met. There is no Web UI and no narrow screen |
+| L4 | Someone other than the author can operate it, and the next step on failure is plain language | Not met. The error lines that were walked name a next command. There is no Web UI and no narrow screen |
 | L5 | Measured continuously, regressions caught automatically | Not met |
 
-The planned pages only do status, switch, import, and create, and that does not raise ux above L1. There was no page to walk this round.
+`TestStatusAndListWords` passed. The words it checks are `not configured`, `unknown`, `not imported`, `not installed`, `detached`, and a current config with no extra word. `TestCommandTableMeetsGrammar` passed.
 
 ## performance
 
 **Current L1. Target L4, confirmed on 2026-12-06.**
 
-Measured on 2026-12-06 15:38:32–15:40:32 (+08:00), after the second review's fixes in round 6. Development machine, x86_64 Linux, 8 physical cores and 8 logical CPUs. Container CPU set `0-7`, no CPU quota, go1.22.12 linux/amd64. The image was built from `Dockerfile.test` (`082024d73bca`). Timings and tests used the same source (file SHA-256 list `dd6c51c3e61e`). The full image, source checksums, and raw samples are in [round 6 performance evidence](performance/round-6.md).
+Recorded on 2026-12-09 01:32:03–01:33:40 (+08:00), the first of two solo runs. Development machine, x86_64 Linux. Container has no network. Go 1.22.12 linux/amd64. Image `acm-switch-test` as named in the environment table. Host load average at start 39.65, 41.83, 43.67. At end 39.52, 41.33, 43.32. Duration 97 s. Exit 0.
 
-Rerun with the following commands from the repository root. The timer builds acm at synthetic version `0.1.0`, with a temporary HOME, stand-in clients, and an HTTPS fixture inside the container.
+The second solo run, 01:33:40–01:35:16, duration 96 s, start load 39.52, 41.33, 43.32, end load 39.76, 41.06, 43.04, also exited 0. Every case met. The table is the first solo run. Targets are unchanged.
 
-```sh
-(
-set -e
-perf_dir=$(mktemp -d /tmp/acm-performance.XXXXXXXX)
-mkdir -p "$perf_dir/docker" "$perf_dir/home" "$perf_dir/context"
-cp Dockerfile.test go.mod "$perf_dir/context/"
-cp -R cmd internal "$perf_dir/context/"
-export DOCKER_CONFIG="$perf_dir/docker" HOME="$perf_dir/home"
-docker build --network=none -f "$perf_dir/context/Dockerfile.test" \
-  -t acm-r6-performance-fixes2:test "$perf_dir/context"
-perf_image=$(docker image inspect --format '{{.Id}}' acm-r6-performance-fixes2:test)
-docker run --rm --init --network=none -e HOME=/tmp/acm-home \
-  -e DOCKER_CONFIG=/tmp/acm-docker-config --entrypoint bash "$perf_image" -c '
-  set -e
-  mkdir -p "$HOME" "$DOCKER_CONFIG"
-  export GOTOOLCHAIN=local GOPROXY=off
-  go run ./internal/performance'
-)
-```
+The timer builds acm at synthetic version `0.1.0`, with a temporary HOME, stand-in clients, and an HTTPS fixture inside the container. 25 serial samples unless the table says otherwise. Numbers are milliseconds. p95 is nearest rank, as printed by the timer.
 
-### Local commands and upgrade
+| Case | n | median | p95 | Target | Verdict |
+| --- | ---: | ---: | ---: | --- | --- |
+| version | 25 | 1.151 | 2.961 | p95 ≤ 100 | met |
+| config diff | 25 | 1.768 | 3.466 | p95 ≤ 100, fixture p95 ≤ 50 | met |
+| config list | 25 | 3.044 | 6.008 | p95 ≤ 100, fixture p95 ≤ 50 | met |
+| codex config show | 25 | 1.440 | 3.421 | p95 ≤ 100, fixture p95 ≤ 50 | met |
+| codex config use | 25 | 27.438 | 39.497 | p95 ≤ 300, fixture p95 ≤ 50 | met |
+| codex unsaved edits | 25 | 1.624 | 3.450 | p95 ≤ 300, fixture p95 ≤ 50 | met |
+| codex create | 25 | 23.908 | 25.852 | p95 ≤ 300, fixture p95 ≤ 50 | met |
+| codex create missing client | 25 | 1.162 | 2.559 | p95 ≤ 300, fixture p95 ≤ 50 | met |
+| claude config show | 25 | 1.362 | 2.596 | p95 ≤ 100, fixture p95 ≤ 50 | met |
+| claude config use | 25 | 21.876 | 28.698 | p95 ≤ 300, fixture p95 ≤ 50 | met |
+| claude unsaved edits | 25 | 1.699 | 3.848 | p95 ≤ 300, fixture p95 ≤ 50 | met |
+| claude create | 25 | 18.109 | 23.547 | p95 ≤ 300, fixture p95 ≤ 50 | met |
+| claude create missing client | 25 | 1.186 | 2.455 | p95 ≤ 300, fixture p95 ≤ 50 | met |
+| gemini config show | 25 | 1.381 | 3.335 | p95 ≤ 100, fixture p95 ≤ 50 | met |
+| gemini config use | 25 | 24.617 | 26.905 | p95 ≤ 300, fixture p95 ≤ 50 | met |
+| gemini unsaved edits | 25 | 1.596 | 3.121 | p95 ≤ 300, fixture p95 ≤ 50 | met |
+| gemini create | 25 | 18.210 | 21.268 | p95 ≤ 300, fixture p95 ≤ 50 | met |
+| gemini create missing client | 25 | 1.202 | 2.483 | p95 ≤ 300, fixture p95 ≤ 50 | met |
+| grok config show | 25 | 1.448 | 4.691 | p95 ≤ 100, fixture p95 ≤ 50 | met |
+| grok config use | 25 | 22.077 | 27.896 | p95 ≤ 300, fixture p95 ≤ 50 | met |
+| grok unsaved edits | 25 | 1.548 | 3.512 | p95 ≤ 300, fixture p95 ≤ 50 | met |
+| grok create | 25 | 12.871 | 25.102 | p95 ≤ 300, fixture p95 ≤ 50 | met |
+| grok create missing client | 25 | 1.188 | 1.441 | p95 ≤ 300, fixture p95 ≤ 50 | met |
+| populated config list | 25 | 7.704 | 10.708 | p95 ≤ 100, fixture p95 ≤ 50 | met |
+| populated codex config diff | 25 | 1.936 | 3.601 | p95 ≤ 100, fixture p95 ≤ 50 | met |
+| populated codex config use | 25 | 27.501 | 31.587 | p95 ≤ 300, fixture p95 ≤ 50 | met |
+| populated claude config diff | 25 | 1.993 | 4.478 | p95 ≤ 100, fixture p95 ≤ 50 | met |
+| populated claude config use | 25 | 23.033 | 35.369 | p95 ≤ 300, fixture p95 ≤ 50 | met |
+| populated gemini config diff | 25 | 1.969 | 3.066 | p95 ≤ 100, fixture p95 ≤ 50 | met |
+| populated gemini config use | 25 | 25.154 | 28.050 | p95 ≤ 300, fixture p95 ≤ 50 | met |
+| populated grok config diff | 25 | 2.016 | 3.236 | p95 ≤ 100, fixture p95 ≤ 50 | met |
+| populated grok config use | 25 | 22.367 | 25.667 | p95 ≤ 300, fixture p95 ≤ 50 | met |
+| shim slow registry entry overhead | 2 | 8.307 | 12.124 | median ≤ 20, p95 ≤ 50 | met |
+| shim unavailable registry entry overhead | 2 | 4.397 | 5.396 | median ≤ 20, p95 ≤ 50 | met |
+| shim recovered registry entry overhead | 2 | 4.271 | 6.121 | median ≤ 20, p95 ≤ 50 | met |
+| codex bin missing entry overhead | 100 | 5.525 | 7.968 | median ≤ 20, p95 ≤ 50 | met |
+| codex bin missing handback overhead | 100 | 2.565 | 5.072 | median ≤ 20, p95 ≤ 50 | met |
+| codex bin expired entry overhead | 100 | 5.572 | 12.334 | median ≤ 20, p95 ≤ 50 | met |
+| codex bin expired handback overhead | 100 | 2.640 | 6.178 | median ≤ 20, p95 ≤ 50 | met |
+| codex bin fresh entry overhead | 100 | 4.024 | 6.987 | median ≤ 10, p95 ≤ 25 | met |
+| codex bin fresh handback overhead | 100 | 2.502 | 3.849 | median ≤ 10, p95 ≤ 25 | met |
+| claude bin missing entry overhead | 100 | 5.148 | 10.159 | median ≤ 20, p95 ≤ 50 | met |
+| claude bin missing handback overhead | 100 | 2.609 | 5.120 | median ≤ 20, p95 ≤ 50 | met |
+| claude bin expired entry overhead | 100 | 5.066 | 8.182 | median ≤ 20, p95 ≤ 50 | met |
+| claude bin expired handback overhead | 100 | 2.629 | 6.461 | median ≤ 20, p95 ≤ 50 | met |
+| claude bin fresh entry overhead | 100 | 4.560 | 7.138 | median ≤ 10, p95 ≤ 25 | met |
+| claude bin fresh handback overhead | 100 | 2.469 | 4.120 | median ≤ 10, p95 ≤ 25 | met |
+| gemini bin missing entry overhead | 100 | 5.326 | 8.426 | median ≤ 20, p95 ≤ 50 | met |
+| gemini bin missing handback overhead | 100 | 2.655 | 5.058 | median ≤ 20, p95 ≤ 50 | met |
+| gemini bin expired entry overhead | 100 | 5.338 | 8.751 | median ≤ 20, p95 ≤ 50 | met |
+| gemini bin expired handback overhead | 100 | 2.415 | 5.905 | median ≤ 20, p95 ≤ 50 | met |
+| gemini bin fresh entry overhead | 100 | 4.047 | 6.632 | median ≤ 10, p95 ≤ 25 | met |
+| gemini bin fresh handback overhead | 100 | 2.394 | 3.640 | median ≤ 10, p95 ≤ 25 | met |
+| grok bin missing entry overhead | 100 | 5.158 | 9.004 | median ≤ 20, p95 ≤ 50 | met |
+| grok bin missing handback overhead | 100 | 2.799 | 6.204 | median ≤ 20, p95 ≤ 50 | met |
+| grok bin expired entry overhead | 100 | 6.179 | 10.551 | median ≤ 20, p95 ≤ 50 | met |
+| grok bin expired handback overhead | 100 | 2.551 | 5.331 | median ≤ 20, p95 ≤ 50 | met |
+| grok bin fresh entry overhead | 100 | 4.300 | 6.925 | median ≤ 10, p95 ≤ 25 | met |
+| grok bin fresh handback overhead | 100 | 2.210 | 4.051 | median ≤ 10, p95 ≤ 25 | met |
+| upgrade check | 25 | 13.769 | 17.391 | p95 ≤ 1000 | met |
+| upgrade checksum mismatch | 25 | 14.898 | 21.782 | p95 ≤ 300 | met |
+| upgrade stall later page total | 1 | 10008.933 | 10008.933 | p95 ≤ 11000 | met |
+| upgrade stall later page first output | 1 | 1002.080 | 1002.080 | p95 ≤ 1500 | met |
+| upgrade stall latest total | 1 | 10010.103 | 10010.103 | p95 ≤ 11000 | met |
+| upgrade stall latest first output | 1 | 1001.386 | 1001.386 | p95 ≤ 1500 | met |
+| upgrade stall checksum body total | 1 | 5015.764 | 5015.764 | p95 ≤ 6000 | met |
+| upgrade stall checksum body first output | 1 | 10.910 | 10.910 | p95 ≤ 1000 | met |
+| upgrade stall archive body total | 1 | 6028.439 | 6028.439 | p95 ≤ 7000 | met |
+| upgrade stall archive body first output | 1 | 25.891 | 25.891 | p95 ≤ 1000 | met |
 
-25 serial samples each, from starting the child until it exits and its output is collected. The larger HOME has 20 accounts for each of four clients, and each client was switched 19 times beforehand to build backup history. Outside the timed interval, the active account and the live model, credentials, and framework fields were checked after a switch, the saved model and credentials were checked after create, and the temporary HOME was checked on every conflict cancel and not-installed failure, before and after. Upgrade checksum failure exits 1, gives a staged diagnosis, and checks that the original binary still runs.
+Batched directory sync: `TestBatchDirSyncsDefersAndClears` passed. On the recorded run, `config use` medians were 27.438 (codex), 21.876 (claude), 24.617 (gemini), and 22.077 (grok). Populated `config use` medians were 27.501, 23.033, 25.154, and 22.367. p95 values are in the table. The second solo run's `config use` medians were 27.623, 22.041, 25.047, and 23.036.
 
-The p95 cap for local reads is 100 ms. The user-facing p95 cap for switch, create, and the matching failure paths is 300 ms. The fixture also applies a p95 ≤ 50 ms regression gate to switch, list, diff, show, and create. Numbers and targets in the table are milliseconds. p95 and p99 are nearest rank. The timer exits 1 if any gate is exceeded.
-
-| Path | n | min | median | p95 | p99 | max | Target | Verdict |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: | --- | --- |
-| acm version | 25 | 0.968 | 1.087 | 3.672 | 7.579 | 7.579 | p95 ≤ 100 | met |
-| acm switch diff | 25 | 1.316 | 1.631 | 2.761 | 2.799 | 2.799 | p95 ≤ 100, fixture p95 ≤ 50 | met |
-| acm list | 25 | 2.727 | 3.578 | 6.245 | 6.881 | 6.881 | p95 ≤ 100, fixture p95 ≤ 50 | met |
-| Codex show | 25 | 1.621 | 1.875 | 5.038 | 5.076 | 5.076 | p95 ≤ 100, fixture p95 ≤ 50 | met |
-| Codex switch, no conflict | 25 | 2.312 | 2.671 | 5.874 | 7.701 | 7.701 | p95 ≤ 300, fixture p95 ≤ 50 | met |
-| Codex conflict cancel | 25 | 1.380 | 1.575 | 4.116 | 4.843 | 4.843 | p95 ≤ 300, fixture p95 ≤ 50 | met |
-| Codex non-interactive create | 25 | 1.386 | 1.504 | 4.449 | 5.623 | 5.623 | p95 ≤ 300, fixture p95 ≤ 50 | met |
-| Codex create when not installed | 25 | 0.981 | 1.113 | 2.084 | 5.859 | 5.859 | p95 ≤ 300, fixture p95 ≤ 50 | met |
-| Claude show | 25 | 1.443 | 1.573 | 3.811 | 4.167 | 4.167 | p95 ≤ 100, fixture p95 ≤ 50 | met |
-| Claude switch, no conflict | 25 | 2.036 | 2.216 | 4.997 | 7.359 | 7.359 | p95 ≤ 300, fixture p95 ≤ 50 | met |
-| Claude conflict cancel | 25 | 1.481 | 1.705 | 3.762 | 4.678 | 4.678 | p95 ≤ 300, fixture p95 ≤ 50 | met |
-| Claude non-interactive create | 25 | 1.388 | 1.521 | 3.730 | 14.273 | 14.273 | p95 ≤ 300, fixture p95 ≤ 50 | met |
-| Claude create when not installed | 25 | 1.055 | 1.155 | 2.044 | 3.841 | 3.841 | p95 ≤ 300, fixture p95 ≤ 50 | met |
-| Gemini show | 25 | 1.586 | 1.787 | 4.422 | 5.831 | 5.831 | p95 ≤ 100, fixture p95 ≤ 50 | met |
-| Gemini switch, no conflict | 25 | 2.093 | 2.519 | 5.115 | 7.756 | 7.756 | p95 ≤ 300, fixture p95 ≤ 50 | met |
-| Gemini conflict cancel | 25 | 1.489 | 1.738 | 5.227 | 6.222 | 6.222 | p95 ≤ 300, fixture p95 ≤ 50 | met |
-| Gemini non-interactive create | 25 | 1.363 | 1.511 | 2.539 | 2.881 | 2.881 | p95 ≤ 300, fixture p95 ≤ 50 | met |
-| Gemini create when not installed | 25 | 1.054 | 1.242 | 3.107 | 3.441 | 3.441 | p95 ≤ 300, fixture p95 ≤ 50 | met |
-| Grok show | 25 | 1.473 | 1.766 | 4.288 | 5.482 | 5.482 | p95 ≤ 100, fixture p95 ≤ 50 | met |
-| Grok switch, no conflict | 25 | 1.814 | 1.951 | 3.608 | 3.632 | 3.632 | p95 ≤ 300, fixture p95 ≤ 50 | met |
-| Grok conflict cancel | 25 | 1.367 | 1.613 | 3.413 | 4.699 | 4.699 | p95 ≤ 300, fixture p95 ≤ 50 | met |
-| Grok non-interactive create | 25 | 1.306 | 1.541 | 7.430 | 11.235 | 11.235 | p95 ≤ 300, fixture p95 ≤ 50 | met |
-| Grok create when not installed | 25 | 1.053 | 1.177 | 1.765 | 3.424 | 3.424 | p95 ≤ 300, fixture p95 ≤ 50 | met |
-| larger HOME list | 25 | 15.286 | 18.296 | 24.803 | 38.671 | 38.671 | p95 ≤ 100, fixture p95 ≤ 50 | met |
-| larger HOME Codex diff | 25 | 1.579 | 1.655 | 2.097 | 3.746 | 3.746 | p95 ≤ 100, fixture p95 ≤ 50 | met |
-| larger HOME Codex switch, no conflict | 25 | 2.733 | 3.002 | 5.257 | 5.894 | 5.894 | p95 ≤ 300, fixture p95 ≤ 50 | met |
-| larger HOME Claude diff | 25 | 1.446 | 1.559 | 2.850 | 3.196 | 3.196 | p95 ≤ 100, fixture p95 ≤ 50 | met |
-| larger HOME Claude switch, no conflict | 25 | 2.421 | 2.821 | 4.912 | 4.980 | 4.980 | p95 ≤ 300, fixture p95 ≤ 50 | met |
-| larger HOME Gemini diff | 25 | 1.510 | 1.707 | 3.151 | 3.287 | 3.287 | p95 ≤ 100, fixture p95 ≤ 50 | met |
-| larger HOME Gemini switch, no conflict | 25 | 2.520 | 2.877 | 5.000 | 5.108 | 5.108 | p95 ≤ 300, fixture p95 ≤ 50 | met |
-| larger HOME Grok diff | 25 | 1.530 | 1.589 | 1.952 | 3.958 | 3.958 | p95 ≤ 100, fixture p95 ≤ 50 | met |
-| larger HOME Grok switch, no conflict | 25 | 2.313 | 2.412 | 3.231 | 3.332 | 3.332 | p95 ≤ 300, fixture p95 ≤ 50 | met |
-| acm upgrade --check | 25 | 11.117 | 13.383 | 16.182 | 16.765 | 16.765 | p95 ≤ 1000 | met |
-| acm upgrade --yes (checksum mismatch) | 25 | 11.267 | 14.305 | 18.264 | 23.254 | 23.254 | p95 ≤ 300 | met |
-
-### PTY launch
-
-`bin` means the PATH entry that resolves to `~/.acm/bin`, covering the four managed clients. The stand-in checks arguments and PATH inside the client. Claude also checks the self-update environment variables. 100 pairs for each client and cache state. Direct launch and launch through `~/.acm/bin` alternate order, with the same arguments and final client environment.
-
-Entry is measured from the call to the stand-in entry mark. Terminal handback is measured from the stand-in exit mark until the shell receives input and confirms it. Percentiles are of the per-pair difference. A negative value means the direct launch was slower on that pair. Before the shell takes input back, the foreground process group and termios restoration are checked. Fresh-cache entry and terminal handback are both median ≤ 10 ms and p95 ≤ 25 ms. Missing and stale caches are both median ≤ 20 ms and p95 ≤ 50 ms.
-
-The interactive managed shim reads the local notice in the same launch process, saving one CLI call. Codex also starts twice each against an unresponsive stand-in source, an unavailable one, and a recovered one, sharing one direct-launch control. That checks a single request under concurrency, cancel on timeout, backoff after failure, and the notice after recovery. Each cold-start group reaps the notice refresh process outside the timed interval. Ordinary Go tests also cover a bad pin or notice, a symlink and a non-regular lock, version checking, dedup of refresh across 20 stale launches, and recovery after the refresh process ends.
-
-| Path | n | min | median | p95 | p99 | max | Target | Verdict |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: | --- | --- |
-| Codex source unresponsive · entry | 2 | 4.585 | 4.789 | 4.993 | 4.993 | 4.993 | median ≤ 20, p95 ≤ 50 | met |
-| Codex source unavailable · entry | 2 | 4.595 | 7.035 | 9.476 | 9.476 | 9.476 | median ≤ 20, p95 ≤ 50 | met |
-| Codex source recovered · entry | 2 | 2.659 | 5.727 | 8.795 | 8.795 | 8.795 | median ≤ 20, p95 ≤ 50 | met |
-| Codex `bin` · missing · entry | 100 | 0.832 | 5.236 | 9.164 | 12.151 | 17.880 | median ≤ 20, p95 ≤ 50 | met |
-| Codex `bin` · missing · terminal handback | 100 | -2.451 | 2.634 | 6.134 | 8.899 | 10.815 | median ≤ 20, p95 ≤ 50 | met |
-| Codex `bin` · stale · entry | 100 | -0.212 | 5.679 | 10.677 | 11.737 | 12.316 | median ≤ 20, p95 ≤ 50 | met |
-| Codex `bin` · stale · terminal handback | 100 | -0.740 | 2.708 | 5.671 | 7.320 | 7.708 | median ≤ 20, p95 ≤ 50 | met |
-| Codex `bin` · fresh · entry | 100 | -1.434 | 5.035 | 8.859 | 9.485 | 11.628 | median ≤ 10, p95 ≤ 25 | met |
-| Codex `bin` · fresh · terminal handback | 100 | -1.734 | 2.715 | 5.100 | 7.451 | 8.191 | median ≤ 10, p95 ≤ 25 | met |
-| Claude `bin` · missing · entry | 100 | -7.504 | 6.380 | 12.886 | 22.156 | 22.396 | median ≤ 20, p95 ≤ 50 | met |
-| Claude `bin` · missing · terminal handback | 100 | -0.299 | 2.809 | 8.549 | 13.009 | 14.703 | median ≤ 20, p95 ≤ 50 | met |
-| Claude `bin` · stale · entry | 100 | 2.232 | 6.868 | 13.889 | 15.163 | 26.311 | median ≤ 20, p95 ≤ 50 | met |
-| Claude `bin` · stale · terminal handback | 100 | -8.389 | 2.969 | 7.504 | 13.848 | 18.190 | median ≤ 20, p95 ≤ 50 | met |
-| Claude `bin` · fresh · entry | 100 | -0.338 | 4.837 | 10.146 | 12.493 | 13.630 | median ≤ 10, p95 ≤ 25 | met |
-| Claude `bin` · fresh · terminal handback | 100 | -3.104 | 2.665 | 5.225 | 6.317 | 6.803 | median ≤ 10, p95 ≤ 25 | met |
-| Gemini `bin` · missing · entry | 100 | -0.973 | 5.289 | 10.938 | 12.416 | 12.576 | median ≤ 20, p95 ≤ 50 | met |
-| Gemini `bin` · missing · terminal handback | 100 | -3.052 | 2.720 | 5.875 | 6.601 | 8.030 | median ≤ 20, p95 ≤ 50 | met |
-| Gemini `bin` · stale · entry | 100 | -0.670 | 5.712 | 10.080 | 12.208 | 13.574 | median ≤ 20, p95 ≤ 50 | met |
-| Gemini `bin` · stale · terminal handback | 100 | -3.717 | 2.626 | 5.875 | 8.161 | 8.567 | median ≤ 20, p95 ≤ 50 | met |
-| Gemini `bin` · fresh · entry | 100 | -2.865 | 4.621 | 8.362 | 9.115 | 12.404 | median ≤ 10, p95 ≤ 25 | met |
-| Gemini `bin` · fresh · terminal handback | 100 | -2.376 | 2.605 | 3.824 | 5.618 | 6.636 | median ≤ 10, p95 ≤ 25 | met |
-| Grok `bin` · missing · entry | 100 | -1.660 | 6.478 | 18.429 | 36.338 | 41.520 | median ≤ 20, p95 ≤ 50 | met |
-| Grok `bin` · missing · terminal handback | 100 | -3.387 | 3.047 | 7.795 | 14.090 | 17.517 | median ≤ 20, p95 ≤ 50 | met |
-| Grok `bin` · stale · entry | 100 | -5.663 | 6.461 | 14.307 | 17.545 | 20.789 | median ≤ 20, p95 ≤ 50 | met |
-| Grok `bin` · stale · terminal handback | 100 | -2.221 | 3.018 | 8.499 | 12.565 | 38.894 | median ≤ 20, p95 ≤ 50 | met |
-| Grok `bin` · fresh · entry | 100 | 0.643 | 4.570 | 7.524 | 10.515 | 12.115 | median ≤ 10, p95 ≤ 25 | met |
-| Grok `bin` · fresh · terminal handback | 100 | -1.536 | 2.632 | 4.729 | 5.949 | 12.865 | median ≤ 10, p95 ≤ 25 | met |
-
-### Upgrade wait probes
-
-The release query shares a 10 s deadline and shows query status on stderr after 1 s. Checksum and archive downloads share a 30 s deadline, and each file exits after 5 s with no progress. A file download in an interactive terminal shows the file name after 1 s. The checksum is capped at 1 MiB. The archive is capped at 64 MiB and written to a temporary file. The unpacked executable is capped at 64 MiB. The tar total unpack read cap is 96 MiB.
-
-The later-page fixture returns 100 records on the first page after 2 s. The archive-body wait probe sends one more chunk 1 s after the first chunk, which checks that the no-progress timer resets. Each of the four probes runs once and checks exit 1, a staged diagnosis, the next step, and that the original binary still runs. The first output of a download probe is the version query result.
-
-| Path | n | min | median | p95 | p99 | max | Target | Verdict |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: | --- | --- |
-| later page · total | 1 | 10001.810 | 10001.810 | 10001.810 | 10001.810 | 10001.810 | p95 ≤ 11000 | met |
-| later page · first output | 1 | 1001.801 | 1001.801 | 1001.801 | 1001.801 | 1001.801 | p95 ≤ 1500 | met |
-| latest · total | 1 | 10010.467 | 10010.467 | 10010.467 | 10010.467 | 10010.467 | p95 ≤ 11000 | met |
-| latest · first output | 1 | 1001.560 | 1001.560 | 1001.560 | 1001.560 | 1001.560 | p95 ≤ 1500 | met |
-| checksum body · total | 1 | 5020.444 | 5020.444 | 5020.444 | 5020.444 | 5020.444 | p95 ≤ 6000 | met |
-| checksum body · first output | 1 | 12.835 | 12.835 | 12.835 | 12.835 | 12.835 | p95 ≤ 1000 | met |
-| archive body · total | 1 | 6024.520 | 6024.520 | 6024.520 | 6024.520 | 6024.520 | p95 ≤ 7000 | met |
-| archive body · first output | 1 | 21.810 | 21.810 | 21.810 | 21.810 | 21.810 | p95 ≤ 1000 | met |
-
-Ordinary Go tests in the same image cover a steady trickle, a checksum response over the cap, a chunked archive over the cap, and an unpacked binary over the cap. The four fixtures took 30.033 s, 0.946 ms, 303.884 ms, and 4.278 ms. Each exited 1, reported the failure stage, and left the original binary runnable. The terminal notice for a slow download that still finishes appeared 1.005 s (checksum) and 2.606 s (archive) after the call, install finished at 3.208 s, and both the new version and the backup were runnable. When the stderr pipe filled, the later-page request was cancelled and the command exited 1 after 10.111 s. Full output is in [test evidence](performance/round-6.md#probe-and-test-output).
-
-| Level | Checkable statement | 2026-12-06 |
+| Level | Checkable statement | 2026-12-09 |
 | --- | --- | --- |
-| L1 | In the stated container and fixtures, sample each core command at least 20 times. Read p95 ≤ 100 ms, switch and non-interactive create p95 ≤ 300 ms, local upgrade check p95 ≤ 1,000 ms. In both HOMEs, the applicable switch, list, diff, show, and create fixture p95 ≤ 50 ms | Met. 25 runs each |
-| L2 | The author remeasures with the acm installed on this machine. Read p95 ≤ 100 ms. Switch, create, create when not installed, and checksum failure p95 ≤ 300 ms. Check that a real client reads the account after the switch, and record total time from switch until it is usable | Not measured |
-| L3 | An independent operator remeasures, at least 20 times per core command and at least 100 pairs per managed client's `~/.acm/bin` entry and cache state. Fresh cache median ≤ 10 ms and p95 ≤ 25 ms. Missing and stale cache median ≤ 20 ms and p95 ≤ 50 ms. Record p99 and check terminal handback | Container fixtures and tests met. Independent operator not measured |
-| L4 | An independent operator checks failures. An upgrade query with no response prompts within ≤ 1.5 s, and exits within ≤ 11 s with stderr backpressure. A download cancels after 5 s with no progress on one segment, or 30 s total for both files. Not installed, checksum failure, and conflict cancel p95 ≤ 300 ms. Check the original version or the live state | Container fixtures and tests met. Independent operator and a real release source not measured |
-| L5 | Measured continuously, regressions caught automatically, capacity and cost planned | Not met |
+| L1 | In the stated container and fixtures, sample each core command at least 20 times. Read p95 ≤ 100 ms. Switch and non-interactive create p95 ≤ 300 ms. Local upgrade check p95 ≤ 1,000 ms. Fixture p95 ≤ 50 ms for the applicable switch, list, diff, show, and create cases in both HOMEs | Met. 25 runs each on the recorded run. The second solo run also met every case |
+| L2 | The author remeasures with the acm installed on this machine. Read p95 ≤ 100 ms. Switch, create, create when not installed, and checksum failure p95 ≤ 300 ms | Not measured |
+| L3 | An independent operator remeasures, at least 20 times per core command and at least 100 pairs per managed client's `~/.acm/bin` entry and cache state. Fresh cache median ≤ 10 ms and p95 ≤ 25 ms. Missing and expired cache median ≤ 20 ms and p95 ≤ 50 ms | Container fixtures met. Independent operator not measured |
+| L4 | An independent operator checks failures. An upgrade query with no response prompts within ≤ 1.5 s and exits within ≤ 11 s. A download cancels after 5 s with no progress. Not installed, checksum failure, and unsaved-edit cancel meet their p95 caps | Container fixtures met. Independent operator and a real release source not measured |
+| L5 | Measured continuously, regressions caught automatically, capacity and cost planned | Not met. The release workflow's test step is `go test ./...`. It does not run this timer |
 
-### Review gaps
+Gaps:
 
-- P8 / Q2 · A fixture regression gate was added. Total time until a real client reads the new account and is usable is an L2 remeasure gap on this machine.
-- P9 · The installed version on the author's machine, a real client, and an independent operator are not measured.
-- P10 · Release artifacts have no separate signature check.
-- P11 · Self-update replace and rollback have a concurrency window. Handling of a failed rollback is still to be checked.
-- P14 · Explicit managed-client install and batch update have no shared cancel boundary, and updates run one at a time.
-- P15 · Conflict cancel still covers the EOF path. EOF's exit meaning, and prompt and cancel time under a PTY, are still to be checked.
-- P17 · Time for a real release source, a real import, a first install, and a successful upgrade is not measured.
-- Q8 · Artifact URLs still accept plaintext HTTP. Redirect limits stay with P10 for the security round.
-- Q9 · Client install and update have no cancel boundary, batch update is serial, and version `unknown` is not an error. Left for the reliability round.
-- R1 · `runUpgrade` reads `~/.acm/update.json` with no size cap before timing. A FIFO hangs with no message, and an oversized file uses memory. The suggested `acm upgrade channel pre` fix would also hang on the same FIFO. Left as the first reliability item next round: cap the size, read only a regular file, and make the fix an atomic replace.
-- R2 · With a fresh cache, the update notice writes stderr synchronously, so a paused terminal or backpressure stalls client launch. A pipe on stdin plus a terminal on stderr makes the shim take a separate `acm client prompt` process. Left for the reliability round: a time limit on the notice write, best effort, and a timing of the mixed I/O path.
-- R3 · A failed refresh write (for example the notice path is a directory) is ignored, so every later launch starts another refresh process and sends another request. Left for the reliability round. Backoff is separate from publish.
-- R4 · An oversized response, a temporary-file or disk write failure, and rate limiting are all treated as a network problem, with the notice "check the network and retry". The retry notice drops `--check` and `--pre`. Left for the ux round. Keep the failure category and the original command intent.
-- R5 · `versionLess` compares only `major.minor.patch`, so a user on a pre-release does not get the notice or the update for a stable release. Left for the quality round. Compare by SemVer precedence.
-- R6 · The replace window in `replaceExecutable`, same as P11. Left for the reliability round.
-- R7 · A checksum match that is not an executable for this platform is still replaced. Left for the security round, together with P10 and Q8.
-- R8 · The timer keeps all child output in memory, and in a cold-start pair the direct launch begins before the refresh process is reaped. Left for the next performance round.
-- R9 · The release check runs only `go test ./...`. It does not run the timer or its failure probes. Left for the operations round.
-- R10 · There is no time from switch until a real client is usable, no data for the installed version on the author's machine, and no remeasure by an independent operator. Same as P9. Left for L2 (after the installed acm binary is updated) and L3.
-- R11 · `acm client list` runs `zsh -ic` four times in series with no timeout, and a batch update prints only at the end. Left for the reliability round, with P14 and Q9.
+- The installed version on the author's machine, a real client, and an independent operator are not measured.
+- Release artifacts have no separate signature check.
+- Carried and not re-run: the window while acm replaces its own binary; install and batch update have no shared cancel boundary; time from switch until a real client is usable; artifact URL scheme; the timer keeping child output in memory.
 
 ## operations
 
 **Current L1. Target L4, confirmed on 2026-12-06.**
 
-| Level | Checkable statement | 2026-12-06 |
+| Level | Checkable statement | 2026-12-09 |
 | --- | --- | --- |
-| L1 | The acm installed on this machine can answer `version` and `help` | Host `version` exited 0 this round. See the environment table. The host `help` record is from round 0. Round 5 `help` passed inside the container using HEAD |
+| L1 | The acm installed on this machine can answer `version` and `help` | Met. Both exited 0. The version line is in the environment table. Help does not match HEAD |
 | L1 | Image tests cover: install only when the checksum is correct, refuse a bad checksum, require confirmation, a package-manager install only prints the package-manager command, the channel is saved only by an explicit `upgrade channel`, and Windows self-update returns unsupported | Met. `TestUpgradeInstallsVerifiedArchive`, `TestUpgradeRejectsChecksumMismatch`, `TestRunUpgradeRequiresConfirmation`, `TestRunUpgradePackageManagedInstallPrintsCommand`, `TestUpgradeChannelFlagDoesNotSave`, `TestUpgradeWindowsUnsupportedForInstall` |
 | L2 | The author completes one upgrade on this machine on the saved channel, and the old binary still runs if it fails | Not measured |
 | L2 | Uninstall, whether a process starts at boot, and how a bad binary is rolled back have all been done on this machine | Not measured |
 | L3 | Install, upgrade, and rollback have automated tests, and another user can finish them from the docs | Stand-in server tests of the upgrade logic met. A real install, uninstall, and a second user are not measured |
-| L4 | Publish, checksum, and channel rules can be operated by someone other than the author against the written targets | Not met. `.github/workflows/release.yml` builds, runs `go test ./...`, writes SHA-256, and distinguishes a pre-release tag from a formal tag. Nothing was published this round |
+| L4 | Publish, checksum, and channel rules can be operated by someone other than the author against the written targets | Not met. `.github/workflows/release.yml` builds, runs `go test ./...`, writes SHA-256, and distinguishes a pre-release tag from a formal tag. Nothing was published this round. The generated formula description does not use the current word for a client |
 | L5 | Measured continuously, capacity and cost planned | Not met |
 
 Gaps: acm replacing itself on Windows is tested as unsupported; real client packages were not downloaded; the rollback script was not run; there is no evidence of release signatures.
@@ -310,27 +286,50 @@ Gaps: acm replacing itself on Windows is tested as unsupported; real client pack
 
 - The command is `acm ui`. It listens only on `127.0.0.1`, and the service disappears when the command exits.
 - There is no background resident process, and shell startup files are not changed.
-- Pages only do what existing commands already do: status, switch, import, and create. Secrets are entered only at create time, are not echoed, and do not enter the address bar.
+- Pages only do what existing commands already do: status, switch, import, and create. Keys are entered only at create time, are not echoed, and do not enter the address bar.
 - Permissions, hooks, and sandbox are not edited. Upgrade only prompts, and installs only after confirmation.
 
-These sentences are boundaries, not verified behavior.
+`acm ui` is an unknown command, exit 2. These sentences are boundaries, not verified behavior.
 
 ## Next round
 
-The next round should be reliability. First R1, R2, and R3, then P11 / R6, then P14 / Q9 / R11.
+Operations. Every dimension is L1. Operations is the one that blocks the core path: the installed binary is not a build of HEAD, and its help is the pre-redesign grammar, so the author cannot complete the current core path on this machine.
 
-Reaching L2 on any dimension requires an update of the installed acm binary.
+Open gaps that round would take:
+
+- Replace the installed binary only after the user approves it. Then record `acm version` and `acm help` against HEAD.
+- One upgrade on the saved channel, with the old binary still runnable if it fails.
+- Uninstall, and rollback of a bad binary, written down and tried.
+- The release workflow runs `go test ./...` and does not run the timer.
+- No signature step was found in the release workflow.
+- The generated formula description does not use the current word for a client.
+
+What it would measure: those host steps, and the workflow text against the written release rules. It would leave these reliability gaps open: `ReadUpdateChannel` reads the channel file with no size cap, and `client update --check` exits 0 and prints `unknown` when the latest version cannot be read.
+
+Do not start that round. Reaching L2 on any dimension still requires an update of the installed binary, and that needs the user's go-ahead.
 
 ## History
 
 | Date | Round | Source state | Result |
 | --- | --- | --- | --- |
-| 2026-12-06 | r0-readiness | `75a5dd8` plus the workspace changes at that time | First scorecard. Six dimensions at L1, performance not measured, product as a whole not rated. Confirmed: the target for all seven dimensions is L4. |
-| 2026-12-06 | r1-quality | Plan recorded at `eee6d98` | Switched to account-identity comparison. Default container tests passed. The host `acm list` at that time was not yet this code, so quality is L1. |
-| 2026-12-06 | r2-quality-evidence | Plan recorded at `eee6d98` | Identity files inside the image matched the workspace at that time. Default and race tests passed. The host was briefly replaced with the local build of that moment; later the rule became commit first and update only after that was allowed. |
-| 2026-12-06 | r3-quality-fixes | `eee6d98` | Claude rewrites a conflicting patch from `settings.json`. Codex restores live files when a later write fails. Related failure assertions hide fixture secrets. Default container tests passed. |
-| 2026-12-06 | r4-config-merge | `6127945` | Added config snapshots, a baseline, and a three-way merge by key. On conflict the whole switch writes nothing to the live files. Default container tests passed. |
-| 2026-12-06 | r5-readiness-refresh | Verified `6127945` | Rebuilt the image. 82 files match HEAD one by one. Default and race tests passed. Filled in evidence for rounds 1–4. Six dimensions stay L1, performance not measured, product as a whole not rated. |
-| 2026-12-06 | r6-performance | After the second review's fixes, source list `dd6c51c3e61e` | PTY, local commands, and upgrade failure probes met the container targets. Performance and the product as a whole are L1. The author's machine and an independent operator are not measured. Three independent reviews in all. The last round recomputed every verdict, and performance stays L1. Remaining issues R1–R11 are deferred. See the performance review gaps. |
+| 2026-12-06 | r0-readiness | First scorecard plan | First scorecard. Six dimensions at L1, performance not measured, product as a whole not rated. Confirmed: the target for all seven dimensions is L4. |
+| 2026-12-06 | r1-quality | Plan dated 2026-12-06, status done | Switched to identity comparison. Default container tests passed. The host list command at that time was not yet this code, so quality is L1. |
+| 2026-12-06 | r2-quality-evidence | Plan dated 2026-12-06, status done | Identity files inside the image matched the workspace at that time. Default and race tests passed. The host was briefly replaced with the local build of that moment; later the rule became commit first and update only after that was allowed. |
+| 2026-12-06 | r3-quality-fixes | Plan dated 2026-12-06, status done | Claude rewrites a conflicting patch from `settings.json`. Codex puts live files back when a later write fails. Related failure assertions hide fixture keys. Default container tests passed. |
+| 2026-12-06 | r4-config-merge | Plan dated 2026-12-06, status done | Added config snapshots, a baseline, and a three-way merge by key. On conflict the whole switch writes nothing to the live files. Default container tests passed. |
+| 2026-12-06 | r5-readiness-refresh | Measured that day | Rebuilt the image. 82 files match HEAD one by one. Default and race tests passed. Filled in evidence for rounds 1–4. Six dimensions stay L1, performance not measured, product as a whole not rated. |
+| 2026-12-06 | r6-performance | After the second review's fixes | PTY, local commands, and upgrade failure probes met the container targets. Performance and the product as a whole are L1. The author's machine and an independent operator are not measured. Three independent reviews in all. The last review recomputed every verdict, and performance stays L1. Remaining issues were deferred. |
+| 2026-12-06 | r7-list-display | Plan dated 2026-12-06, status done | The list view is again one line per client, marked only with "(modified)". Change details appear only in the diff and the include and recovery previews of that round, one line each, with a field label and old value to new value, and without TOML source. Clashing labels gain a source. The recovery preview states the direction and the config name. The include preview lists only options that change. Tests compare real output byte for byte. Container tests passed. One ux review concluded the result could ship. The user chose to fix three review items, then ship. |
+| 2026-12-06 | r8-client-state | Plan dated 2026-12-06, status done | State Codex maintains itself is one summary line and cannot be included in the saved config. When that is the only such state, the list view no longer marks the config modified, and the include preview no longer offers an include choice. Switching and recovery leave these keys unchanged. Container gofmt, vet, and tests passed. |
+| 2026-12-07 | config-stack | Plan dated 2026-12-07, status done | Switching is a stack. Base is the client directory. A config overlays only the fields it has set. In-use edits are popped first. Config fields can be merged into the current config, and the rest can be written to base. When an edit of the current config conflicts with the live value, the choice is made on the spot. Tests passed. The installed binary was not replaced. |
+| 2026-12-07 | stack-review-fixes | Plan dated 2026-12-07, status done | All six review problems were reproduced with a failing test, then fixed. Deleting the current config, a missing applied record, and custom field changes no longer lose data or leave leftover state. TOML is edited by key, and comments and comment-only files are kept. A whole-file credential replacement is announced before it is written. Tests passed in Docker. The installed binary was not replaced. |
+| 2026-12-07 | config-review-fixes | Plan dated 2026-12-07, status done | The second review's 4 blocking items and 7 notes that would cause data problems were reproduced with tests, then fixed. A single entry point handles an unfinished switch log, then accepts a credential refresh for the same config. JSON is edited in place by bytes. After a crash there is one way out. Tests passed in Docker. A separate check ran 4393 random edits of the JSON editor in a copy of the repository, and every result was correct. The installed binary was not replaced. |
+| 2026-12-07 | config-audit-fixes | Plan dated 2026-12-07, status done | Five blocking items and five notes from the third reliability review were reproduced with tests, then fixed. An emptied TOML table is deleted together with its header. An upgrade from pre.6 adopts the current config from the older record. Codex compares the user identifier inside the token. Every state file is written atomically. Each client has a process lock. Crash recovery decides per file. Codex config fields are an allowlist. Field tracking accepts only a leaf field. Cancel exits 1. Tests passed in Docker with the network off. An end-to-end run of 16 scenarios on the old and new versions passed. No real client was run, and the installed binary was not replaced. |
+| 2026-12-07 | config-audit2-fixes | Plan dated 2026-12-07, status done | The fourth review's 5 blocking items and the notes in that plan were reproduced with tests, then fixed. The Codex allowlist includes the endpoint key, and a config that does not set an endpoint clears it on switch-in. Deleting a config adopted from pre.6 keeps the live files. Create, import, and field tracking finish the log first, and replaying a delete log does not touch a same-named config created later. An inline table faced with a standard table is expanded, the conflicting side yields to the value being written, and the written TOML parses. Deleting an empty table does not take comments at the end of the previous section. Leftover temporary files are cleaned. The list view isolates errors per client. Older profile tables no longer refuse a switch. Field tracking refuses framework fields and prompts for a missing field. The README matches. Tests passed in Docker with the network off. The blocking reproductions were rerun. |
+| 2026-12-07 | config-audit3-fixes | Plan dated 2026-12-07, status done | Three blocking items and the notes from the fifth review were fixed. go-toml v2.2.2 is vendored and used only to read and check. Writes stay byte edits. Shape conflicts are refused. Every TOML write path compares with the parser first and refuses if any key other than the written keys would change. Multi-key writes compute every edit before writing. A blank line is inserted before an appended table and taken away with the table, so a trailing comment is kept. A damaged journal has a manual way out. Writes keep the file mode. An interrupted removal sets the base-was-modified mark. Also done: `go.sum` is complete and `go mod verify` passes; older profile commands use the same pre-write check and atomic write when they edit Codex `config.toml`; TOML from create is parsed before it is saved; Claude `settings.json` is edited in place. Tests passed in Docker with the network off. The three blocking reproductions were rerun under a temporary HOME. |
+| 2026-12-08 | pre8-adopt-and-rename | Plan dated 2026-12-08, status done | When adopting pre.6 state, a field whose live value differs from the saved config is recorded as an unsaved edit of the current config. A rename command was added. Every command's output is English, and success text is generated at runtime. |
+| 2026-12-08 | cli-audit | Plan dated 2026-12-08, status done | Stage 1 produced a 1,334-line inventory from the dispatch code and Docker runs with the network off, a temporary HOME, and stub clients. Stage 2 reviews, each blind to the redesign plan and the other review, both met the criteria. Stage 3 merged them; the user decided the conflicts and the redesign plan was rewritten. |
+| 2026-12-08 | cli-redesign | Plan dated 2026-12-08, status done | Done in three steps plus two revisions. One command table and one parser. Terms, typed status, the output and error contract, JSON reads, and prompts. Backups, speed, shims, the applied record, the README, and a full end-to-end pass. Every core failure uses the error shape. Tests, vet, gofmt, and the performance timer passed in Docker with the network off. |
+| 2026-12-09 | r9-readiness-refresh | HEAD named in the environment table | Rebuilt the image. 115 `.go` files and `go.mod` match HEAD. Default tests, race, vet, and gofmt passed. Two solo timer runs exited 0 and met every written target. All seven dimensions stay L1. The installed binary is not a build of HEAD. No Go code changed. |
 
-Conclusions for rounds 1–3 are taken from the `Summary` of the matching plan. Round 4 follows acceptance items already checked in the plan. Rounds 5–6 follow measured evidence from those rounds.
+Conclusions for rounds 0–6 follow the previous scorecard, with identifiers removed. Conclusions for the later rounds follow each plan's Summary. Nothing beyond those summaries is inferred. Round 9 follows this round's measurements.

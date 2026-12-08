@@ -15,7 +15,7 @@ import (
 func TestSwitchCreateRequiresInstalledClient(t *testing.T) {
 	home := t.TempDir()
 	var stdout, stderr bytes.Buffer
-	code := RunWithOptions([]string{"switch", "create", "gemini", "studio"}, &stdout, &stderr, Options{
+	code := RunWithOptions([]string{"config", "create", "gemini", "studio"}, &stdout, &stderr, Options{
 		Home:       home,
 		Stdin:      strings.NewReader("sk-test\n"),
 		IsTerminal: func() bool { return false },
@@ -36,8 +36,8 @@ func TestSwitchImportRequiresName(t *testing.T) {
 	mustWriteFile(t, filepath.Join(home, ".claude", "settings.json"), "{\"env\":{\"ANTHROPIC_BASE_URL\":\"https://relay.example\"}}\n", 0o600)
 
 	var stdout, stderr bytes.Buffer
-	code := RunWithOptions([]string{"switch", "import"}, &stdout, &stderr, Options{Home: home})
-	if code != 2 || !strings.Contains(stderr.String(), "usage: acm switch import <") {
+	code := RunWithOptions([]string{"config", "import"}, &stdout, &stderr, Options{Home: home})
+	if code != 2 || !strings.Contains(stderr.String(), "missing <client>") || !strings.Contains(stderr.String(), "acm config import") {
 		t.Fatalf("exit = %d, stderr = %q", code, stderr.String())
 	}
 	if stdout.String() != "" {
@@ -56,11 +56,11 @@ func TestSwitchOverviewDoesNotImport(t *testing.T) {
 	home := t.TempDir()
 	mustWriteFile(t, filepath.Join(home, ".codex", "config.toml"), "sandbox_mode = \"read-only\"\n", 0o600)
 	var stdout, stderr bytes.Buffer
-	code := RunWithOptions([]string{"switch"}, &stdout, &stderr, Options{Home: home})
+	code := RunWithOptions([]string{"config", "status"}, &stdout, &stderr, Options{Home: home})
 	if code != 0 {
 		t.Fatalf("exit = %d, stderr = %q", code, stderr.String())
 	}
-	if stdout.String() != "codex\tnot installed\nclaude\tnot installed\ngemini\tnot installed\ngrok\tnot installed\n" {
+	if stdout.String() != "codex   not installed\nclaude  not installed\ngemini  not installed\ngrok    not installed\n" {
 		t.Fatalf("stdout = %q", stdout.String())
 	}
 	if _, err := os.Stat(filepath.Join(home, ".acm", "configs")); !os.IsNotExist(err) {
@@ -85,11 +85,11 @@ func TestSwitchCodexCopiesFilesAndWritesMode(t *testing.T) {
 	}
 
 	var stdout, stderr bytes.Buffer
-	code := RunWithOptions([]string{"switch", "codex", "apikey"}, &stdout, &stderr, Options{Home: home})
+	code := RunWithOptions([]string{"config", "use", "codex", "apikey"}, &stdout, &stderr, Options{Home: home})
 	if code != 0 {
 		t.Fatalf("exit = %d, stderr = %q", code, stderr.String())
 	}
-	if !strings.Contains(stdout.String(), "backed up: ") || !strings.Contains(stdout.String(), "→ Switched to apikey (relay.example)\nRestart Codex if it is running.\n") {
+	if !strings.HasPrefix(stderr.String(), "backed up: ") || stdout.String() != "→ Switched to apikey (relay.example)\nRestart Codex if it is running.\n" {
 		t.Fatalf("stdout = %q", stdout.String())
 	}
 	if strings.Contains(stdout.String(), "api-auth") {
@@ -109,9 +109,11 @@ func TestSwitchCodexCopiesFilesAndWritesMode(t *testing.T) {
 		t.Fatal("meta.json was copied onto the live directory")
 	}
 
+	// The live files match the record now, so this switch writes no backup.
 	stdout.Reset()
-	code = RunWithOptions([]string{"switch", "codex", "chatgpt"}, &stdout, &stderr, Options{Home: home})
-	if code != 0 || !strings.Contains(stdout.String(), "backed up: ") || !strings.Contains(stdout.String(), "→ Switched to chatgpt (ChatGPT account)\nRestart Codex if it is running.\n") {
+	stderr.Reset()
+	code = RunWithOptions([]string{"config", "use", "codex", "chatgpt"}, &stdout, &stderr, Options{Home: home})
+	if code != 0 || stderr.String() != "" || stdout.String() != "→ Switched to chatgpt (ChatGPT account)\nRestart Codex if it is running.\n" {
 		t.Fatalf("chatgpt stdout = %q, exit = %d, stderr = %q", stdout.String(), code, stderr.String())
 	}
 }
@@ -121,7 +123,7 @@ func TestSwitchStatusDetectsMatchDriftAndMissing(t *testing.T) {
 	markInstalled(t, home, "codex")
 	seedSwitchConfigs(t, home)
 	var stdout, stderr bytes.Buffer
-	code := RunWithOptions([]string{"switch", "codex", "status"}, &stdout, &stderr, Options{Home: home})
+	code := RunWithOptions([]string{"config", "status", "codex"}, &stdout, &stderr, Options{Home: home})
 	if code != 0 || stdout.String() != "current config: not configured\n" {
 		t.Fatalf("missing stdout = %q, exit = %d", stdout.String(), code)
 	}
@@ -129,14 +131,14 @@ func TestSwitchStatusDetectsMatchDriftAndMissing(t *testing.T) {
 	mustWriteFile(t, filepath.Join(home, ".codex", "auth.json"), "api-auth\n", 0o600)
 	mustWriteFile(t, filepath.Join(home, ".codex", "config.toml"), "other\n", 0o600)
 	stdout.Reset()
-	code = RunWithOptions([]string{"switch", "codex", "status"}, &stdout, &stderr, Options{Home: home})
+	code = RunWithOptions([]string{"config", "status", "codex"}, &stdout, &stderr, Options{Home: home})
 	if code != 0 || stdout.String() != "current config: unknown\n" {
 		t.Fatalf("drift stdout = %q", stdout.String())
 	}
 
 	mustWriteFile(t, filepath.Join(home, ".codex", "config.toml"), "api-config\n", 0o600)
 	stdout.Reset()
-	code = RunWithOptions([]string{"switch", "codex", "status"}, &stdout, &stderr, Options{Home: home})
+	code = RunWithOptions([]string{"config", "status", "codex"}, &stdout, &stderr, Options{Home: home})
 	if code != 0 || stdout.String() != "current config: unknown\n" {
 		t.Fatalf("match stdout = %q", stdout.String())
 	}
@@ -152,14 +154,19 @@ func TestSwitchClaudeBackupSymlinkAndInvalidJSON(t *testing.T) {
 	mustWriteFile(t, filepath.Join(home, ".claude", "settings.json"), "{\"env\":{\"ANTHROPIC_BASE_URL\":\"https://old\",\"BASH_DEFAULT_TIMEOUT_MS\":\"1\"},\"permissions\":{\"allow\":[\"Bash(dotai:*)\"]}}\n", 0o600)
 
 	var stdout, stderr bytes.Buffer
-	code := RunWithOptions([]string{"switch", "claude", "relay"}, &stdout, &stderr, Options{Home: home})
+	code := RunWithOptions([]string{"config", "use", "claude", "relay"}, &stdout, &stderr, Options{Home: home})
 	if code != 0 {
 		t.Fatalf("exit = %d, stderr = %q", code, stderr.String())
 	}
-	if !strings.Contains(stdout.String(), "backed up: ") || !strings.Contains(stdout.String(), "→ Switched to relay (relay.example)\nRestart Claude Code if it is running.") {
-		t.Fatalf("stdout = %q", stdout.String())
+	// The first switch has no record, so the live files are backed up under
+	// ~/.acm, never into the client directory.
+	if !strings.HasPrefix(stderr.String(), "backed up: ") || stdout.String() != "→ Switched to relay (relay.example)\nRestart Claude Code if it is running.\n" {
+		t.Fatalf("stdout = %q, stderr = %q", stdout.String(), stderr.String())
 	}
-	backups, err := filepath.Glob(filepath.Join(home, ".claude", "backups", "switch", "settings.json.bak.*"))
+	if _, err := os.Stat(filepath.Join(home, ".claude", "backups")); !os.IsNotExist(err) {
+		t.Fatalf("a backup was written into the client directory: %v", err)
+	}
+	backups, err := filepath.Glob(filepath.Join(home, ".acm", "backups", "switch", "claude", "*", "settings.json"))
 	if err != nil || len(backups) != 1 {
 		t.Fatalf("backups = %v, err = %v", backups, err)
 	}
@@ -174,11 +181,11 @@ func TestSwitchClaudeBackupSymlinkAndInvalidJSON(t *testing.T) {
 	assertJSONFile(t, filepath.Join(home, ".claude", "settings.json"), "{\"env\":{\"ANTHROPIC_BASE_URL\":\"https://relay.example\",\"BASH_DEFAULT_TIMEOUT_MS\":\"1\"},\"permissions\":{\"allow\":[\"Bash(dotai:*)\"]}}")
 
 	stdout.Reset()
-	code = RunWithOptions([]string{"switch", "claude", "relay"}, &stdout, &stderr, Options{Home: home})
+	code = RunWithOptions([]string{"config", "use", "claude", "relay"}, &stdout, &stderr, Options{Home: home})
 	if code != 0 || stdout.String() != "Already on relay.\n" {
 		t.Fatalf("already stdout = %q, exit = %d", stdout.String(), code)
 	}
-	backups, _ = filepath.Glob(filepath.Join(home, ".claude", "backups", "switch", "settings.json.bak.*"))
+	backups, _ = filepath.Glob(filepath.Join(home, ".acm", "backups", "switch", "claude", "*", "settings.json"))
 	if len(backups) != 1 {
 		t.Fatalf("already-active created another backup: %v", backups)
 	}
@@ -193,8 +200,8 @@ func TestSwitchClaudeBackupSymlinkAndInvalidJSON(t *testing.T) {
 	}
 	stdout.Reset()
 	stderr.Reset()
-	code = RunWithOptions([]string{"switch", "claude", "claude"}, &stdout, &stderr, Options{Home: home})
-	if code != 1 || stderr.String() != "error: settings.json is a symlink or not a regular file. Check what it is first.\n" {
+	code = RunWithOptions([]string{"config", "use", "claude", "claude"}, &stdout, &stderr, Options{Home: home})
+	if code != 1 || !strings.HasSuffix(stderr.String(), "/.claude/settings.json is a symlink or not a regular file. Nothing was changed. Check what it is, replace it with a regular file, then retry.\n") {
 		t.Fatalf("symlink exit = %d, stderr = %q, stdout = %q", code, stderr.String(), stdout.String())
 	}
 	link, err := os.Readlink(live)
@@ -210,7 +217,7 @@ func TestSwitchClaudeBackupSymlinkAndInvalidJSON(t *testing.T) {
 	mustWriteFile(t, live, "{\"env\":{\"ANTHROPIC_BASE_URL\":\"https://relay.example\"}}\n", 0o600)
 	stdout.Reset()
 	stderr.Reset()
-	code = RunWithOptions([]string{"switch", "claude", "work"}, &stdout, &stderr, Options{Home: home})
+	code = RunWithOptions([]string{"config", "use", "claude", "work"}, &stdout, &stderr, Options{Home: home})
 	if code != 1 || !strings.Contains(stderr.String(), "must contain one JSON object. The current config was not changed.") {
 		t.Fatalf("json exit = %d, stderr = %q", code, stderr.String())
 	}
@@ -223,7 +230,7 @@ func TestSwitchClaudeDriftedStatusUsesScriptSentence(t *testing.T) {
 	seedSwitchConfigs(t, home)
 	mustWriteFile(t, filepath.Join(home, ".claude", "settings.json"), "{\"env\":{\"A\":\"custom\"}}\n", 0o600)
 	var stdout, stderr bytes.Buffer
-	code := RunWithOptions([]string{"switch", "claude", "status"}, &stdout, &stderr, Options{Home: home})
+	code := RunWithOptions([]string{"config", "status", "claude"}, &stdout, &stderr, Options{Home: home})
 	if code != 0 || stdout.String() != "current config: unknown\n" {
 		t.Fatalf("stdout = %q, exit = %d, stderr = %q", stdout.String(), code, stderr.String())
 	}
@@ -233,11 +240,11 @@ func TestSwitchNonTerminalUsageAndInteractiveChoice(t *testing.T) {
 	home := t.TempDir()
 	markInstalled(t, home, "codex", "claude")
 	var stdout, stderr bytes.Buffer
-	code := RunWithOptions([]string{"switch", "codex"}, &stdout, &stderr, Options{
+	code := RunWithOptions([]string{"config", "use", "codex"}, &stdout, &stderr, Options{
 		Home:       home,
 		IsTerminal: func() bool { return false },
 	})
-	if code != 2 || stderr.String() != "usage: acm switch codex [name|status]\n" {
+	if code != 2 || !strings.Contains(stderr.String(), "missing <name>") || !strings.Contains(stderr.String(), "acm config use <client> [name]") {
 		t.Fatalf("usage exit = %d, stderr = %q", code, stderr.String())
 	}
 	if _, err := os.Stat(filepath.Join(home, ".acm", "configs")); !os.IsNotExist(err) {
@@ -249,20 +256,21 @@ func TestSwitchNonTerminalUsageAndInteractiveChoice(t *testing.T) {
 	seedSwitchConfigs(t, home)
 	stdout.Reset()
 	stderr.Reset()
-	code = RunWithOptions([]string{"switch", "codex"}, &stdout, &stderr, Options{
+	code = RunWithOptions([]string{"config", "use", "codex"}, &stdout, &stderr, Options{
 		Home:       home,
 		Stdin:      strings.NewReader("\n"),
 		IsTerminal: func() bool { return true },
 	})
-	if code != 1 || !strings.Contains(stdout.String(), "Cancelled. Nothing was changed.") ||
-		!strings.Contains(stdout.String(), "  1) apikey    (relay.example)") ||
-		!strings.Contains(stdout.String(), "  2) chatgpt   (ChatGPT account)") ||
-		!strings.Contains(stdout.String(), "Choose a config [1/2]: ") {
-		t.Fatalf("cancel stdout = %q, exit = %d", stdout.String(), code)
+	if code != 1 || stdout.String() != "" || !strings.Contains(stderr.String(), "Cancelled. Nothing was changed.") ||
+		!strings.Contains(stderr.String(), "  1) apikey  (relay.example)") ||
+		!strings.Contains(stderr.String(), "  2) chatgpt (ChatGPT account)") ||
+		!strings.Contains(stderr.String(), "Switch to which config? Enter cancels. [1/2] ") {
+		t.Fatalf("cancel stdout = %q, stderr = %q, exit = %d", stdout.String(), stderr.String(), code)
 	}
 
 	stdout.Reset()
-	code = RunWithOptions([]string{"switch", "claude"}, &stdout, &stderr, Options{
+	stderr.Reset()
+	code = RunWithOptions([]string{"config", "use", "claude"}, &stdout, &stderr, Options{
 		Home:       home,
 		Stdin:      strings.NewReader("2\n"),
 		IsTerminal: func() bool { return true },
@@ -270,11 +278,11 @@ func TestSwitchNonTerminalUsageAndInteractiveChoice(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("interactive exit = %d, stderr = %q", code, stderr.String())
 	}
-	if !strings.Contains(stdout.String(), "  1) claude     (Official Claude account)") ||
-		!strings.Contains(stdout.String(), "  2) relay      (relay.example)") ||
-		!strings.Contains(stdout.String(), "Choose a config [1/2/3, Enter cancels]: ") ||
-		!strings.Contains(stdout.String(), "→ Switched to relay (relay.example)\nRestart Claude Code if it is running.") {
-		t.Fatalf("interactive stdout = %q", stdout.String())
+	if !strings.Contains(stderr.String(), "  1) claude") || !strings.Contains(stderr.String(), "(Official Claude account)") ||
+		!strings.Contains(stderr.String(), "  2) relay") ||
+		!strings.Contains(stderr.String(), "Switch to which config? Enter cancels. [1/2/3] ") ||
+		stdout.String() != "→ Switched to relay (relay.example)\nRestart Claude Code if it is running.\n" {
+		t.Fatalf("interactive stdout = %q stderr = %q", stdout.String(), stderr.String())
 	}
 	assertJSONFile(t, filepath.Join(home, ".claude", "settings.json"), "{\"env\":{\"ANTHROPIC_BASE_URL\":\"https://relay.example\"}}")
 }
@@ -287,7 +295,7 @@ func TestListContinuesWhenOneClientFails(t *testing.T) {
 	mustWriteFile(t, filepath.Join(home, ".acm", "applied", "codex", "journal.json"), "{not json\n", 0o600)
 	mustWriteFile(t, filepath.Join(home, ".acm", "runtime", "codex", "work", "config.toml"), "model = \"gpt-5\"\n", 0o600)
 	var stdout, stderr bytes.Buffer
-	code := RunWithOptions([]string{"list"}, &stdout, &stderr, Options{Home: home})
+	code := RunWithOptions([]string{"config", "list"}, &stdout, &stderr, Options{Home: home})
 	if code != 0 {
 		t.Fatalf("exit %d stderr %q stdout %q", code, stderr.String(), stdout.String())
 	}
@@ -313,7 +321,7 @@ func TestSwitchStatusWhenNothingImported(t *testing.T) {
 	mustWriteFile(t, filepath.Join(home, ".codex", "auth.json.profile.apikey"), "api-auth\n", 0o600)
 	mustWriteFile(t, filepath.Join(home, ".codex", "config.toml.profile.apikey"), "api-config\n", 0o600)
 	var stdout, stderr bytes.Buffer
-	code := RunWithOptions([]string{"switch", "codex", "status"}, &stdout, &stderr, Options{Home: home})
+	code := RunWithOptions([]string{"config", "status", "codex"}, &stdout, &stderr, Options{Home: home})
 	if code != 0 || stdout.String() != "current config: not imported\n" {
 		t.Fatalf("status = %q exit = %d stderr = %q", stdout.String(), code, stderr.String())
 	}
@@ -329,7 +337,7 @@ func TestSwitchUsageListsSavedAccounts(t *testing.T) {
 	home := t.TempDir()
 	markInstalled(t, home, "codex")
 	var stdout, stderr bytes.Buffer
-	code := RunWithOptions([]string{"switch", "create", "codex", "one"}, &stdout, &stderr, Options{
+	code := RunWithOptions([]string{"config", "create", "codex", "one", "--api-key-stdin"}, &stdout, &stderr, Options{
 		Home:       home,
 		Stdin:      strings.NewReader("sk-one\n"),
 		IsTerminal: func() bool { return false },
@@ -338,11 +346,11 @@ func TestSwitchUsageListsSavedAccounts(t *testing.T) {
 		t.Fatalf("create exit = %d, stderr = %q", code, stderr.String())
 	}
 	stderr.Reset()
-	code = RunWithOptions([]string{"switch", "codex"}, &stdout, &stderr, Options{
+	code = RunWithOptions([]string{"config", "use", "codex"}, &stdout, &stderr, Options{
 		Home:       home,
 		IsTerminal: func() bool { return false },
 	})
-	if code != 2 || stderr.String() != "usage: acm switch codex [one|status]\n" {
+	if code != 2 || !strings.Contains(stderr.String(), "missing <name>") || !strings.Contains(stderr.String(), "acm config use <client> [name]") {
 		t.Fatalf("usage = %q, exit = %d", stderr.String(), code)
 	}
 }
@@ -350,18 +358,18 @@ func TestSwitchUsageListsSavedAccounts(t *testing.T) {
 func TestSwitchUsageErrors(t *testing.T) {
 	home := t.TempDir()
 	var stdout, stderr bytes.Buffer
-	code := RunWithOptions([]string{"switch", "gemini"}, &stdout, &stderr, Options{Home: home})
+	code := RunWithOptions([]string{"config", "use", "gemini"}, &stdout, &stderr, Options{Home: home})
 	if code != 1 || !strings.Contains(stderr.String(), "gemini is not installed") {
 		t.Fatalf("missing client exit = %d, stderr = %q", code, stderr.String())
 	}
 	markInstalled(t, home, "codex")
 	stderr.Reset()
 	code = RunWithOptions([]string{"switch", "codex", "import"}, &stdout, &stderr, Options{Home: home})
-	if code != 2 || !strings.Contains(stderr.String(), "usage: acm switch import <") {
-		t.Fatalf("reserved exit = %d, stderr = %q", code, stderr.String())
+	if code != 2 || !strings.Contains(stderr.String(), "was removed") || !strings.Contains(stderr.String(), "acm config import codex") {
+		t.Fatalf("removed form exit = %d, stderr = %q", code, stderr.String())
 	}
 	stderr.Reset()
-	code = RunWithOptions([]string{"switch", "gemini", "create"}, &stdout, &stderr, Options{
+	code = RunWithOptions([]string{"config", "create", "gemini"}, &stdout, &stderr, Options{
 		Home:       home,
 		IsTerminal: func() bool { return false },
 	})
@@ -370,16 +378,16 @@ func TestSwitchUsageErrors(t *testing.T) {
 	}
 	markInstalled(t, home, "gemini")
 	stderr.Reset()
-	code = RunWithOptions([]string{"switch", "gemini", "create"}, &stdout, &stderr, Options{
+	code = RunWithOptions([]string{"config", "create", "gemini"}, &stdout, &stderr, Options{
 		Home:       home,
 		IsTerminal: func() bool { return false },
 	})
-	if code != 2 || strings.Contains(stderr.String(), "config file not found") || !strings.Contains(stderr.String(), "switch <codex|claude|gemini|grok> create") {
+	if code != 2 || strings.Contains(stderr.String(), "config file not found") || !strings.Contains(stderr.String(), "acm config create <client>") {
 		t.Fatalf("create usage = %q exit %d", stderr.String(), code)
 	}
 	stderr.Reset()
-	code = RunWithOptions([]string{"switch", "codex", "nope"}, &stdout, &stderr, Options{Home: home})
-	if code != 1 || stderr.String() != "unknown config: nope\n" {
+	code = RunWithOptions([]string{"config", "use", "codex", "nope"}, &stdout, &stderr, Options{Home: home})
+	if code != 1 || stderr.String() != "acm: error: no codex config named \"nope\". Run 'acm config list codex'.\n" {
 		t.Fatalf("unknown mode exit = %d, stderr = %q", code, stderr.String())
 	}
 }
@@ -389,7 +397,7 @@ func TestSwitchImportLiveAndCreateAPIAccount(t *testing.T) {
 	markInstalled(t, home, "gemini", "claude", "codex", "grok")
 	mustWriteFile(t, filepath.Join(home, ".gemini", ".env"), "GEMINI_API_KEY=live\n", 0o600)
 	var stdout, stderr bytes.Buffer
-	code := RunWithOptions([]string{"switch", "import", "gemini", "live"}, &stdout, &stderr, Options{Home: home})
+	code := RunWithOptions([]string{"config", "import", "gemini", "live"}, &stdout, &stderr, Options{Home: home})
 	if code != 0 || stdout.String() != "imported gemini/live\n" {
 		t.Fatalf("import live = %q exit %d stderr %q", stdout.String(), code, stderr.String())
 	}
@@ -398,7 +406,7 @@ func TestSwitchImportLiveAndCreateAPIAccount(t *testing.T) {
 
 	stdout.Reset()
 	stderr.Reset()
-	code = RunWithOptions([]string{"switch", "create", "claude", "direct"}, &stdout, &stderr, Options{
+	code = RunWithOptions([]string{"config", "create", "claude", "direct", "--api-key-stdin"}, &stdout, &stderr, Options{
 		Home:       home,
 		Stdin:      strings.NewReader("sk-direct\n"),
 		IsTerminal: func() bool { return false },
@@ -422,7 +430,7 @@ func TestSwitchCreatePromptsForAccountFields(t *testing.T) {
 	home := t.TempDir()
 	markInstalled(t, home, "codex", "claude", "gemini", "grok")
 	var stdout, stderr bytes.Buffer
-	code := RunWithOptions([]string{"switch", "create", "claude", "relay"}, &stdout, &stderr, Options{
+	code := RunWithOptions([]string{"config", "create", "claude", "relay"}, &stdout, &stderr, Options{
 		Home:       home,
 		Stdin:      strings.NewReader("中转\nhttps://relay.example\nclaude-sonnet\nsk-prompt-secret\n"),
 		IsTerminal: func() bool { return true },
@@ -447,7 +455,7 @@ func TestSwitchCreatePromptsForAccountFields(t *testing.T) {
 
 	stdout.Reset()
 	stderr.Reset()
-	code = RunWithOptions([]string{"switch", "create", "gemini", "studio"}, &stdout, &stderr, Options{
+	code = RunWithOptions([]string{"config", "create", "gemini", "studio", "--api-key-stdin"}, &stdout, &stderr, Options{
 		Home:       home,
 		Stdin:      strings.NewReader("\nhttps://gemini.example\ngemini-2.5-flash\nsk-gemini-prompt\n"),
 		IsTerminal: func() bool { return true },
@@ -462,12 +470,12 @@ func TestSwitchCreatePromptsForAccountFields(t *testing.T) {
 
 	stdout.Reset()
 	stderr.Reset()
-	code = RunWithOptions([]string{"switch", "create", "grok", "build"}, &stdout, &stderr, Options{
+	code = RunWithOptions([]string{"config", "create", "grok", "build"}, &stdout, &stderr, Options{
 		Home:       home,
 		Stdin:      strings.NewReader("\n\n\n"),
 		IsTerminal: func() bool { return true },
 	})
-	if code != 2 || !strings.Contains(stderr.String(), "Model is required") {
+	if code != 1 || !strings.Contains(stderr.String(), "Model is required") {
 		t.Fatalf("grok prompts = %q exit %d", stderr.String(), code)
 	}
 }
@@ -476,7 +484,7 @@ func TestSwitchClientFirstCreatePromptsForName(t *testing.T) {
 	home := t.TempDir()
 	markInstalled(t, home, "gemini")
 	var stdout, stderr bytes.Buffer
-	code := RunWithOptions([]string{"switch", "gemini", "create"}, &stdout, &stderr, Options{
+	code := RunWithOptions([]string{"config", "create", "gemini"}, &stdout, &stderr, Options{
 		Home:       home,
 		Stdin:      strings.NewReader("studio\n\nhttps://gemini.example\ngemini-2.5-flash\nsk-gemini-named\n"),
 		IsTerminal: func() bool { return true },
@@ -500,12 +508,12 @@ func TestSwitchClientFirstCreatePromptsForName(t *testing.T) {
 
 	stdout.Reset()
 	stderr.Reset()
-	code = RunWithOptions([]string{"switch", "gemini", "create"}, &stdout, &stderr, Options{
+	code = RunWithOptions([]string{"config", "create", "gemini"}, &stdout, &stderr, Options{
 		Home:       home,
 		Stdin:      strings.NewReader("\n"),
 		IsTerminal: func() bool { return true },
 	})
-	if code != 2 || !strings.Contains(stderr.String(), "the name cannot be empty") {
+	if code != 1 || !strings.Contains(stderr.String(), "Cancelled. Nothing was changed.") {
 		t.Fatalf("empty name = %q exit %d", stderr.String(), code)
 	}
 }
@@ -514,13 +522,13 @@ func TestSwitchShowAndEditCommands(t *testing.T) {
 	home := t.TempDir()
 	markInstalled(t, home, "gemini")
 	var stdout, stderr bytes.Buffer
-	code := RunWithOptions([]string{"switch", "show"}, &stdout, &stderr, Options{Home: home})
-	if code != 2 || !strings.Contains(stderr.String(), "acm switch show") {
+	code := RunWithOptions([]string{"config", "show"}, &stdout, &stderr, Options{Home: home})
+	if code != 2 || !strings.Contains(stderr.String(), "acm config show <client> <name>") {
 		t.Fatalf("show usage = %q exit %d", stderr.String(), code)
 	}
 	stdout.Reset()
 	stderr.Reset()
-	code = RunWithOptions([]string{"switch", "create", "gemini", "studio"}, &stdout, &stderr, Options{
+	code = RunWithOptions([]string{"config", "create", "gemini", "studio", "--api-key-stdin"}, &stdout, &stderr, Options{
 		Home:       home,
 		Stdin:      strings.NewReader("sk-edit-secret\n"),
 		IsTerminal: func() bool { return false },
@@ -530,7 +538,7 @@ func TestSwitchShowAndEditCommands(t *testing.T) {
 	}
 	stdout.Reset()
 	stderr.Reset()
-	code = RunWithOptions([]string{"switch", "show", "gemini", "studio"}, &stdout, &stderr, Options{Home: home})
+	code = RunWithOptions([]string{"config", "show", "gemini", "studio"}, &stdout, &stderr, Options{Home: home})
 	if strings.Contains(stdout.String(), "sk-edit-secret") {
 		t.Fatalf("exit %d field stdout", code)
 	}
@@ -539,7 +547,7 @@ func TestSwitchShowAndEditCommands(t *testing.T) {
 	}
 	stdout.Reset()
 	stderr.Reset()
-	code = RunWithOptions([]string{"switch", "edit", "gemini", "studio", "--api-key"}, &stdout, &stderr, Options{
+	code = RunWithOptions([]string{"config", "edit", "gemini", "studio", "--api-key-stdin"}, &stdout, &stderr, Options{
 		Home:       home,
 		Stdin:      strings.NewReader("sk-next-secret\n"),
 		IsTerminal: func() bool { return false },
@@ -565,25 +573,25 @@ func TestSwitchMoveCommand(t *testing.T) {
 	mustWriteFile(t, filepath.Join(home, ".codex", "config.toml"), "model = \"saved\"\n", 0o600)
 	mustWriteFile(t, filepath.Join(home, ".codex", "auth.json"), "{\"OPENAI_API_KEY\":\"sk\"}\n", 0o600)
 	var stdout, stderr bytes.Buffer
-	code := RunWithOptions([]string{"switch", "add", "codex", "work", "--description", "Kept"}, &stdout, &stderr, Options{Home: home})
+	code := RunWithOptions([]string{"config", "import", "codex", "work", "--description", "Kept"}, &stdout, &stderr, Options{Home: home})
 	if code != 0 {
 		t.Fatal(stderr.String())
 	}
 	stdout.Reset()
-	code = RunWithOptions([]string{"switch", "codex", "work"}, &stdout, &stderr, Options{Home: home})
+	code = RunWithOptions([]string{"config", "use", "codex", "work"}, &stdout, &stderr, Options{Home: home})
 	if code != 0 {
 		t.Fatal(stderr.String())
 	}
 	stdout.Reset()
 	stderr.Reset()
-	code = RunWithOptions([]string{"switch", "mv", "codex", "work", "desk"}, &stdout, &stderr, Options{Home: home})
-	if code != 0 || stdout.String() != "renamed codex/work desk\n" || stderr.String() != "" {
+	code = RunWithOptions([]string{"config", "rename", "codex", "work", "desk"}, &stdout, &stderr, Options{Home: home})
+	if code != 0 || stdout.String() != "renamed codex/work to desk\n" || stderr.String() != "" {
 		t.Fatalf("mv = %d %q %q", code, stdout.String(), stderr.String())
 	}
 	stdout.Reset()
 	stderr.Reset()
 	code = RunWithOptions([]string{"switch", "rename", "codex", "desk", "work"}, &stdout, &stderr, Options{Home: home})
-	if code != 2 || !strings.Contains(stderr.String(), "usage: acm switch [") {
+	if code != 2 || !strings.Contains(stderr.String(), "was removed") {
 		t.Fatalf("rename = %d %q", code, stderr.String())
 	}
 	if _, err := os.Stat(filepath.Join(home, ".acm", "configs", "codex", "desk")); err != nil {
@@ -604,12 +612,12 @@ func TestLegacyDriftRefusesNonInteractiveSwitch(t *testing.T) {
 	mustWriteFile(t, filepath.Join(home, ".codex", "auth.json"), "{\"OPENAI_API_KEY\":\"sk-old\"}\n", 0o600)
 	mustWriteFile(t, filepath.Join(home, ".acm", "active.json"), "{\"codex\":\"apikey\"}\n", 0o600)
 	var stdout, stderr bytes.Buffer
-	code := RunWithOptions([]string{"switch", "codex", "chatgpt"}, &stdout, &stderr, Options{
+	code := RunWithOptions([]string{"config", "use", "codex", "chatgpt"}, &stdout, &stderr, Options{
 		Home:       home,
 		Stdin:      strings.NewReader(""),
 		IsTerminal: func() bool { return false },
 	})
-	if code != 1 || !strings.Contains(stdout.String(), "Cancelled. Nothing was changed.") {
+	if code != 2 || stdout.String() != "" || !strings.Contains(stderr.String(), "--save or --discard") {
 		t.Fatalf("switch = %d %q %q", code, stdout.String(), stderr.String())
 	}
 	if got, err := os.ReadFile(filepath.Join(home, ".codex", "config.toml")); err != nil || string(got) != live {
@@ -620,14 +628,12 @@ func TestLegacyDriftRefusesNonInteractiveSwitch(t *testing.T) {
 func TestSwitchHelpListsCommand(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	code := Run([]string{"help"}, &stdout, &stderr)
-	if code != 0 || !strings.Contains(stdout.String(), "switch") || strings.Contains(stdout.String(), "Copy, compare") {
+	if code != 0 || !strings.Contains(stdout.String(), "acm config list") || strings.Contains(stdout.String(), "acm switch") {
 		t.Fatalf("help = %q", stdout.String())
 	}
-	if !strings.Contains(stdout.String(), "acm switch field ") || !strings.Contains(stdout.String(), "acm switch mv ") {
-		t.Fatalf("help has no switch field or mv example: %q", stdout.String())
-	}
-	if usage, ok := core.Usage("switch"); !ok || !strings.Contains(usage, "restore|field|mv]") {
-		t.Fatalf("switch usage = %q", usage)
+	code = Run([]string{"config", "field", "-h"}, &stdout, &stderr)
+	if code != 0 || !strings.Contains(stdout.String(), "acm config field add") || !strings.Contains(stdout.String(), "acm config field remove") {
+		t.Fatalf("field help = %q", stdout.String())
 	}
 }
 
@@ -638,7 +644,7 @@ func TestSwitchRestoreWithoutAppliedRecord(t *testing.T) {
 			live := filepath.Join(home, ".claude", "settings.json")
 			const edited = "{\"model\":\"edited\"}\n"
 			mustWriteFile(t, live, edited, 0o600)
-			args := []string{"switch", "restore"}
+			args := []string{"config", "discard", "claude", "--yes"}
 			if scenario != "never applied" {
 				mustWriteFile(t, filepath.Join(home, ".acm", "configs", "claude", "a", "settings.json"), "{\"model\":\"saved\"}\n", 0o600)
 				mustWriteFile(t, filepath.Join(home, ".acm", "active.json"), "{\"claude\":\"a\"}\n", 0o600)
@@ -650,7 +656,6 @@ func TestSwitchRestoreWithoutAppliedRecord(t *testing.T) {
 				case "empty name":
 					mustWriteFile(t, filepath.Join(applied, "stack.json"), `{"name":"","covered":{},"seen":{}}`, 0o600)
 				}
-				args = append(args, "claude")
 			}
 			var stdout, stderr bytes.Buffer
 			code := RunWithOptions(args, &stdout, &stderr, Options{Home: home, Stdin: strings.NewReader("y\n")})
@@ -658,7 +663,7 @@ func TestSwitchRestoreWithoutAppliedRecord(t *testing.T) {
 				// No stack.json next to a name is a pre-stack install. A live
 				// account field that differs from the saved config is an
 				// unsaved edit, and confirming restore puts the saved value back.
-				if code != 0 || !strings.Contains(stdout.String(), "edited → saved") {
+				if code != 0 || !strings.Contains(stdout.String(), "discarded changes to claude/a") {
 					t.Errorf("restore exit = %d, stdout = %q, stderr = %q", code, stdout.String(), stderr.String())
 				}
 				assertRegularFile(t, live, "{\"model\":\"saved\"}\n")
@@ -698,7 +703,7 @@ func TestSwitchSaveWarnsAboutReplacingAuthFiles(t *testing.T) {
 			run := func(stdin string, args ...string) int {
 				stdout.Reset()
 				stderr.Reset()
-				return RunWithOptions(append([]string{"switch"}, args...), &stdout, &stderr, Options{Home: home, Stdin: strings.NewReader(stdin)})
+				return RunWithOptions(rewriteLegacySwitch(args), &stdout, &stderr, Options{Home: home, Stdin: strings.NewReader(stdin), IsTerminal: func() bool { return true }})
 			}
 			if code := run("", scenario.client, "a"); code != 0 {
 				t.Fatalf("switch exit = %d, stderr = %q", code, stderr.String())
@@ -717,17 +722,17 @@ func TestSwitchSaveWarnsAboutReplacingAuthFiles(t *testing.T) {
 			if code := run("\n", "apply", scenario.client, "a"); code != 1 {
 				t.Fatal(stderr.String())
 			}
-			checkWarning(stdout.String())
+			checkWarning(stderr.String())
 			assertRegularFile(t, saved, before)
 			if code := run("\n", scenario.client, "b"); code != 1 {
 				t.Fatal(stderr.String())
 			}
 			checkWarning(stderr.String())
 			assertRegularFile(t, saved, before)
-			if code := run("1\n", "apply", scenario.client, "a"); code != 0 {
+			if code := run("y\n", "apply", scenario.client, "a"); code != 0 {
 				t.Fatal(stderr.String())
 			}
-			checkWarning(stdout.String())
+			checkWarning(stderr.String())
 			assertRegularFile(t, saved, after)
 		})
 	}
@@ -745,8 +750,8 @@ func TestSwitchAddAndRemoveConfig(t *testing.T) {
 	}
 
 	var stdout, stderr bytes.Buffer
-	code := RunWithOptions([]string{"switch", "add", "codex", "proxy", "--description", "another API"}, &stdout, &stderr, Options{Home: home})
-	if code != 0 || stdout.String() != "added codex/proxy\n" {
+	code := RunWithOptions([]string{"config", "import", "codex", "proxy", "--description", "another API"}, &stdout, &stderr, Options{Home: home})
+	if code != 0 || stdout.String() != "imported codex/proxy\n" {
 		t.Fatalf("add exit = %d, stdout = %q, stderr = %q", code, stdout.String(), stderr.String())
 	}
 	after, err := os.ReadFile(liveAuth)
@@ -757,15 +762,15 @@ func TestSwitchAddAndRemoveConfig(t *testing.T) {
 
 	stdout.Reset()
 	stderr.Reset()
-	code = RunWithOptions([]string{"switch", "add", "codex", "proxy"}, &stdout, &stderr, Options{Home: home})
-	if code != 1 || !strings.Contains(stderr.String(), "error: config already exists:") {
+	code = RunWithOptions([]string{"config", "import", "codex", "proxy"}, &stdout, &stderr, Options{Home: home})
+	if code != 1 || stderr.String() != "acm: error: a codex config named \"proxy\" already exists. Nothing was changed. Choose another name, or run 'acm config remove codex proxy' first.\n" {
 		t.Fatalf("duplicate exit = %d, stderr = %q", code, stderr.String())
 	}
 	assertRegularFile(t, filepath.Join(home, ".acm", "configs", "codex", "proxy", "auth.json"), "proxy-auth\n")
 
 	stdout.Reset()
 	stderr.Reset()
-	code = RunWithOptions([]string{"switch", "codex", "proxy"}, &stdout, &stderr, Options{Home: home})
+	code = RunWithOptions([]string{"config", "use", "codex", "proxy"}, &stdout, &stderr, Options{Home: home})
 	if code != 0 || !strings.Contains(stdout.String(), "Switched to proxy") {
 		t.Fatalf("switch added config stdout = %q, exit = %d, stderr = %q", stdout.String(), code, stderr.String())
 	}
@@ -773,44 +778,55 @@ func TestSwitchAddAndRemoveConfig(t *testing.T) {
 	source := t.TempDir()
 	mustWriteFile(t, filepath.Join(source, "settings.json"), "{\"env\":{\"ANTHROPIC_BASE_URL\":\"https://fourth\"}}\n", 0o600)
 	stdout.Reset()
-	code = RunWithOptions([]string{"switch", "add", "claude", "fourth", "--from", source, "--description", "fourth API"}, &stdout, &stderr, Options{Home: home})
-	if code != 0 || stdout.String() != "added claude/fourth\n" {
+	code = RunWithOptions([]string{"config", "import", "claude", "fourth", "--from", source, "--description", "fourth API"}, &stdout, &stderr, Options{Home: home})
+	if code != 0 || stdout.String() != "imported claude/fourth\n" {
 		t.Fatalf("add from dir exit = %d, stdout = %q, stderr = %q", code, stdout.String(), stderr.String())
 	}
 	mustWriteFile(t, filepath.Join(home, ".claude", "settings.json"), "{\"env\":{\"ANTHROPIC_BASE_URL\":\"https://custom\"}}\n", 0o600)
 	stdout.Reset()
-	code = RunWithOptions([]string{"switch", "claude", "status"}, &stdout, &stderr, Options{Home: home})
+	code = RunWithOptions([]string{"config", "status", "claude"}, &stdout, &stderr, Options{Home: home})
 	if code != 0 || stdout.String() != "current config: unknown\n" {
 		t.Fatalf("count stdout = %q, exit = %d", stdout.String(), code)
 	}
 
 	stdout.Reset()
 	stderr.Reset()
-	code = RunWithOptions([]string{"switch", "rm", "codex", "proxy"}, &stdout, &stderr, Options{Home: home})
-	if code != 0 || stdout.String() != "removed codex/proxy\n" {
+	code = RunWithOptions([]string{"config", "remove", "codex", "proxy"}, &stdout, &stderr, Options{Home: home, Stdin: strings.NewReader("y\n"), IsTerminal: func() bool { return false }})
+	if code != 2 || stdout.String() != "" || !strings.Contains(stderr.String(), "--yes") {
+		t.Fatalf("rm current without --yes = %d, stdout = %q, stderr = %q", code, stdout.String(), stderr.String())
+	}
+	stdout.Reset()
+	stderr.Reset()
+	code = RunWithOptions([]string{"config", "remove", "codex", "proxy", "--yes"}, &stdout, &stderr, Options{Home: home})
+	kept := filepath.Join(home, ".acm", "backups", "configs", "codex", "proxy")
+	if code != 0 || !strings.HasPrefix(stdout.String(), "removed codex/proxy. The config is kept in "+kept+string(os.PathSeparator)) {
 		t.Fatalf("rm exit = %d, stdout = %q, stderr = %q", code, stdout.String(), stderr.String())
 	}
 	if _, err := os.Stat(filepath.Join(home, ".acm", "configs", "codex", "proxy")); !os.IsNotExist(err) {
 		t.Fatal("removed config directory still exists")
 	}
-	assertRegularFile(t, liveAuth, "proxy-auth\n")
-	data, err := os.ReadFile(filepath.Join(home, ".acm", "active.json"))
-	if err != nil {
-		t.Fatal(err)
+	backup := strings.TrimSuffix(strings.TrimPrefix(stdout.String(), "removed codex/proxy. The config is kept in "), ".\n")
+	if !strings.HasSuffix(backup, "-removed") {
+		t.Fatalf("backup = %q", backup)
 	}
-	if strings.Contains(string(data), "proxy") {
-		t.Fatal("active still names removed config")
+	assertRegularFile(t, filepath.Join(backup, "auth.json"), "proxy-auth\n")
+	assertRegularFile(t, liveAuth, "proxy-auth\n")
+	if _, err := os.Stat(filepath.Join(home, ".acm", "active.json")); !os.IsNotExist(err) {
+		t.Fatalf("active.json was written: %v", err)
 	}
 
 	stdout.Reset()
 	stderr.Reset()
-	code = RunWithOptions([]string{"switch", "rm", "codex", "proxy"}, &stdout, &stderr, Options{Home: home})
-	if code != 1 || !strings.Contains(stderr.String(), "error: config file not found:") {
+	code = RunWithOptions([]string{"config", "remove", "codex", "proxy"}, &stdout, &stderr, Options{Home: home})
+	if code != 1 || !strings.Contains(stderr.String(), "no codex config named \"proxy\"") {
 		t.Fatalf("missing rm exit = %d, stderr = %q", code, stderr.String())
 	}
-	code = RunWithOptions([]string{"switch", "add", "codex", "status"}, &stdout, &stderr, Options{Home: home})
-	if code != 2 {
-		t.Fatalf("reserved name exit = %d, stderr = %q", code, stderr.String())
+	code = RunWithOptions([]string{"config", "import", "codex", "status"}, &stdout, &stderr, Options{Home: home})
+	if code != 0 {
+		t.Fatalf("former verb name exit = %d, stderr = %q", code, stderr.String())
+	}
+	if _, err := os.Stat(filepath.Join(home, ".acm", "configs", "codex", "status")); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -826,31 +842,31 @@ func TestSwitchDiffApplyAndConflictConfirm(t *testing.T) {
 	mustWriteFile(t, filepath.Join(home, ".acm", "configs", "codex", "other", "auth.json"), "auth\n", 0o600)
 
 	var stdout, stderr bytes.Buffer
-	code := RunWithOptions([]string{"switch", "diff"}, &stdout, &stderr, Options{Home: home, IsTerminal: func() bool { return false }})
-	if code != 1 || !strings.Contains(stderr.String(), "no config was selected") {
-		t.Fatalf("diff guess exit = %d stderr = %q", code, stderr.String())
+	code := RunWithOptions([]string{"config", "diff"}, &stdout, &stderr, Options{Home: home, IsTerminal: func() bool { return false }})
+	if code != 0 || stdout.String() != "" || stderr.String() != "" {
+		t.Fatalf("diff guess exit = %d stdout = %q stderr = %q", code, stdout.String(), stderr.String())
 	}
 	stdout.Reset()
 	stderr.Reset()
-	code = RunWithOptions([]string{"switch", "codex", "apikey"}, &stdout, &stderr, Options{Home: home, IsTerminal: func() bool { return false }})
+	code = RunWithOptions([]string{"config", "use", "codex", "apikey"}, &stdout, &stderr, Options{Home: home, IsTerminal: func() bool { return false }})
 	if code != 0 {
 		t.Fatalf("switch exit = %d stderr = %q", code, stderr.String())
 	}
 	mustWriteFile(t, filepath.Join(home, ".codex", "config.toml"), "model = \"live\"\nsandbox_mode = \"workspace-write\"\n", 0o600)
 	stdout.Reset()
-	code = RunWithOptions([]string{"switch", "codex"}, &stdout, &stderr, Options{
+	stderr.Reset()
+	code = RunWithOptions([]string{"config", "use", "codex", "apikey"}, &stdout, &stderr, Options{
 		Home:       home,
-		Stdin:      strings.NewReader("1\n"),
+		Stdin:      strings.NewReader("\n"),
 		IsTerminal: func() bool { return true },
 	})
-	if code != 0 || !strings.Contains(stdout.String(), "  1) Show changes") || !strings.Contains(stdout.String(), "  2) Save live changes") || !strings.Contains(stdout.String(), "  3) Restore the saved config") || !strings.Contains(stdout.String(), "current config changes:") || !strings.Contains(stdout.String(), "saved → live") || !strings.Contains(stdout.String(), "base changes:") {
-		t.Fatalf("review menu = %q", stdout.String())
+	if code != 1 || stdout.String() != "" || !strings.Contains(stderr.String(), "codex/apikey has unsaved changes.") || !strings.Contains(stderr.String(), "saved -> live") || !strings.Contains(stderr.String(), "base changes:") || !strings.Contains(stderr.String(), "Save, discard, or cancel? [s/d/C] ") || !strings.HasSuffix(stderr.String(), "Cancelled. Nothing was changed.\n") {
+		t.Fatalf("review prompt = %d %q %q", code, stdout.String(), stderr.String())
 	}
 	stdout.Reset()
 	stderr.Reset()
-	code = RunWithOptions([]string{"switch", "apply", "codex"}, &stdout, &stderr, Options{
+	code = RunWithOptions([]string{"config", "save", "codex", "--to", "config", "--yes"}, &stdout, &stderr, Options{
 		Home:       home,
-		Stdin:      strings.NewReader("1\n"),
 		IsTerminal: func() bool { return false },
 	})
 	if code != 0 || !strings.Contains(stdout.String(), "saved codex/apikey") {
@@ -863,13 +879,17 @@ func TestSwitchDiffApplyAndConflictConfirm(t *testing.T) {
 	mustWriteFile(t, filepath.Join(home, ".codex", "config.toml"), "model = \"dirty\"\nsandbox_mode = \"workspace-write\"\n", 0o600)
 	stdout.Reset()
 	stderr.Reset()
-	code = RunWithOptions([]string{"switch", "codex", "other"}, &stdout, &stderr, Options{
-		Home:       home,
-		Stdin:      strings.NewReader("\n"),
-		IsTerminal: func() bool { return false },
-	})
-	if code != 1 || !strings.Contains(stdout.String(), "Cancelled. Nothing was changed.") {
-		t.Fatalf("conflict cancel = %d %q", code, stdout.String())
+	for _, answer := range []string{"\n", "n\n", "x\n"} {
+		stdout.Reset()
+		stderr.Reset()
+		code = RunWithOptions([]string{"config", "use", "codex", "other"}, &stdout, &stderr, Options{
+			Home:       home,
+			Stdin:      strings.NewReader(answer),
+			IsTerminal: func() bool { return true },
+		})
+		if code != 1 || stdout.String() != "" || !strings.HasSuffix(stderr.String(), "[s/d/C] Cancelled. Nothing was changed.\n") {
+			t.Fatalf("switch away answer %q = %d %q %q", answer, code, stdout.String(), stderr.String())
+		}
 	}
 	got, err := os.ReadFile(filepath.Join(home, ".codex", "config.toml"))
 	if err != nil || !strings.Contains(string(got), "model = \"dirty\"") {
@@ -877,13 +897,40 @@ func TestSwitchDiffApplyAndConflictConfirm(t *testing.T) {
 	}
 	stdout.Reset()
 	stderr.Reset()
-	code = RunWithOptions([]string{"switch", "codex", "other"}, &stdout, &stderr, Options{
+	code = RunWithOptions([]string{"config", "use", "codex", "other", "--discard"}, &stdout, &stderr, Options{
 		Home:       home,
-		Stdin:      strings.NewReader("n\n"),
+		Stdin:      strings.NewReader(""),
 		IsTerminal: func() bool { return false },
 	})
 	if code != 0 || !strings.Contains(stdout.String(), "Switched to other") {
 		t.Fatalf("conflict take = %q stderr = %q", stdout.String(), stderr.String())
+	}
+}
+
+func rewriteLegacySwitch(args []string) []string {
+	if len(args) == 0 {
+		return []string{"config", "status"}
+	}
+	switch args[0] {
+	case "diff":
+		if len(args) >= 2 {
+			return []string{"config", "diff", args[1]}
+		}
+		return []string{"config", "diff"}
+	case "apply":
+		if len(args) >= 2 {
+			return []string{"config", "save", args[1]}
+		}
+		return []string{"config", "save"}
+	case "restore":
+		if len(args) >= 2 {
+			return []string{"config", "discard", args[1]}
+		}
+		return []string{"config", "discard"}
+	case "edit":
+		return append([]string{"config", "edit"}, args[1:]...)
+	default:
+		return append([]string{"config", "use"}, args...)
 	}
 }
 
@@ -1032,16 +1079,12 @@ func assertRegularFile(t *testing.T, path, want string) {
 
 func assertActive(t *testing.T, home, client, name string) {
 	t.Helper()
-	data, err := os.ReadFile(filepath.Join(home, ".acm", "active.json"))
-	if err != nil {
-		t.Fatal(err)
+	status, err := core.SwitchStatusOf(home, client)
+	if err != nil || status.State != core.StateCurrent || status.Name != name {
+		t.Fatalf("%s status = %+v, %v", client, status, err)
 	}
-	var active map[string]string
-	if err := json.Unmarshal(data, &active); err != nil {
-		t.Fatal(err)
-	}
-	if active[client] != name {
-		t.Fatalf("active %s mismatch", client)
+	if _, err := os.Stat(filepath.Join(home, ".acm", "active.json")); !os.IsNotExist(err) {
+		t.Fatalf("active.json was written: %v", err)
 	}
 }
 
@@ -1056,7 +1099,7 @@ func TestListStaysOverviewAndDiffReadsLikeValues(t *testing.T) {
 	runExit := func(want int, stdin string, args ...string) (string, string) {
 		t.Helper()
 		var stdout, stderr bytes.Buffer
-		code := RunWithOptions(args, &stdout, &stderr, Options{Home: home, Stdin: strings.NewReader(stdin), IsTerminal: func() bool { return false }})
+		code := RunWithOptions(args, &stdout, &stderr, Options{Home: home, Stdin: strings.NewReader(stdin), IsTerminal: func() bool { return stdin != "" }})
 		if code != want {
 			t.Fatalf("%v exit %d stderr %q", args, code, stderr.String())
 		}
@@ -1066,39 +1109,36 @@ func TestListStaysOverviewAndDiffReadsLikeValues(t *testing.T) {
 		t.Helper()
 		return runExit(0, stdin, args...)
 	}
-	run("", "switch", "codex", "apikey")
+	run("", "config", "use", "codex", "apikey")
 	mustWriteFile(t, filepath.Join(home, ".codex", "config.toml"), "model = \"gpt-test-b\"\nmodel_reasoning_effort = \"xhigh\"\n", 0o600)
 	mustWriteFile(t, filepath.Join(home, ".codex", "auth.json"), "{\"OPENAI_API_KEY\":\"sk-test-new\"}\n", 0o600)
 
-	list, _ := run("", "list", "codex")
-	if list != "codex  apikey (current config changed)\n  -> apikey\n" {
+	list, _ := run("", "config", "list", "codex")
+	if list != "codex  (edited)\n  -> apikey\n" {
 		t.Fatalf("list = %q", list)
 	}
-	diff, _ := run("", "switch", "diff", "codex")
+	diff, _ := run("", "config", "diff", "codex")
 	wantDiff := "current config changes:\n" +
 		"  auth.json         changed\n" +
-		"  model             gpt-test-a → gpt-test-b\n" +
-		"  reasoning effort  high → xhigh\n" +
+		"  model             gpt-test-a -> gpt-test-b\n" +
+		"  reasoning effort  high -> xhigh\n" +
 		"base changes:\n" +
 		"  (none)\n"
 	if diff != wantDiff {
 		t.Fatalf("diff =\n%s\nwant\n%s", diff, wantDiff)
 	}
-	apply, applyMenu := runExit(1, "\n", "switch", "apply", "codex")
-	if apply != wantDiff+"Cancelled. Nothing was changed.\n" {
+	applyOut, apply := runExit(1, "\n", "config", "save", "codex")
+	if applyOut != "" || apply != wantDiff+"Save these changes into codex/apikey? [y/N] Cancelled. Nothing was changed.\n" {
 		t.Fatalf("apply preview =\n%s", apply)
 	}
-	if applyMenu != "1) Merge into the current config\nEnter numbers separated by spaces. Enter cancels: " {
-		t.Fatalf("apply menu = %q", applyMenu)
-	}
-	restore, _ := runExit(1, "\n", "switch", "restore", "codex")
-	wantRestore := "Restore codex/apikey. These live changes will be discarded (current value → restored):\n" +
+	restoreOut, restore := runExit(1, "\n", "config", "discard", "codex")
+	wantRestore := "Restore codex/apikey. These live changes will be discarded (current value -> restored):\n" +
 		"  auth.json         changed\n" +
-		"  model             gpt-test-b → gpt-test-a\n" +
-		"  reasoning effort  xhigh → high\n" +
+		"  model             gpt-test-b -> gpt-test-a\n" +
+		"  reasoning effort  xhigh -> high\n" +
 		"The live files are backed up first.\n" +
-		"Cancelled. Nothing was changed.\n"
-	if restore != wantRestore {
+		"Discard these changes? [y/N] Cancelled. Nothing was changed.\n"
+	if restoreOut != "" || restore != wantRestore {
 		t.Fatalf("restore preview =\n%s\nwant\n%s", restore, wantRestore)
 	}
 	for _, out := range []string{list, diff, apply, restore} {
@@ -1122,18 +1162,18 @@ func TestSwitchApplyOffersNoAdoptionForCodexClientState(t *testing.T) {
 		code := RunWithOptions(args, &stdout, &stderr, Options{Home: home, Stdin: strings.NewReader(stdin), IsTerminal: func() bool { return false }})
 		return code, stdout.String(), stderr.String()
 	}
-	if code, _, stderr := run("", "switch", "codex", "apikey"); code != 0 {
+	if code, _, stderr := run("", "config", "use", "codex", "apikey"); code != 0 {
 		t.Fatalf("switch codex stderr %q", stderr)
 	}
 	state := "model = \"a\"\n\n[projects.\"/a\"]\ntrust_level = \"trusted\"\n\n[tui]\nshow_tooltips = false\n"
 	mustWriteFile(t, filepath.Join(home, ".codex", "config.toml"), state, 0o600)
 	want := "current config changes:\n  (none)\nbase changes:\n  (none)\n"
-	code, stdout, stderr := run("", "switch", "diff", "codex")
+	code, stdout, stderr := run("", "config", "diff", "codex")
 	if code != 0 || stdout != want || stderr != "" {
 		t.Fatalf("diff = %d %q %q", code, stdout, stderr)
 	}
-	code, stdout, stderr = run("1\n", "switch", "apply", "codex")
-	if code != 0 || stdout != want+"Nothing to save.\n" || stderr != "" {
+	code, stdout, stderr = run("", "config", "save", "codex")
+	if code != 0 || stdout != "Nothing to save.\n" || stderr != "" {
 		t.Fatalf("apply = %d %q %q", code, stdout, stderr)
 	}
 	saved, err := os.ReadFile(filepath.Join(codex, "config.toml"))
@@ -1159,26 +1199,28 @@ func TestSwitchApplyOffersOnlyChangedGroupsAndClaudeLabelsCarrySource(t *testing
 	run := func(stdin string, args ...string) (int, string, string) {
 		t.Helper()
 		var stdout, stderr bytes.Buffer
-		code := RunWithOptions(args, &stdout, &stderr, Options{Home: home, Stdin: strings.NewReader(stdin), IsTerminal: func() bool { return false }})
+		code := RunWithOptions(args, &stdout, &stderr, Options{Home: home, Stdin: strings.NewReader(stdin), IsTerminal: func() bool { return stdin != "" }})
 		return code, stdout.String(), stderr.String()
 	}
-	if code, _, stderr := run("", "switch", "codex", "apikey"); code != 0 {
+	if code, _, stderr := run("", "config", "use", "codex", "apikey"); code != 0 {
 		t.Fatalf("switch codex stderr %q", stderr)
 	}
 
-	code, stdout, stderr := run("\n", "switch", "apply", "codex")
-	if code != 0 || stdout != "current config changes:\n  (none)\nbase changes:\n  (none)\nNothing to save.\n" || stderr != "" {
+	code, stdout, stderr := run("\n", "config", "save", "codex")
+	if code != 0 || stdout != "Nothing to save.\n" || stderr != "" {
 		t.Fatalf("clean apply = %d %q %q", code, stdout, stderr)
 	}
 
 	mustWriteFile(t, filepath.Join(home, ".codex", "config.toml"), "model = \"a\"\nsandbox_mode = \"workspace-write\"\n", 0o600)
-	code, stdout, stderr = run("2\n", "switch", "apply", "codex")
-	wantUntracked := "current config changes:\n  (none)\nbase changes:\n  sandbox  (none) → workspace-write\n"
-	if code != 2 || stdout != wantUntracked || !strings.Contains(stderr, "Change the base") || !strings.Contains(stderr, "no change was accepted") {
-		t.Fatalf("hidden option accepted = %d %q %q", code, stdout, stderr)
+	wantUntracked := "current config changes:\n  (none)\nbase changes:\n  sandbox  (none) -> workspace-write\n"
+	for _, answer := range []string{"n\n", "c\n", "2\n"} {
+		code, stdout, stderr = run(answer, "config", "save", "codex")
+		if code != 1 || stdout != "" || stderr != wantUntracked+"Save these changes into the base? [y/N] Cancelled. Nothing was changed.\n" {
+			t.Fatalf("answer %q = %d %q %q", answer, code, stdout, stderr)
+		}
 	}
-	code, stdout, stderr = run("1\n", "switch", "apply", "codex")
-	if code != 0 || stdout != wantUntracked+"saved codex/apikey\n" {
+	code, stdout, stderr = run("y\n", "config", "save", "codex")
+	if code != 0 || stdout != "saved codex/apikey\n" {
 		t.Fatalf("untracked apply = %d %q %q", code, stdout, stderr)
 	}
 	saved, err := os.ReadFile(filepath.Join(codex, "config.toml"))
@@ -1186,26 +1228,26 @@ func TestSwitchApplyOffersOnlyChangedGroupsAndClaudeLabelsCarrySource(t *testing
 		t.Fatalf("base change was saved into the config: %q", saved)
 	}
 
-	if code, _, stderr := run("", "switch", "claude", "work"); code != 0 {
+	if code, _, stderr := run("", "config", "use", "claude", "work"); code != 0 {
 		t.Fatalf("switch claude stderr %q", stderr)
 	}
 	mustWriteFile(t, filepath.Join(home, ".claude", "settings.json"), "{\"model\":\"sonnet\",\"env\":{\"ANTHROPIC_MODEL\":\"relay-b\"}}\n", 0o600)
-	code, stdout, stderr = run("", "switch", "diff", "claude")
+	code, stdout, stderr = run("", "config", "diff", "claude")
 	wantClaude := "current config changes:\n" +
-		"  model (env)       relay-a → relay-b\n" +
-		"  model (settings)  opus → sonnet\n" +
+		"  model (env)       relay-a -> relay-b\n" +
+		"  model (settings)  opus -> sonnet\n" +
 		"base changes:\n" +
 		"  (none)\n"
 	if code != 0 || stdout != wantClaude {
 		t.Fatalf("claude diff = %d\n%s\nwant\n%s\nstderr %q", code, stdout, wantClaude, stderr)
 	}
-	code, stdout, _ = run("\n", "switch", "restore", "claude")
-	wantRestore := "Restore claude/work. These live changes will be discarded (current value → restored):\n" +
-		"  model (env)       relay-b → relay-a\n" +
-		"  model (settings)  sonnet → opus\n" +
+	code, stdout, stderr = run("\n", "config", "discard", "claude")
+	wantRestore := "Restore claude/work. These live changes will be discarded (current value -> restored):\n" +
+		"  model (env)       relay-b -> relay-a\n" +
+		"  model (settings)  sonnet -> opus\n" +
 		"The live files are backed up first.\n" +
-		"Cancelled. Nothing was changed.\n"
-	if code != 1 || stdout != wantRestore {
+		"Discard these changes? [y/N] Cancelled. Nothing was changed.\n"
+	if code != 1 || stdout != "" || stderr != wantRestore {
 		t.Fatalf("claude restore = %d\n%s\nwant\n%s", code, stdout, wantRestore)
 	}
 }
@@ -1218,10 +1260,11 @@ func TestSwitchCancelExitsNonZero(t *testing.T) {
 	mustWriteFile(t, live, "{\"theme\":\"dark\"}\n", 0o600)
 	mustWriteFile(t, filepath.Join(configs, "a", "settings.json"), "{\"model\":\"ma\"}\n", 0o600)
 	mustWriteFile(t, filepath.Join(configs, "b", "settings.json"), "{\"model\":\"mb\"}\n", 0o600)
+	tty := true
 	run := func(stdin string, args ...string) (int, string) {
 		t.Helper()
 		var stdout, stderr bytes.Buffer
-		code := RunWithOptions(append([]string{"switch"}, args...), &stdout, &stderr, Options{Home: home, Stdin: strings.NewReader(stdin), IsTerminal: func() bool { return false }})
+		code := RunWithOptions(rewriteLegacySwitch(args), &stdout, &stderr, Options{Home: home, Stdin: strings.NewReader(stdin), IsTerminal: func() bool { return tty }})
 		return code, stdout.String() + stderr.String()
 	}
 	if code, out := run("", "claude", "a"); code != 0 {
@@ -1236,14 +1279,39 @@ func TestSwitchCancelExitsNonZero(t *testing.T) {
 	}{
 		{"switch without input", "", []string{"claude", "b"}},
 		{"switch cancelled", "\n", []string{"claude", "b"}},
+		{"switch n", "n\n", []string{"claude", "b"}},
 		{"apply cancelled", "\n", []string{"apply", "claude"}},
+		{"apply n", "n\n", []string{"apply", "claude"}},
 		{"restore cancelled", "\n", []string{"restore", "claude"}},
+		{"restore n", "n\n", []string{"restore", "claude"}},
 		{"edit conflict cancelled", "\n", []string{"edit", "claude", "a", "--model", "new"}},
+		{"edit conflict n", "n\n", []string{"edit", "claude", "a", "--model", "new"}},
 		{"edit conflict kept live", "k\n", []string{"edit", "claude", "a", "--model", "new"}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			code, out := run(c.stdin, c.args...)
 			if code != 1 || (!strings.Contains(out, "Nothing was changed") && !strings.Contains(out, "did not apply")) {
+				t.Fatalf("exit = %d, output = %q", code, out)
+			}
+			assertRegularFile(t, live, edited)
+		})
+	}
+	// Without a terminal, a prompt is never read from stdin: the command
+	// exits 2 and names the flag that answers it.
+	tty = false
+	for _, c := range []struct {
+		name string
+		flag string
+		args []string
+	}{
+		{"switch", "--save or --discard", []string{"claude", "b"}},
+		{"apply", "--to config", []string{"apply", "claude"}},
+		{"restore", "--yes", []string{"restore", "claude"}},
+		{"edit conflict", "--keep-live or --take-config", []string{"edit", "claude", "a", "--model", "new"}},
+	} {
+		t.Run("pipe "+c.name, func(t *testing.T) {
+			code, out := run("y\ns\nt\n", c.args...)
+			if code != 2 || !strings.Contains(out, c.flag) || strings.Contains(out, "[") {
 				t.Fatalf("exit = %d, output = %q", code, out)
 			}
 			assertRegularFile(t, live, edited)

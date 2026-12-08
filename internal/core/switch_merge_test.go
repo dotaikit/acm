@@ -37,7 +37,7 @@ func TestSwitchKeepsDotaiFrameworkFields(t *testing.T) {
 	if strings.Index(got, "sandbox_mode") > strings.Index(got, "[model_providers.relay]") {
 		t.Fatal("root key follows a table")
 	}
-	status, err := SwitchStatusLine(home, "codex")
+	status, err := statusLine(home, "codex")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -45,19 +45,19 @@ func TestSwitchKeepsDotaiFrameworkFields(t *testing.T) {
 		t.Fatal("status or config field mismatch")
 	}
 	mustWrite(t, filepath.Join(home, ".codex", "config.toml"), "model_provider = \"relay\"\nsandbox_mode = \"read-only\"\n\n[model_providers.relay]\nbase_url = \"https://proxy.example\"\n")
-	status, err = SwitchStatusLine(home, "codex")
-	if err != nil || !strings.Contains(status, "apikey") || !strings.Contains(status, "base changed") {
+	status, err = statusLine(home, "codex")
+	if err != nil || !strings.Contains(status, "apikey") || !strings.Contains(status, "base edited") {
 		t.Fatalf("framework edit status = %q %v", status, err)
 	}
 	mustWrite(t, filepath.Join(home, ".codex", "config.toml"), "model_provider = \"edited\"\nsandbox_mode = \"read-only\"\n")
-	status, err = SwitchStatusLine(home, "codex")
-	if err != nil || status != "current config: apikey (current config changed, base changed)" {
+	status, err = statusLine(home, "codex")
+	if err != nil || status != "current config: apikey (edited, base edited)" {
 		t.Fatalf("account edit status = %q %v", status, err)
 	}
 	mustWrite(t, filepath.Join(home, ".codex", "auth.json"), "chat-auth\n")
 	mustWrite(t, filepath.Join(home, ".codex", "config.toml"), "model_provider = \"openai\"\nsandbox_mode = \"read-only\"\n")
-	status, err = SwitchStatusLine(home, "codex")
-	if err != nil || !strings.Contains(status, "apikey") || !strings.Contains(status, "current config changed") {
+	status, err = statusLine(home, "codex")
+	if err != nil || !strings.Contains(status, "apikey") || !strings.Contains(status, "edited") {
 		t.Fatalf("content match status = %q %v", status, err)
 	}
 

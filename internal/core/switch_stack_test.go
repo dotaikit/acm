@@ -156,7 +156,6 @@ func TestStackRemoveCurrentConfig(t *testing.T) {
 			}
 			configPath := filepath.Join(live, "config.toml")
 			stackPath := filepath.Join(switchAppliedDir(home, "codex"), "stack.json")
-			activePath := filepath.Join(home, ".acm", "active.json")
 			before := string(mustRead(t, configPath))
 			name := "a"
 			switch scenario {
@@ -179,13 +178,12 @@ func TestStackRemoveCurrentConfig(t *testing.T) {
 			}
 			before = string(mustRead(t, configPath))
 			stack := string(mustRead(t, stackPath))
-			active := string(mustRead(t, activePath))
 			saved := string(mustRead(t, filepath.Join(configs, "a", "config.toml")))
 			_, err := SwitchRemove(home, "codex", name)
 			switch scenario {
 			case "config edit", "base edit":
 				var failure *SwitchFailure
-				if !errors.As(err, &failure) || failure.Code != 1 || !strings.Contains(failure.Text, "Save or restore") {
+				if !errors.As(err, &failure) || failure.Code != 1 || !strings.Contains(failure.Text, "Run 'acm config save ") {
 					t.Fatalf("remove error = %v", err)
 				}
 			case "write failure":
@@ -221,7 +219,7 @@ func TestStackRemoveCurrentConfig(t *testing.T) {
 					t.Fatalf("inactive config stat = %v", err)
 				}
 			}
-			for path, want := range map[string]string{configPath: before, stackPath: stack, activePath: active,
+			for path, want := range map[string]string{configPath: before, stackPath: stack,
 				filepath.Join(live, "auth.json"): "saved-auth\n", filepath.Join(configs, "a", "config.toml"): saved} {
 				if got := string(mustRead(t, path)); got != want {
 					t.Errorf("%s = %q, want %q", path, got, want)
@@ -315,7 +313,7 @@ func TestStackCustomFieldRemoval(t *testing.T) {
 			if scenario == "dirty" {
 				mustWrite(t, live, `{"ui":{"theme":"edited"}}`)
 				err := RemoveSwitchField(home, "claude", "settings.json", "ui.theme")
-				if err == nil || !strings.Contains(err.Error(), "Save or restore") {
+				if err == nil || !strings.Contains(err.Error(), "Run 'acm config save ") {
 					t.Fatalf("remove dirty field = %v", err)
 				}
 				if got := string(mustRead(t, stackPath)); got != before {
@@ -406,8 +404,8 @@ func TestStackSwitchOverlaysSetFieldsAndRestoresBase(t *testing.T) {
 		t.Fatalf("overlay = %q", live)
 	}
 	mustWrite(t, filepath.Join(home, ".codex", "config.toml"), "model = \"used\"\nsandbox_mode = \"workspace-write\"\n")
-	status, err := SwitchStatusLine(home, "codex")
-	if err != nil || status != "current config: a (current config changed, base changed)" {
+	status, err := statusLine(home, "codex")
+	if err != nil || status != "current config: a (edited, base edited)" {
 		t.Fatalf("status = %q %v", status, err)
 	}
 	if _, err := SaveSwitch(home, "codex", "a", true, true); err != nil {
@@ -575,7 +573,7 @@ func TestStackCommandsSettleInterruptedSwitch(t *testing.T) {
 	entries := map[string]func(home string) error{
 		"diff":    func(home string) error { _, err := SwitchDiff(home, "claude", ""); return err },
 		"save":    func(home string) error { _, err := SaveSwitch(home, "claude", "", true, true); return err },
-		"status":  func(home string) error { _, err := SwitchStatusLine(home, "claude"); return err },
+		"status":  func(home string) error { _, err := statusLine(home, "claude"); return err },
 		"review":  func(home string) error { _, err := SwitchNeedsReview(home, "claude"); return err },
 		"restore": func(home string) error { _, err := RestoreSwitch(home, "claude", ""); return err },
 		"field": func(home string) error {
@@ -604,7 +602,7 @@ func TestStackCommandsSettleInterruptedSwitch(t *testing.T) {
 			if got := string(mustRead(t, draftA)); got != savedA {
 				t.Fatalf("draft a changed: %s", got)
 			}
-			if _, err := SaveSwitch(home, "claude", "a", true, true); err == nil || !strings.Contains(err.Error(), "this is not the current config") {
+			if _, err := SaveSwitch(home, "claude", "a", true, true); err == nil || !strings.Contains(err.Error(), "claude/a is not the current config") {
 				t.Fatalf("save a after settle = %v", err)
 			}
 		})
@@ -627,7 +625,7 @@ func TestStackInterruptedSwitchHasOneWayOut(t *testing.T) {
 		"diff":     func() error { _, err := SwitchDiff(home, "claude", ""); return err },
 		"save":     func() error { _, err := SaveSwitch(home, "claude", "", true, true); return err },
 		"save a":   func() error { _, err := SaveSwitch(home, "claude", "a", true, true); return err },
-		"status":   func() error { _, err := SwitchStatusLine(home, "claude"); return err },
+		"status":   func() error { _, err := statusLine(home, "claude"); return err },
 		"review":   func() error { _, err := SwitchNeedsReview(home, "claude"); return err },
 		"switch a": func() error { _, err := ApplySwitch(home, "claude", "a"); return err },
 		"switch b": func() error { _, err := ApplySwitch(home, "claude", "b"); return err },
@@ -643,9 +641,9 @@ func TestStackInterruptedSwitchHasOneWayOut(t *testing.T) {
 			t.Errorf("%s error = %v, want %q", name, err, want)
 		}
 	}
-	if overview, err := SwitchOverview(home); err != nil {
+	if overview, err := overviewText(home); err != nil {
 		t.Fatal(err)
-	} else if !strings.Contains(overview, "last switch did not finish (run acm switch restore claude)") && !strings.Contains(overview, "not installed") {
+	} else if !strings.Contains(overview, "last switch did not finish (run 'acm config discard claude')") && !strings.Contains(overview, "not installed") {
 		t.Fatalf("overview = %q", overview)
 	}
 	if got := string(mustRead(t, live)); got != edited {
@@ -679,7 +677,7 @@ func TestStackInterruptedSwitchHasOneWayOut(t *testing.T) {
 	if _, err := os.Stat(journalPath); !os.IsNotExist(err) {
 		t.Fatalf("journal left: %v", err)
 	}
-	if status, err := SwitchStatusLine(home, "claude"); err != nil || status != "current config: a" {
+	if status, err := statusLine(home, "claude"); err != nil || status != "current config: a" {
 		t.Fatalf("status = %q %v", status, err)
 	}
 	if _, err := ApplySwitch(home, "claude", "b"); err != nil {
@@ -734,7 +732,7 @@ func TestStackSwitchChecksEditsWhenCurrentConfigDeleted(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, err := ApplySwitch(home, "claude", "b")
-	if err == nil || !strings.Contains(err.Error(), "is gone") || !strings.Contains(err.Error(), "acm switch restore claude") {
+	if err == nil || !strings.Contains(err.Error(), "is gone") || !strings.Contains(err.Error(), "acm config discard claude") {
 		t.Fatalf("switch = %v", err)
 	}
 	if got := string(mustRead(t, live)); got != edited {
@@ -790,11 +788,21 @@ func TestStackAbsorbsSameAccountCredentialRefresh(t *testing.T) {
 		}
 		refreshed := `{"tokens":{"id_token":"` + user + `","account_id":"acc1","refresh_token":"RT2"}}`
 		mustWrite(t, filepath.Join(live, "auth.json"), refreshed)
-		if status, err := SwitchStatusLine(home, "codex"); err != nil || status != "current config: chat" {
+		if status, err := statusLine(home, "codex"); err != nil || status != "current config: chat" {
 			t.Fatalf("status = %q %v", status, err)
 		}
 		if got := string(mustRead(t, filepath.Join(configs, "chat", "auth.json"))); got != refreshed {
 			t.Fatalf("draft = %s", got)
+		}
+		// The record could not rebuild the refreshed file, so it was copied
+		// to the switch backups before the write-back.
+		copies, _ := filepath.Glob(filepath.Join(home, ".acm", "backups", "switch", "codex", "*", "auth.json"))
+		backedUp := false
+		for _, copy := range copies {
+			backedUp = backedUp || string(mustRead(t, copy)) == refreshed
+		}
+		if !backedUp {
+			t.Fatalf("refreshed credential was not backed up: %v", copies)
 		}
 		// A base edit still asks; discarding it keeps the refreshed token.
 		toml := filepath.Join(live, "config.toml")
@@ -823,7 +831,7 @@ func TestStackAbsorbsSameAccountCredentialRefresh(t *testing.T) {
 		}
 		// Another account is an unsaved edit and the draft keeps its account.
 		mustWrite(t, filepath.Join(live, "auth.json"), `{"tokens":{"account_id":"acc2","refresh_token":"X"}}`)
-		if status, err := SwitchStatusLine(home, "codex"); err != nil || status != "current config: chat (current config changed)" {
+		if status, err := statusLine(home, "codex"); err != nil || status != "current config: chat (edited)" {
 			t.Fatalf("other account status = %q %v", status, err)
 		}
 		if got := string(mustRead(t, filepath.Join(configs, "chat", "auth.json"))); got != rt3 {
@@ -842,14 +850,14 @@ func TestStackAbsorbsSameAccountCredentialRefresh(t *testing.T) {
 		}
 		refreshed := `{"access_token":"A2","refresh_token":"R1","id_token":"` + testJWT(`{"sub":"u1","iat":2}`) + `"}`
 		mustWrite(t, live, refreshed)
-		if status, err := SwitchStatusLine(home, "gemini"); err != nil || status != "current config: g" {
+		if status, err := statusLine(home, "gemini"); err != nil || status != "current config: g" {
 			t.Fatalf("status = %q %v", status, err)
 		}
 		if got := string(mustRead(t, filepath.Join(config, "oauth_creds.json"))); got != refreshed {
 			t.Fatalf("draft = %s", got)
 		}
 		mustWrite(t, live, `{"access_token":"B","id_token":"`+testJWT(`{"sub":"u2"}`)+`"}`)
-		if status, err := SwitchStatusLine(home, "gemini"); err != nil || status != "current config: g (current config changed)" {
+		if status, err := statusLine(home, "gemini"); err != nil || status != "current config: g (edited)" {
 			t.Fatalf("other account status = %q %v", status, err)
 		}
 	})
@@ -893,7 +901,7 @@ func TestStackFieldAddRejectsTrackedAndUnknownFields(t *testing.T) {
 		{"claude", "settings.json", "env", "overlaps"},
 		{"claude", "settings.json", "env.ANTHROPIC_BASE_URL", "already tracked"},
 		{"claude", "settings.json", "model.name", "overlaps"},
-		{"claude", "nosuch.json", "foo", "is not an account file for claude"},
+		{"claude", "nosuch.json", "foo", "is not a tracked file for claude"},
 		{"codex", "config.toml", "model_reasoning_effort", "already tracked"},
 		{"grok", "config.toml", "foo", "already tracked"},
 		{"gemini", "settings.json", "security", "overlaps"},
@@ -1198,7 +1206,7 @@ func TestStackAdoptsLegacyActiveRecord(t *testing.T) {
 		if strings.Contains(live, "relay-chat") || !strings.Contains(live, `"theme":"dark"`) {
 			t.Fatalf("settings.json = %s", live)
 		}
-		if status, err := SwitchStatusLine(home, "claude"); err != nil || status != "current config: relay" {
+		if status, err := statusLine(home, "claude"); err != nil || status != "current config: relay" {
 			t.Fatalf("status = %q, %v", status, err)
 		}
 	})
@@ -1225,7 +1233,7 @@ func TestStackAdoptsLegacyActiveRecord(t *testing.T) {
 		if err := os.Symlink("1.0.0", link); err != nil {
 			t.Fatal(err)
 		}
-		if overview, err := SwitchOverview(home); err != nil {
+		if overview, err := overviewText(home); err != nil {
 			t.Fatalf("overview = %v", err)
 		} else if !strings.Contains(overview, "gone") {
 			t.Fatalf("overview = %q", overview)
@@ -1241,7 +1249,7 @@ func TestStackFinishesSwitchStoppedBetweenFiles(t *testing.T) {
 	chatgptAuth := string(mustRead(t, auth))
 	// Only config.toml was written when the switch stopped.
 	mustWrite(t, auth, apikeyAuth)
-	if status, err := SwitchStatusLine(home, "codex"); err != nil || status != "current config: chatgpt" {
+	if status, err := statusLine(home, "codex"); err != nil || status != "current config: chatgpt" {
 		t.Fatalf("status = %q, %v", status, err)
 	}
 	if got := string(mustRead(t, auth)); got != chatgptAuth {
@@ -1295,7 +1303,7 @@ func TestOverviewIsolatesOneClient(t *testing.T) {
 	mustWrite(t, filepath.Join(home, ".acm", "configs", "claude", "relay", "settings.json"), "{\"model\":\"opus\"}\n")
 	mustWrite(t, filepath.Join(home, ".claude", "settings.json"), "{\"model\":\"opus\"}\n")
 	mustWrite(t, filepath.Join(switchAppliedDir(home, "codex"), "journal.json"), "{not json\n")
-	overview, err := SwitchOverview(home)
+	overview, err := overviewText(home)
 	if err != nil {
 		t.Fatalf("overview error = %v", err)
 	}
@@ -1526,7 +1534,7 @@ func TestRemovalJournalDoesNotBlockOnStagedDir(t *testing.T) {
 	if _, err := SwitchCreate(home, "codex", "k", "", "https://p.example/v1", "m", "sk-NEW"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := SwitchStatusLine(home, "codex"); err != nil {
+	if _, err := statusLine(home, "codex"); err != nil {
 		t.Fatal(err)
 	}
 	saved := string(mustRead(t, filepath.Join(dir, "auth.json")))
@@ -1546,7 +1554,7 @@ func TestRemovalJournalKeepsConfigAfterRecordCleared(t *testing.T) {
 	dir := plantRemovalJournal(t, home, "k")
 	mustWrite(t, filepath.Join(dir, "auth.json"), "{\"OPENAI_API_KEY\":\"sk-NEW\"}\n")
 	mustWrite(t, filepath.Join(dir, "config.toml"), "model = \"m\"\n")
-	if _, err := SwitchStatusLine(home, "codex"); err != nil {
+	if _, err := statusLine(home, "codex"); err != nil {
 		t.Fatal(err)
 	}
 	if saved := string(mustRead(t, filepath.Join(dir, "auth.json"))); !strings.Contains(saved, "sk-NEW") {
@@ -1563,7 +1571,7 @@ func TestRemovalJournalDoesNotDeleteRecreatedConfig(t *testing.T) {
 	if _, err := SwitchCreate(home, "codex", "k", "", "https://p.example/v1", "m", "sk-NEW"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := SwitchStatusLine(home, "codex"); err != nil {
+	if _, err := statusLine(home, "codex"); err != nil {
 		t.Fatal(err)
 	}
 	saved := string(mustRead(t, filepath.Join(dir, "auth.json")))
@@ -1600,8 +1608,8 @@ func TestRemoveAdoptedCurrentKeepsLiveAccount(t *testing.T) {
 	if got := string(mustRead(t, filepath.Join(home, ".codex", "config.toml"))); got != config {
 		t.Fatalf("config.toml =\n%s", got)
 	}
-	status, err := SwitchStatusLine(home, "codex")
-	if err != nil || !strings.Contains(status, "base changed") {
+	status, err := statusLine(home, "codex")
+	if err != nil || !strings.Contains(status, "detached") {
 		t.Fatalf("status = %q, %v", status, err)
 	}
 }
@@ -2114,7 +2122,7 @@ func TestRenameLeavesStoredSuccess(t *testing.T) {
 		t.Fatal(err)
 	}
 	metaPath := filepath.Join(home, ".acm", "configs", "codex", "work", "meta.json")
-	mustWrite(t, metaPath, "{\"description\":\"work log\",\"success\":\"→ 已切换到 work 模式（work log）\"}\n")
+	mustWrite(t, metaPath, "{\"description\":\"work log\",\"success\":\"-> 已切换到 work 模式（work log）\"}\n")
 	if _, err := ApplySwitch(home, "codex", "work"); err != nil {
 		t.Fatal(err)
 	}
@@ -2125,7 +2133,7 @@ func TestRenameLeavesStoredSuccess(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if meta.Description != "work log" || meta.Success != "→ 已切换到 work 模式（work log）" {
+	if meta.Description != "work log" || meta.Success != "-> 已切换到 work 模式（work log）" {
 		t.Fatalf("meta rewritten: %#v", meta)
 	}
 	spec := codexSwitchSpec()
@@ -2158,7 +2166,7 @@ func TestSwitchMoveRenamesConfig(t *testing.T) {
 		authBefore := string(mustRead(t, filepath.Join(live, "auth.json")))
 		modeBefore := string(mustRead(t, filepath.Join(live, ".mode")))
 		text, err := SwitchMove(home, "codex", "work", "desk")
-		if err != nil || text != "renamed codex/work desk" {
+		if err != nil || text != "renamed codex/work to desk" {
 			t.Fatalf("move = %q %v", text, err)
 		}
 		if _, err := os.Stat(filepath.Join(home, ".acm", "configs", "codex", "work")); !os.IsNotExist(err) {
@@ -2186,7 +2194,7 @@ func TestSwitchMoveRenamesConfig(t *testing.T) {
 		}
 		os.Remove(filepath.Join(home, ".acm", "active.json"))
 		mustWrite(t, filepath.Join(live, "config.toml"), "model = \"gpt-6\"\nsandbox_mode = \"workspace-write\"\n")
-		statusBefore, err := SwitchStatusLine(home, "codex")
+		statusBefore, err := statusLine(home, "codex")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -2194,7 +2202,7 @@ func TestSwitchMoveRenamesConfig(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		overviewBefore, err := SwitchOverview(home)
+		overviewBefore, err := overviewText(home)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -2203,7 +2211,7 @@ func TestSwitchMoveRenamesConfig(t *testing.T) {
 		if _, err := SwitchMove(home, "codex", "work", "desk"); err != nil {
 			t.Fatal(err)
 		}
-		statusAfter, err := SwitchStatusLine(home, "codex")
+		statusAfter, err := statusLine(home, "codex")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -2211,7 +2219,7 @@ func TestSwitchMoveRenamesConfig(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		overviewAfter, err := SwitchOverview(home)
+		overviewAfter, err := overviewText(home)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -2232,7 +2240,7 @@ func TestSwitchMoveRenamesConfig(t *testing.T) {
 			t.Fatalf("current = %s", stackCurrentName(home, "codex"))
 		}
 	})
-	t.Run("active.json follows current name", func(t *testing.T) {
+	t.Run("rename does not write active.json", func(t *testing.T) {
 		home := t.TempDir()
 		markTestClient(t, home, "claude")
 		mustWrite(t, filepath.Join(home, ".claude", "settings.json"), "{\"model\":\"opus\"}\n")
@@ -2245,8 +2253,11 @@ func TestSwitchMoveRenamesConfig(t *testing.T) {
 		if _, err := SwitchMove(home, "claude", "work", "desk"); err != nil {
 			t.Fatal(err)
 		}
-		if readActiveName(home, "claude") != "desk" {
-			t.Fatalf("active = %q", readActiveName(home, "claude"))
+		if _, err := os.Stat(filepath.Join(home, ".acm", "active.json")); !os.IsNotExist(err) {
+			t.Fatalf("active.json was written: %v", err)
+		}
+		if stackCurrentName(home, "claude") != "desk" {
+			t.Fatalf("current = %q", stackCurrentName(home, "claude"))
 		}
 		meta, err := readSwitchMeta(filepath.Join(home, ".acm", "configs", "claude", "desk", "meta.json"))
 		if err != nil || meta.Success != "" {
@@ -2284,12 +2295,9 @@ func TestSwitchMoveRejectsWithoutWriting(t *testing.T) {
 		text             string
 	}{
 		{"work", "other", "already exists"},
-		{"work", "field", "usage"},
-		{"work", "mv", "usage"},
-		{"work", "status", "usage"},
-		{"work", "../x", "usage"},
-		{"missing", "fresh", "not found"},
-		{"../x", "fresh", "usage"},
+		{"work", "../x", "invalid config name"},
+		{"missing", "fresh", "no codex config named \"missing\""},
+		{"../x", "fresh", "invalid config name"},
 	}
 	for _, c := range cases {
 		_, err := SwitchMove(home, "codex", c.oldName, c.newName)
@@ -2484,11 +2492,11 @@ func TestBrokenJournalNamesWayOut(t *testing.T) {
 		"restore": func() error { _, err := RestoreSwitch(home, "codex", ""); return err },
 	} {
 		err := run()
-		if err == nil || !strings.Contains(err.Error(), "mv "+journal) || !strings.Contains(err.Error(), "acm switch restore codex") || !strings.Contains(err.Error(), filepath.Join(home, ".acm", "backups", "switch", "codex")) {
+		if err == nil || !strings.Contains(err.Error(), "mv "+journal) || !strings.Contains(err.Error(), "acm config discard codex") || !strings.Contains(err.Error(), filepath.Join(home, ".acm", "backups", "switch", "codex")) {
 			t.Fatalf("%s: %v", name, err)
 		}
 	}
-	overview, err := SwitchOverview(home)
+	overview, err := overviewText(home)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -2542,8 +2550,8 @@ func TestRemovalRecoveryMarksDetached(t *testing.T) {
 		t.Fatal(err)
 	}
 	mustWrite(t, filepath.Join(switchAppliedDir(home, "codex"), "journal.json"), string(data)+"\n")
-	status, err := SwitchStatusLine(home, "codex")
-	if err != nil || !strings.Contains(status, "base changed") {
+	status, err := statusLine(home, "codex")
+	if err != nil || !strings.Contains(status, "detached") {
 		t.Fatalf("status = %q, %v", status, err)
 	}
 	if _, err := os.Stat(filepath.Join(switchAppliedDir(home, "codex"), "journal.json")); !os.IsNotExist(err) {

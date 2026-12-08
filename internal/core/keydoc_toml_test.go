@@ -280,7 +280,7 @@ func takeTOMLValue(text string) (string, string, error) {
 	return strings.TrimSpace(text), "", nil
 }
 
-// tomlLeavesForTest flattens a parsed document into path → value, with its own
+// tomlLeavesForTest flattens a parsed document into path -> value, with its own
 // walk so the check does not share code with checkTomlRender.
 func tomlLeavesForTest(t *testing.T, data []byte) map[string]any {
 	t.Helper()

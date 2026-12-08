@@ -97,7 +97,7 @@ func TestCodexNpmWrapperForwardsOtherCommands(t *testing.T) {
 		t.Fatal("upgrade reached the real npm")
 	}
 	acmLog, err := os.ReadFile(filepath.Join(logDir, "acm"))
-	if err != nil || !strings.Contains(string(acmLog), "npm-upgrade") || !strings.Contains(string(acmLog), "@openai/codex") {
+	if err != nil || !strings.Contains(string(acmLog), "__npm-guard") || !strings.Contains(string(acmLog), "@openai/codex") {
 		t.Fatalf("acm log = %q %v", acmLog, err)
 	}
 }

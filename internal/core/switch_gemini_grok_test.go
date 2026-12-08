@@ -37,18 +37,18 @@ func TestSwitchGeminiKeepsFrameworkAndReplacesAccount(t *testing.T) {
 	if err != nil || string(oauth) != "{\"refresh_token\":\"old\"}\n" {
 		t.Fatal("unset oauth file did not stay as base")
 	}
-	status, err := SwitchStatusLine(home, "gemini")
+	status, err := statusLine(home, "gemini")
 	if err != nil || status != "current config: apikey" {
 		t.Fatalf("status = %q %v", status, err)
 	}
 	mustWrite(t, filepath.Join(home, ".gemini", "settings.json"), strings.Replace(string(settings), "\"theme\": \"dark\"", "\"theme\": \"light\"", 1))
-	status, err = SwitchStatusLine(home, "gemini")
-	if err != nil || status != "current config: apikey (base changed)" {
+	status, err = statusLine(home, "gemini")
+	if err != nil || status != "current config: apikey (base edited)" {
 		t.Fatalf("framework status = %q %v", status, err)
 	}
 	mustWrite(t, filepath.Join(home, ".gemini", ".env"), "KEEP=1\n\nGEMINI_API_KEY=edited\nGOOGLE_CLOUD_PROJECT=proj\n")
-	status, err = SwitchStatusLine(home, "gemini")
-	if err != nil || status != "current config: apikey (current config changed, base changed)" {
+	status, err = statusLine(home, "gemini")
+	if err != nil || status != "current config: apikey (edited, base edited)" {
 		t.Fatalf("edited status = %q %v", status, err)
 	}
 }
@@ -79,13 +79,13 @@ func TestSwitchGrokKeepsPermissionAndReplacesAuth(t *testing.T) {
 	if err != nil || string(trust) != "keep\n" {
 		t.Fatal("trust store changed")
 	}
-	status, err := SwitchStatusLine(home, "grok")
+	status, err := statusLine(home, "grok")
 	if err != nil || status != "current config: oauth" {
 		t.Fatalf("status = %q %v", status, err)
 	}
 	mustWrite(t, filepath.Join(home, ".grok", "config.toml"), strings.Replace(string(config), "allow = [\"Bash\"]", "allow = [\"Read\"]", 1))
-	status, err = SwitchStatusLine(home, "grok")
-	if err != nil || status != "current config: oauth (base changed)" {
+	status, err = statusLine(home, "grok")
+	if err != nil || status != "current config: oauth (base edited)" {
 		t.Fatalf("framework status = %q %v", status, err)
 	}
 	if _, err := RestoreSwitch(home, "grok", "oauth"); err != nil {

@@ -53,7 +53,7 @@ func ClientPrompt(home, id string) (message string, refresh bool, err error) {
 
 func unpinnedClientVersion(home, id string) (string, error) {
 	if _, ok := knownManagedClient(id); !ok {
-		return "", &SwitchFailure{Code: 2, Text: "usage: acm client prompt <codex|claude|gemini|grok>"}
+		return "", unknownClient(id)
 	}
 	pin := readNoticeFile(pinPath(home, id), updatePinLimit)
 	if validNoticeVersion(strings.TrimSpace(string(pin))) {

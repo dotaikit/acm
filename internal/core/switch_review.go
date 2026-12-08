@@ -1,7 +1,6 @@
 package core
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -23,15 +22,13 @@ type SwitchAction struct {
 	SaveWarnings []string
 }
 
-var errNoSelectedSwitchConfig = &SwitchFailure{Code: 1, Text: "error: no config was selected"}
+var errNoSelectedSwitchConfig = fail(1, "no current config is recorded for this client", nothingChanged, "Run 'acm config use <client> <name>' first")
 
 func (e *SwitchAction) Error() string {
 	if e == nil {
 		return ""
 	}
 	switch e.Kind {
-	case "conflict":
-		return "The switch conflicts with the live files. Nothing was written."
 	case "edit":
 		return "The current config and the values in use differ. Nothing was written."
 	default:
@@ -45,15 +42,12 @@ func IsSwitchPrompt(err error) (*SwitchAction, bool) {
 }
 
 func (e *SwitchAction) ConflictText() string {
+	const header = "The values in use differ from this edit. Nothing was written."
 	if e == nil || len(e.Groups) == 0 {
-		return "The switch conflicts with the live files. Nothing was written."
+		return header
 	}
 	var b strings.Builder
-	if e.Kind == "edit" {
-		b.WriteString("The values in use differ from this edit. Nothing was written.\n")
-	} else {
-		b.WriteString("The switch conflicts with the live files. Nothing was written.\n")
-	}
+	b.WriteString(header + "\n")
 	labels := make([]changeRow, 0, len(e.Groups))
 	for _, group := range e.Groups {
 		labels = append(labels, changeRow{label: group.label(), file: group.File, key: group.Key})
@@ -123,6 +117,24 @@ func SwitchDiffCounts(home, client, name string) (text string, tracked, untracke
 		return "", 0, 0, lockErr
 	}
 	defer unlock()
+	return switchDiffCounts(home, client, name)
+}
+
+// ReadSwitchDiff is the diff text for 'acm config diff'. It does not wait
+// for another acm process: a held lock is a busy failure (IsBusy).
+func ReadSwitchDiff(home, client string) (string, error) {
+	unlock, lockErr := lockSwitchClientNow(home, client)
+	if lockErr != nil {
+		return "", lockErr
+	}
+	defer unlock()
+	text, _, _, err := switchDiffCounts(home, client, "")
+	return text, err
+}
+
+func switchDiffCounts(home, client, name string) (text string, tracked, untracked int, err error) {
+	{
+	}
 	spec, config, err := resolveSwitchTarget(home, client, name)
 	if err != nil {
 		return "", 0, 0, err
@@ -146,6 +158,84 @@ func SwitchDiffCounts(home, client, name string) (text string, tracked, untracke
 	return text, len(trackedChanges), len(untrackedChanges), nil
 }
 
+// FieldChange is one unsaved change. From and To are display values:
+// secrets show as "changed", never their value.
+type FieldChange struct {
+	File   string
+	Key    string
+	Label  string
+	From   string
+	To     string
+	Secret bool
+}
+
+// ConfigDiff is the unsaved state of a client's live files.
+type ConfigDiff struct {
+	Client        string
+	Config        string
+	ConfigChanges []FieldChange
+	BaseChanges   []FieldChange
+	Warnings      []string
+}
+
+// SwitchDiffDetail reads the unsaved changes of a client's current config.
+// It does not wait for another acm process (IsBusy).
+func SwitchDiffDetail(home, client string) (ConfigDiff, error) {
+	unlock, lockErr := lockSwitchClientNow(home, client)
+	if lockErr != nil {
+		return ConfigDiff{}, lockErr
+	}
+	defer unlock()
+	spec, config, err := resolveSwitchTarget(home, client, "")
+	if err != nil {
+		return ConfigDiff{}, err
+	}
+	state, err := requireAppliedStack(home, spec.id, config.Name)
+	if err != nil {
+		return ConfigDiff{}, err
+	}
+	trackedChanges, untrackedChanges, err := stackPending(home, spec, state, config)
+	if err != nil {
+		return ConfigDiff{}, err
+	}
+	warnings, err := stackSaveWarnings(spec, config, trackedChanges)
+	if err != nil {
+		return ConfigDiff{}, err
+	}
+	return ConfigDiff{
+		Client:        spec.id,
+		Config:        config.Name,
+		ConfigChanges: fieldChanges(trackedChanges),
+		BaseChanges:   fieldChanges(untrackedChanges),
+		Warnings:      warnings,
+	}, nil
+}
+
+// NoSelectedConfig reports the error a diff returns for a client with no
+// current config.
+func NoSelectedConfig(err error) bool {
+	return errors.Is(err, errNoSelectedSwitchConfig)
+}
+
+func fieldChanges(changes []accountChange) []FieldChange {
+	out := make([]FieldChange, 0, len(changes))
+	for _, change := range changes {
+		from := change.displayValue(change.From)
+		if change.Untracked && change.Key != opaqueKey {
+			from = ""
+		}
+		out = append(out, FieldChange{
+			File:   change.File,
+			Key:    change.Key,
+			Label:  change.label(),
+			From:   from,
+			To:     change.displayValue(change.To),
+			Secret: change.Secret,
+		})
+	}
+	return out
+}
+
 func SwitchNeedsReview(home, client string) (bool, error) {
 	unlock, lockErr := lockSwitchClient(home, client)
 	if lockErr != nil {
@@ -160,9 +250,6 @@ func SwitchNeedsReview(home, client string) (bool, error) {
 		return false, err
 	}
 	name := stackCurrentName(home, spec.id)
-	if name == "" {
-		name = readActiveName(home, spec.id)
-	}
 	if name == "" {
 		return false, nil
 	}
@@ -183,17 +270,11 @@ func SwitchNeedsReview(home, client string) (bool, error) {
 
 func resolveSwitchClient(home, client string) (switchClientSpec, error) {
 	if client == "" {
-		active := readActiveMap(home)
-		if len(active) != 1 {
-			return switchClientSpec{}, errNoSelectedSwitchConfig
-		}
-		for id := range active {
-			client = id
-		}
+		return switchClientSpec{}, errNoSelectedSwitchConfig
 	}
 	spec, ok := switchSpec(client)
 	if !ok {
-		return switchClientSpec{}, switchUsageFailure(client)
+		return switchClientSpec{}, unknownClient(client)
 	}
 	return spec, nil
 }
@@ -214,42 +295,21 @@ func resolveSwitchName(home string, spec switchClientSpec, name string) (switchC
 		name = stackCurrentName(home, spec.id)
 	}
 	if name == "" {
-		name = readActiveName(home, spec.id)
-	}
-	if name == "" {
 		return switchClientSpec{}, SwitchConfig{}, errNoSelectedSwitchConfig
 	}
-	if ignoredSwitchConfigName(name) || ValidateScopedName("config", name) != nil {
-		return switchClientSpec{}, SwitchConfig{}, &SwitchFailure{Code: 2, Text: switchReviewUsage()}
+	if ValidateScopedName("config", name) != nil {
+		return switchClientSpec{}, SwitchConfig{}, invalidConfigName(name)
 	}
 	config, ok := findSwitchConfig(home, spec, name)
 	if !ok {
-		return switchClientSpec{}, SwitchConfig{}, &SwitchFailure{Code: 1, Text: "error: config file not found: " + switchConfigDir(home, spec.id, name)}
+		return switchClientSpec{}, SwitchConfig{}, missingConfig(spec.id, name)
 	}
 	return spec, config, nil
 }
 
 func isUnfinishedSwitch(err error) bool {
 	var failure *SwitchFailure
-	return errors.As(err, &failure) && strings.HasPrefix(failure.Text, "error: the last switch did not finish")
-}
-
-func switchReviewUsage() string {
-	return "usage: acm switch <diff|apply|restore> [<" + strings.Join(SwitchClientIDs(), "|") + "> [name]]"
-}
-
-func readActiveMap(home string) map[string]string {
-	active := map[string]string{}
-	data, err := os.ReadFile(filepath.Join(home, ".acm", switchActiveFile))
-	if err != nil || json.Unmarshal(data, &active) != nil || active == nil {
-		return map[string]string{}
-	}
-	for key, value := range active {
-		if strings.TrimSpace(value) == "" {
-			delete(active, key)
-		}
-	}
-	return active
+	return errors.As(err, &failure) && strings.HasPrefix(failure.Text, "the last switch did not finish")
 }
 
 func SaveSwitch(home, client, name string, tracked, untracked bool) (string, error) {
@@ -263,7 +323,7 @@ func SaveSwitch(home, client, name string, tracked, untracked bool) (string, err
 		return "", err
 	}
 	if !tracked && !untracked {
-		return "", &SwitchFailure{Code: 2, Text: "error: no change was accepted"}
+		return "", fail(2, "no change was chosen", nothingChanged, "Run again and choose the tracked changes, the untracked ones, or both")
 	}
 	if err := stackSave(home, spec, config, tracked, untracked); err != nil {
 		return "", err
@@ -308,7 +368,7 @@ func RestorePreview(home, client, name string) (string, error) {
 		return nothingToRestore, nil
 	}
 	var b strings.Builder
-	fmt.Fprintf(&b, "Restore %s/%s. These live changes will be discarded (current value → restored):\n", spec.id, config.Name)
+	fmt.Fprintf(&b, "Restore %s/%s. These live changes will be discarded (current value -> restored):\n", spec.id, config.Name)
 	for _, line := range changeLines(lost) {
 		b.WriteString("  " + line + "\n")
 	}
@@ -319,7 +379,7 @@ func RestorePreview(home, client, name string) (string, error) {
 func unfinishedRestorePreview(home string, spec switchClientSpec, name string, journal stackJournal) (string, error) {
 	current := stackCurrentName(home, spec.id)
 	if name != "" && name != current {
-		return "", &SwitchFailure{Code: 1, Text: "error: this is not the current config"}
+		return "", notCurrentConfig(spec.id, name)
 	}
 	target := spec.id
 	if current != "" {
@@ -362,7 +422,7 @@ func RestoreSwitch(home, client, name string) (string, error) {
 		if err != nil {
 			return "", err
 		}
-		return noteBackup("restored "+spec.id+" to the state before the last switch", backup), nil
+		return noteBackup("discarded the unfinished switch of "+spec.id+"; the live files are back to the state before it", backup), nil
 	}
 	preview, err := RestorePreview(home, spec.id, name)
 	if err != nil {
@@ -379,7 +439,7 @@ func RestoreSwitch(home, client, name string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return noteBackup("restored "+spec.id+"/"+config.Name, backup), nil
+	return noteBackup("discarded changes to "+spec.id+"/"+config.Name, backup), nil
 }
 
 func resolveRestoreClient(home, client string) (switchClientSpec, error) {
@@ -430,11 +490,11 @@ func FinishSwitch(home, client, name string, choices map[string]bool) (string, e
 	defer unlock()
 	spec, ok := switchSpec(client)
 	if !ok {
-		return "", switchUsageFailure(client)
+		return "", unknownClient(client)
 	}
 	config, ok := findSwitchConfig(home, spec, name)
 	if !ok {
-		return "", &SwitchFailure{Code: 1, Text: "error: config file not found: " + switchConfigDir(home, spec.id, name)}
+		return "", missingConfig(spec.id, name)
 	}
 	return applyResolvedSwitch(home, spec, config, choices, true)
 }
@@ -460,7 +520,7 @@ func applyCodexResolved(home string, spec switchClientSpec, config SwitchConfig,
 		source := filepath.Join(config.Dir, file)
 		if _, err := os.Stat(source); err != nil {
 			if errors.Is(err, os.ErrNotExist) {
-				return "", &SwitchFailure{Code: 1, Text: "error: config file not found: " + source}
+				return "", savedFileMissing(source)
 			}
 			return "", err
 		}

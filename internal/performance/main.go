@@ -101,20 +101,24 @@ func run() {
 	// With only Codex active, the argument-free diff has an unambiguous target.
 	installFixture(acm, clients[0], 2)
 	restore := editLiveModel(acm, clients[0], "a-model")
-	measure("switch diff", fixtureReadBudget, func() time.Duration {
-		return acm.run("switch diff", "", nil, 0, []string{"live-model"}, "switch", "diff")
+	measure("config diff", fixtureReadBudget, func() time.Duration {
+		return acm.run("config diff", "", nil, 0, []string{"live-model"}, "config", "diff")
 	})
 	restore()
 	for _, c := range clients[1:] {
 		installFixture(acm, c, 2)
 	}
-	measure("list", fixtureReadBudget, func() time.Duration {
-		return acm.run("list", "", nil, 0, []string{"codex", "claude", "gemini", "grok"}, "list")
+	measure("config list", fixtureReadBudget, func() time.Duration {
+		return acm.run("config list", "", nil, 0, []string{"codex", "claude", "gemini", "grok"}, "config", "list")
 	})
 	for _, c := range clients {
 		measureClient(acm, missing, c)
 	}
 	measurePopulated(populated)
+	// The fixtures were installed in-process, so the shims carry this
+	// driver's version line. The binary under test rewrites them once, as
+	// it would after 'acm upgrade', before the launches are timed.
+	acm.run("refresh shims", "", nil, 0, nil, "__refresh-shims")
 	measureShims(acm, root)
 	measureUpgrade(acm, root)
 }
@@ -129,10 +133,14 @@ func installFixture(acm cli, c client, count int) {
 	for i := 0; i < count; i++ {
 		account := fixtureAccount(i)
 		acm.run(c.id+" setup", "fixture-input-"+account+"\n", nil, 0, []string{"created " + c.id + "/" + account},
-			"switch", "create", c.id, account, "--model", account+"-model")
+			"config", "create", c.id, account, "--model", account+"-model", "--api-key-stdin")
 	}
 	switchTo(acm, c, "a")
 	addLiveFramework(acm, c)
+	// The framework field is a live edit the record has not seen. Saving it
+	// to the base lets later switches run without the unsaved-edits prompt
+	// and keeps the field live across switches.
+	acm.run(c.id+" setup base", "", nil, 0, nil, "config", "save", c.id, "--to", "base", "--yes")
 	verifyAccount(acm, c, "a", true)
 }
 
@@ -143,12 +151,12 @@ func fixtureAccount(i int) string {
 	case 1:
 		return "b"
 	default:
-		return fmt.Sprintf("account-%02d", i)
+		return fmt.Sprintf("config-%02d", i)
 	}
 }
 
 func switchTo(acm cli, c client, name string) time.Duration {
-	return acm.run(c.id+" switch", "", nil, 0, []string{"Switched to " + name}, "switch", c.id, name)
+	return acm.run(c.id+" config use", "", nil, 0, []string{"Switched to " + name}, "config", "use", c.id, name)
 }
 
 func addLiveFramework(acm cli, c client) {
@@ -170,12 +178,14 @@ func verifyAccount(acm cli, c client, name string, live bool) {
 	root := filepath.Join(acm.home, ".acm", "configs", c.id, name)
 	model := name + "-model"
 	if live {
-		data, err := os.ReadFile(filepath.Join(acm.home, ".acm", "active.json"))
+		data, err := os.ReadFile(filepath.Join(acm.home, ".acm", "applied", c.id, "stack.json"))
 		must(err)
-		var active map[string]string
-		must(json.Unmarshal(data, &active))
-		if active[c.id] != name {
-			panic(c.id + " active account mismatch")
+		var record struct {
+			Name string `json:"name"`
+		}
+		must(json.Unmarshal(data, &record))
+		if record.Name != name {
+			panic(c.id + " current config mismatch")
 		}
 		root = filepath.Join(acm.home, filepath.Dir(c.modelFile))
 	} else if name == "created" {
@@ -194,7 +204,7 @@ func verifyAccount(acm cli, c client, name string, live bool) {
 	key, err := os.ReadFile(filepath.Join(root, c.keyFile))
 	must(err)
 	if !strings.Contains(string(key), c.credentialField+`"fixture-input-`+name+`"`) {
-		panic(c.id + " account credential field mismatch")
+		panic(c.id + " config credential field mismatch")
 	}
 }
 
@@ -221,48 +231,61 @@ func measurePopulated(acm cli) {
 			switchTo(acm, c, name)
 			verifyAccount(acm, c, name, true)
 		}
-		backups, err := os.ReadDir(filepath.Join(acm.home, ".acm", "backups", "switch", c.id))
+		// Switches over files that match the record write no backup, so
+		// the history of earlier discards is seeded up to the 20 kept.
+		root := filepath.Join(acm.home, ".acm", "backups", "switch", c.id)
+		for i := 0; i < 20; i++ {
+			dir := filepath.Join(root, fmt.Sprintf("20200101T0000%02d.000000000Z", i))
+			must(os.MkdirAll(dir, 0o700))
+			must(os.WriteFile(filepath.Join(dir, "seed"), []byte("history\n"), 0o600))
+		}
+		backups, err := os.ReadDir(root)
 		must(err)
-		if len(backups) < 19 {
+		if len(backups) < 20 {
 			panic(c.id + " populated fixture lacks switch history")
 		}
 	}
-	measure("populated list", fixtureReadBudget, func() time.Duration {
-		return acm.run("populated list", "", nil, 0, []string{"codex", "claude", "gemini", "grok", "account-19"}, "list")
+	measure("populated config list", fixtureReadBudget, func() time.Duration {
+		return acm.run("populated config list", "", nil, 0, []string{"codex", "claude", "gemini", "grok", "config-19"}, "config", "list")
 	})
 	for _, c := range clients {
-		restore := editLiveModel(acm, c, "account-19-model")
-		label := "populated " + c.id + " diff"
+		restore := editLiveModel(acm, c, "config-19-model")
+		// account-19 is the current config here, so the client diff covers it.
+		label := "populated " + c.id + " config diff"
 		measure(label, fixtureReadBudget, func() time.Duration {
-			return acm.run(label, "", nil, 0, []string{"live-model"}, "switch", "diff", c.id, "account-19")
+			return acm.run(label, "", nil, 0, []string{"live-model"}, "config", "diff", c.id)
 		})
 		restore()
-		measureSwitch(acm, c, "populated "+c.id+" switch", "account-19", "a")
+		measureSwitch(acm, c, "populated "+c.id+" config use", "config-19", "a")
 	}
 }
 
 func measureClient(acm, missing cli, c client) {
-	measure(c.id+" show", fixtureReadBudget, func() time.Duration {
-		return acm.run(c.id+" show", "", nil, 0, []string{"a-model"}, "switch", c.id, "show")
+	// installFixture leaves "a" current.
+	measure(c.id+" config show", fixtureReadBudget, func() time.Duration {
+		return acm.run(c.id+" config show", "", nil, 0, []string{"a-model"}, "config", "show", c.id, "a")
 	})
-	account := measureSwitch(acm, c, c.id+" switch", "a", "b")
+	account := measureSwitch(acm, c, c.id+" config use", "a", "b")
 	next := "a"
 	if account == "a" {
 		next = "b"
 	}
 	restore := editLiveModel(acm, c, account+"-model")
 	before := treeDigest(acm.home)
-	measure(c.id+" conflict", fixtureWriteBudget, func() time.Duration {
-		duration := acm.run(c.id+" conflict", "", nil, 0, []string{"The switch conflicts with the live files", "Cancelled"}, "switch", c.id, next)
+	// An unsaved live edit stops a non-interactive switch: it exits 2 and
+	// names the flags that answer the save-or-discard prompt.
+	// Without an answer the command cancels, exits 1, and writes nothing.
+	measure(c.id+" unsaved edits", fixtureWriteBudget, func() time.Duration {
+		duration := acm.run(c.id+" unsaved edits", "", nil, 2, []string{"has unsaved changes", "--save or --discard", "Nothing was changed"}, "config", "use", c.id, next)
 		if treeDigest(acm.home) != before {
-			panic(c.id + " conflict changed the fixture HOME")
+			panic(c.id + " cancelled switch changed the fixture HOME")
 		}
 		return duration
 	})
 	restore()
 
 	created := filepath.Join(acm.home, ".acm", "configs", c.id, "created")
-	args := []string{"switch", "create", c.id, "created", "--model", "fixture-model"}
+	args := []string{"config", "create", c.id, "created", "--model", "fixture-model", "--api-key-stdin"}
 	measure(c.id+" create", fixtureWriteBudget, func() time.Duration {
 		duration := acm.run(c.id+" create", "fixture-input-created\n", nil, 0, []string{"created " + c.id + "/created"}, args...)
 		verifyAccount(acm, c, "created", false)

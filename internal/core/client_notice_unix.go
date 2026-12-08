@@ -33,7 +33,7 @@ func StartClientNoticeRefresh(home, id string) {
 	if err != nil {
 		return
 	}
-	command := exec.Command(executable, "client", "__refresh-notice", id)
+	command := exec.Command(executable, "__refresh-notice", id)
 	if startClientNoticeRefresh(home, id, command) {
 		go func() { _ = command.Wait() }()
 	}

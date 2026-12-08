@@ -101,7 +101,7 @@ func measureUpgrade(acm cli, root string) {
 		return result.duration
 	})
 	stall.Store("HTTP status")
-	const retry = "Check the network connection, then retry acm upgrade."
+	const retry = "Check the network connection, then retry 'acm upgrade'."
 	assertFailure(acm.execute("", env, "upgrade", "--yes"), "upgrade HTTP status", "download failed (archive): HTTP status 502", retry)
 
 	for _, probe := range []struct {

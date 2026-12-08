@@ -4,12 +4,12 @@
 
 ## Project Overview
 
-acm (Agent Config Manager) is a Go CLI that installs agent clients (Codex, Claude Code, Gemini, Grok) and switches saved accounts by overlaying them on each client's config directory.
+acm is a Go CLI that installs clients (Codex, Claude Code, Gemini, Grok) and switches saved configs by overlaying them on each client's config directory.
 
 ## Rules
 
 - All user-facing output, docs, code comments, and commit messages are in English.
-- Never put personal data in the repository: real account names, relay or provider names, endpoints, hostnames, hardware details, usernames, or keys. Tests and docs use neutral placeholders such as `work`, `relay`, and `relay.example`.
+- Never put personal data in the repository: real config names, relay or provider names, endpoints, hostnames, hardware details, usernames, or keys. Tests and docs use neutral placeholders such as `work`, `relay`, and `relay.example`.
 - Tests must not run real clients or touch the real `~/.acm` or client directories.
 
 ## Git Workflow

@@ -97,11 +97,11 @@ func TestUpgradeDownloadBounds(t *testing.T) {
 			invoked := time.Now()
 			code := RunWithOptions([]string{"upgrade", "--yes"}, &stdout, &stderr, fixtureUpgradeOptions(home, server.URL))
 			elapsed := time.Since(invoked)
-			next := "Check the network connection, then retry acm upgrade."
+			next := "Check the network connection, then retry 'acm upgrade'."
 			if test.name == "binary oversize" {
 				next = "The release files may be invalid. Report the failure before attempting another installation."
 			}
-			want := "acm: " + test.message + ". Current version kept. " + next + "\n"
+			want := "acm: error: " + test.message + ". Current version kept. " + next + "\n"
 			if code != 1 || elapsed < test.min || elapsed > test.max || stderr.String() != want {
 				t.Fatalf("exit %d after %s, stderr %q", code, elapsed, stderr.String())
 			}
@@ -224,8 +224,8 @@ func TestUpgradeQueryExitWithBlockedStderr(t *testing.T) {
 			}
 			if !blocked {
 				const want = "acm: checking the published version…\n" +
-					"acm: release query failed: fetch releases: request timed out (query deadline exceeded (10s)). " +
-					"Current version kept. Check the network connection, then retry acm upgrade.\n"
+					"acm: error: release query failed: fetch releases: request timed out (query deadline exceeded (10s)). " +
+					"Current version kept. Check the network connection, then retry 'acm upgrade'.\n"
 				if stderr.String() != want {
 					t.Fatalf("stderr = %q", stderr.String())
 				}

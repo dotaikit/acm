@@ -36,7 +36,7 @@ func TestSwitchShowHidesSecrets(t *testing.T) {
 		{"claude", "relay", []string{"login: api", "endpoint: https://relay.example", "model: claude-test", "key: set"}, "sk-claude-secret"},
 		{"gemini", "studio", []string{"login: api", "endpoint: https://gemini.example", "model: gemini-2.5-flash", "key: set"}, "sk-gemini-secret"},
 		{"grok", "build", []string{"login: api", "endpoint: https://api.example", "model: grok-4.7", "key: set"}, "sk-grok-secret"},
-		{"codex", "chatgpt", []string{"login: chatgpt", "account: acc", "key: not set", "credentials: set", "description: ChatGPT 账号"}, "refresh-secret"},
+		{"codex", "chatgpt", []string{"login: chatgpt", "identity: acc", "key: not set", "credentials: set", "description: ChatGPT 账号"}, "refresh-secret"},
 	}
 	for _, item := range cases {
 		text, err := SwitchShow(home, item.client, item.name)
@@ -54,10 +54,6 @@ func TestSwitchShowHidesSecrets(t *testing.T) {
 	}
 	if _, err := ApplySwitch(home, "codex", "proxy"); err != nil {
 		t.Fatal(err)
-	}
-	live, err := SwitchShow(home, "codex", "")
-	if err != nil || !strings.Contains(live, "current: proxy") || !strings.Contains(live, "description: proxy api") || strings.Contains(live, "sk-codex-secret") {
-		t.Fatalf("live show = %q %v", live, err)
 	}
 	saved, err := SwitchShow(home, "codex", "proxy")
 	if err != nil || !strings.Contains(saved, "current: yes") {
@@ -110,7 +106,7 @@ func TestSwitchEditUpdatesSavedAndCurrentAccount(t *testing.T) {
 		t.Fatal(err)
 	}
 	text, err = ApplySwitchEdit(home, "claude", "relay", SwitchEdit{Model: stringPtr("claude-test")})
-	if err != nil || !strings.Contains(text, "Run acm switch claude relay") {
+	if err != nil || !strings.Contains(text, "Run 'acm config use claude relay'") {
 		t.Fatalf("edit other = %q %v", text, err)
 	}
 	after, err := os.ReadFile(filepath.Join(home, ".claude", "settings.json"))
@@ -181,8 +177,11 @@ func TestSwitchEditRejectsLoginChanges(t *testing.T) {
 	if err != nil || !strings.Contains(string(editedSettings), "gemini-2.5-flash") {
 		t.Fatal("gemini edit settings field mismatch")
 	}
-	if _, err := SwitchCreate(home, "codex", "show", "", "", "", "sk"); err == nil {
-		t.Fatal("reserved name succeeded")
+	if _, err := SwitchCreate(home, "codex", "show", "", "", "", "sk"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := SwitchCreate(home, "codex", ".hidden", "", "", "", "sk"); err == nil {
+		t.Fatal("name starting with a dot succeeded")
 	}
 }
 
@@ -233,11 +232,11 @@ func TestInvalidJSONNamesTheFile(t *testing.T) {
 	}
 	broken := "{ \"model\": \"opus\", \"theme\": \"dark\", }\n"
 	mustWrite(t, live, broken)
-	_, err := SwitchStatusLine(home, "claude")
+	_, err := statusLine(home, "claude")
 	if err == nil || !strings.Contains(err.Error(), live) {
 		t.Fatalf("status error = %v", err)
 	}
-	overview, err := SwitchOverview(home)
+	overview, err := overviewText(home)
 	if err != nil {
 		t.Fatal(err)
 	}

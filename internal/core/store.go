@@ -29,6 +29,34 @@ func Doctor(home string) ([]DoctorCheck, error) {
 	return checks, nil
 }
 
+// ClientBinaries is the command name of each managed client, in list order.
+func ClientBinaries() []string {
+	var out []string
+	for _, spec := range managedClientSpecs() {
+		out = append(out, spec.Binary)
+	}
+	return out
+}
+
+// DoctorAliases turns a shell alias probe into doctor rows: one row per
+// client binary, "warning" when an alias of that name would run instead of
+// the acm shim. A failed probe (timeout, unsupported shell) is one
+// "skipped" row.
+func DoctorAliases(aliases map[string]string, probeErr error) []DoctorCheck {
+	if probeErr != nil {
+		return []DoctorCheck{{Name: "shell aliases", Status: "skipped", Message: probeErr.Error()}}
+	}
+	var checks []DoctorCheck
+	for _, binary := range ClientBinaries() {
+		if alias := aliases[binary]; alias != "" {
+			checks = append(checks, DoctorCheck{Name: binary + " alias", Status: "warning", Message: "alias for " + alias + "; it runs instead of the acm shim"})
+			continue
+		}
+		checks = append(checks, DoctorCheck{Name: binary + " alias", Status: "ok", Message: "none"})
+	}
+	return checks
+}
+
 func readOptionalFile(path string) ([]byte, os.FileMode, error) {
 	perm := os.FileMode(0o600)
 	content, err := os.ReadFile(path)

@@ -38,15 +38,10 @@ type SwitchConfig struct {
 }
 
 type switchClientSpec struct {
-	id          string
-	liveDir     string
-	files       []string
-	order       []string
-	nameWidth   int
-	statusName  string
-	missingLine string
-	promptVerb  string
-	promptTail  string
+	id      string
+	liveDir string
+	files   []string
+	order   []string
 }
 
 // switchMeta is the config's meta.json. Success is accepted from older
@@ -62,46 +57,18 @@ func switchClients() []switchClientSpec {
 
 func geminiSwitchSpec() switchClientSpec {
 	return switchClientSpec{
-		id:          "gemini",
-		liveDir:     ".gemini",
-		files:       []string{"settings.json", ".env", "oauth_creds.json"},
-		statusName:  "current config: ",
-		missingLine: "current config: not configured",
-		promptVerb:  "Choose a config",
-		promptTail:  ", Enter cancels",
+		id:      "gemini",
+		liveDir: ".gemini",
+		files:   []string{"settings.json", ".env", "oauth_creds.json"},
 	}
 }
 
 func grokSwitchSpec() switchClientSpec {
 	return switchClientSpec{
-		id:          "grok",
-		liveDir:     ".grok",
-		files:       []string{"auth.json", "config.toml"},
-		statusName:  "current config: ",
-		missingLine: "current config: not configured",
-		promptVerb:  "Choose a config",
-		promptTail:  ", Enter cancels",
+		id:      "grok",
+		liveDir: ".grok",
+		files:   []string{"auth.json", "config.toml"},
 	}
-}
-
-func switchCommandUsage() string {
-	return "usage: acm switch [" + strings.Join(SwitchClientIDs(), "|") + "|import|create|add|rm|show|edit|diff|apply|restore|field|mv]"
-}
-
-func switchMoveUsage() string {
-	return "usage: acm switch mv <" + strings.Join(SwitchClientIDs(), "|") + "> <old> <new>"
-}
-
-func switchCreateUsage() string {
-	return "usage: acm switch create <" + strings.Join(SwitchClientIDs(), "|") + "> <name> [--description <text>] [--endpoint <url>] [--model <name>]"
-}
-
-func switchAddUsage() string {
-	return "usage: acm switch add <" + strings.Join(SwitchClientIDs(), "|") + "> <name> [--description <text>] [--from <dir>]"
-}
-
-func switchRemoveUsage() string {
-	return "usage: acm switch rm <" + strings.Join(SwitchClientIDs(), "|") + "> <name>"
 }
 
 func optionalAccountFiles(id string) bool {
@@ -114,28 +81,18 @@ func jsonAccountFile(id, file string) bool {
 
 func codexSwitchSpec() switchClientSpec {
 	return switchClientSpec{
-		id:          "codex",
-		liveDir:     ".codex",
-		files:       []string{"auth.json", "config.toml"},
-		order:       []string{"apikey", "chatgpt"},
-		nameWidth:   9,
-		statusName:  "current config: ",
-		missingLine: "current config: not configured",
-		promptVerb:  "Choose a config",
-		promptTail:  "",
+		id:      "codex",
+		liveDir: ".codex",
+		files:   []string{"auth.json", "config.toml"},
+		order:   []string{"apikey", "chatgpt"},
 	}
 }
 
 func claudeSwitchSpec() switchClientSpec {
 	return switchClientSpec{
-		id:          "claude",
-		liveDir:     ".claude",
-		files:       []string{"settings.json"},
-		nameWidth:   10,
-		statusName:  "current config: ",
-		missingLine: "current config: not configured (settings.json is missing)",
-		promptVerb:  "Choose a config",
-		promptTail:  ", Enter cancels",
+		id:      "claude",
+		liveDir: ".claude",
+		files:   []string{"settings.json"},
 	}
 }
 
@@ -153,47 +110,12 @@ func SwitchClientIDs() []string {
 	return ids
 }
 
-func SwitchUsageNames(client string) []string {
-	spec, ok := switchSpec(client)
-	if !ok {
-		return nil
-	}
-	return append([]string(nil), spec.order...)
-}
-
 func SwitchConfigs(home, client string) ([]SwitchConfig, error) {
 	spec, ok := switchSpec(client)
 	if !ok {
-		return nil, switchUsageFailure(client)
+		return nil, unknownClient(client)
 	}
 	return listSwitchConfigs(home, spec)
-}
-
-func SwitchOverview(home string) (string, error) {
-	var lines []string
-	for _, spec := range switchClients() {
-		installed, err := ManagedClientInstalled(home, spec.id)
-		if err != nil {
-			lines = append(lines, spec.id+"\t"+switchListProblem(home, spec.id, err))
-			continue
-		}
-		if !installed {
-			lines = append(lines, spec.id+"\tnot installed")
-			continue
-		}
-		token, err := lockedSwitchToken(home, spec)
-		if isUnfinishedSwitch(err) {
-			token, err = "last switch did not finish (run acm switch restore "+spec.id+")", nil
-		}
-		if isLegacyConfigMissing(err) {
-			token, err = "config "+readLegacyName(home, spec.id)+" recorded by an older version is gone (run acm switch "+spec.id+")", nil
-		}
-		if err != nil {
-			token = switchListProblem(home, spec.id, err)
-		}
-		lines = append(lines, spec.id+"\t"+token)
-	}
-	return strings.Join(lines, "\n"), nil
 }
 
 func switchListProblem(home, client string, err error) string {
@@ -204,60 +126,10 @@ func switchListProblem(home, client string, err error) string {
 	return text
 }
 
-func SwitchStatusLine(home, client string) (string, error) {
-	unlock, lockErr := lockSwitchClient(home, client)
-	if lockErr != nil {
-		return "", lockErr
-	}
-	defer unlock()
-	spec, ok := switchSpec(client)
-	if !ok {
-		return "", switchUsageFailure(client)
-	}
-	return switchStatusLine(home, spec)
-}
-
-func SwitchPrompt(home, client string) (string, error) {
-	unlock, lockErr := lockSwitchClient(home, client)
-	if lockErr != nil {
-		return "", lockErr
-	}
-	defer unlock()
-	spec, ok := switchSpec(client)
-	if !ok {
-		return "", switchUsageFailure(client)
-	}
-	configs, err := listSwitchConfigs(home, spec)
-	if err != nil {
-		return "", err
-	}
-	if len(configs) == 0 {
-		return "", &SwitchFailure{Code: 1, Text: fmt.Sprintf("no %s config imported", spec.id)}
-	}
-	status, err := switchStatusLine(home, spec)
-	if err != nil {
-		return "", err
-	}
-	var b strings.Builder
-	fmt.Fprintf(&b, "%s\n\n", status)
-	numbers := make([]string, 0, len(configs))
-	for i, config := range configs {
-		numbers = append(numbers, fmt.Sprintf("%d", i+1))
-		label := fmt.Sprintf("  %d) %-*s", i+1, spec.nameWidth, config.Name)
-		if config.Description != "" {
-			label += " (" + config.Description + ")"
-		}
-		fmt.Fprintln(&b, label)
-	}
-	fmt.Fprintln(&b)
-	fmt.Fprintf(&b, "%s [%s%s]: ", spec.promptVerb, strings.Join(numbers, "/"), spec.promptTail)
-	return b.String(), nil
-}
-
 func SwitchSelect(home, client, choice string) (string, error) {
 	spec, ok := switchSpec(client)
 	if !ok {
-		return "", switchUsageFailure(client)
+		return "", unknownClient(client)
 	}
 	configs, err := listSwitchConfigs(home, spec)
 	if err != nil {
@@ -281,22 +153,6 @@ func SwitchCancelled(err error) bool {
 	return errors.Is(err, errSwitchCancelled)
 }
 
-func reservedSwitchName(name string) bool {
-	switch name {
-	case "status", "import", "add", "rm", "show", "edit", "create", "diff", "apply", "restore", "field", "mv":
-		return true
-	default:
-		return false
-	}
-}
-
-// ignoredSwitchConfigName reports a directory that is not a config. field and
-// mv joined the reserved list later; a directory that already uses one of
-// those names is still a config and can be switched, shown, or removed.
-func ignoredSwitchConfigName(name string) bool {
-	return reservedSwitchName(name) && name != "field" && name != "mv"
-}
-
 func SwitchAdd(home, client, name, description, fromDir string) (string, error) {
 	unlock, lockErr := lockSwitchClient(home, client)
 	if lockErr != nil {
@@ -305,17 +161,17 @@ func SwitchAdd(home, client, name, description, fromDir string) (string, error) 
 	defer unlock()
 	spec, ok := switchSpec(client)
 	if !ok {
-		return "", &SwitchFailure{Code: 2, Text: switchAddUsage()}
+		return "", unknownClient(client)
 	}
-	if err := ValidateScopedName("config", name); err != nil || reservedSwitchName(name) {
-		return "", &SwitchFailure{Code: 2, Text: switchAddUsage()}
+	if err := ValidateScopedName("config", name); err != nil {
+		return "", invalidConfigName(name)
 	}
 	if err := stackEnter(home, spec); err != nil {
 		return "", err
 	}
 	destDir := switchConfigDir(home, spec.id, name)
 	if _, err := os.Stat(destDir); err == nil {
-		return "", &SwitchFailure{Code: 1, Text: "error: config already exists: " + destDir}
+		return "", configExists(spec.id, name)
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return "", err
 	}
@@ -334,13 +190,13 @@ func SwitchAdd(home, client, name, description, fromDir string) (string, error) 
 				continue
 			}
 			if errors.Is(err, os.ErrNotExist) {
-				return "", &SwitchFailure{Code: 1, Text: "error: config file not found: " + path}
+				return "", fail(1, path+" was not found", nothingChanged, "Check the directory, or import from another one with --from <dir>")
 			}
 			return "", err
 		}
 		if jsonAccountFile(spec.id, file) {
 			if err := requireJSONObject(data); err != nil {
-				return "", &SwitchFailure{Code: 1, Text: fmt.Sprintf("error: %s must contain one JSON object", path)}
+				return "", fail(1, path+" must contain one JSON object", nothingChanged, "Fix the file, then retry")
 			}
 		}
 		if spec.id == "codex" && file == "config.toml" {
@@ -354,7 +210,7 @@ func SwitchAdd(home, client, name, description, fromDir string) (string, error) 
 		found++
 	}
 	if found == 0 {
-		return "", &SwitchFailure{Code: 1, Text: "error: config file not found: " + sourceDir}
+		return "", fail(1, "no "+spec.id+" config files were found in "+sourceDir, nothingChanged, "Check the directory, or import from another one with --from <dir>")
 	}
 	if err := os.MkdirAll(filepath.Dir(destDir), 0o700); err != nil {
 		return "", err
@@ -388,33 +244,45 @@ func SwitchAdd(home, client, name, description, fromDir string) (string, error) 
 	return fmt.Sprintf("added %s/%s", spec.id, name), nil
 }
 
+// SwitchRemove removes a saved config. The config directory is moved to
+// RemovedConfigDir, never deleted.
 func SwitchRemove(home, client, name string) (string, error) {
+	return SwitchRemoveAt(home, client, name, time.Now())
+}
+
+// SwitchRemoveAt is SwitchRemove with the time that names the backup, so a
+// caller can show the backup path before it removes anything.
+func SwitchRemoveAt(home, client, name string, at time.Time) (string, error) {
 	unlock, lockErr := lockSwitchClient(home, client)
 	if lockErr != nil {
 		return "", lockErr
 	}
 	defer unlock()
 	spec, ok := switchSpec(client)
-	if !ok || ignoredSwitchConfigName(name) {
-		return "", &SwitchFailure{Code: 2, Text: switchRemoveUsage()}
+	if !ok {
+		return "", unknownClient(client)
 	}
 	if err := ValidateScopedName("config", name); err != nil {
-		return "", &SwitchFailure{Code: 2, Text: switchRemoveUsage()}
+		return "", invalidConfigName(name)
 	}
-	removed := fmt.Sprintf("removed %s/%s", spec.id, name)
+	backup := RemovedConfigDir(home, spec.id, name, at)
+	removed := fmt.Sprintf("removed %s/%s. The config is kept in %s.", spec.id, name, backup)
 	journal, journalErr := readStackJournal(home, spec.id)
 	// Finish an interrupted switch first: its target may be the config
-	// being removed, and the record must not end up naming a deleted config.
+	// being removed, and the record must not end up naming a removed config.
 	if err := stackEnter(home, spec); err != nil {
 		return "", err
 	}
 	if journalErr == nil && journal.Remove == name {
-		return removed, nil
+		if journal.Backup != "" {
+			backup = journal.Backup
+		}
+		return fmt.Sprintf("removed %s/%s. The config is kept in %s.", spec.id, name, backup), nil
 	}
 	destDir := switchConfigDir(home, spec.id, name)
 	info, err := os.Stat(destDir)
 	if errors.Is(err, os.ErrNotExist) || (err == nil && !info.IsDir()) {
-		return "", &SwitchFailure{Code: 1, Text: "error: config file not found: " + destDir}
+		return "", missingConfig(spec.id, name)
 	}
 	if err != nil {
 		return "", err
@@ -424,7 +292,7 @@ func SwitchRemove(home, client, name string) (string, error) {
 		if err != nil {
 			return "", noStackRecord()
 		}
-		if err := stackRemove(home, spec, SwitchConfig{Name: name, Dir: destDir}, state); err != nil {
+		if err := stackRemove(home, spec, SwitchConfig{Name: name, Dir: destDir}, state, backup); err != nil {
 			return "", err
 		}
 		return removed, nil
@@ -432,13 +300,15 @@ func SwitchRemove(home, client, name string) (string, error) {
 	if (err != nil || state.Name == "") && (readBaselineName(home, spec.id) == name || readActiveName(home, spec.id) == name) {
 		return "", noStackRecord()
 	}
-	if err := os.RemoveAll(destDir); err != nil {
-		return "", err
-	}
-	if err := clearActive(home, spec.id, name); err != nil {
+	if err := keepRemovedConfig(destDir, backup); err != nil {
 		return "", err
 	}
 	return removed, nil
+}
+
+// ConfigIsCurrent reports whether the applied record names this config.
+func ConfigIsCurrent(home, client, name string) bool {
+	return name != "" && stackCurrentName(home, client) == name
 }
 
 // renameBeforeRecord, when set, runs after the config directory has been
@@ -459,7 +329,7 @@ func SwitchMove(home, client, oldName, newName string) (string, error) {
 	defer unlock()
 	spec, ok := switchSpec(client)
 	if !ok {
-		return "", &SwitchFailure{Code: 2, Text: switchMoveUsage()}
+		return "", unknownClient(client)
 	}
 	if err := stackEnter(home, spec); err != nil {
 		return "", err
@@ -469,18 +339,21 @@ func SwitchMove(home, client, oldName, newName string) (string, error) {
 		return "", err
 	}
 	if !installed {
-		return "", &SwitchFailure{Code: 1, Text: fmt.Sprintf("error: %s is not installed. Run acm client install %s", spec.id, spec.id)}
+		return "", fail(1, spec.id+" is not installed", nothingChanged, "Run 'acm client install "+spec.id+"'")
 	}
-	if ValidateScopedName("config", oldName) != nil || ValidateScopedName("config", newName) != nil || reservedSwitchName(newName) {
-		return "", &SwitchFailure{Code: 2, Text: switchMoveUsage()}
+	if ValidateScopedName("config", oldName) != nil {
+		return "", invalidConfigName(oldName)
+	}
+	if ValidateScopedName("config", newName) != nil {
+		return "", invalidConfigName(newName)
 	}
 	config, ok := findSwitchConfig(home, spec, oldName)
 	if !ok {
-		return "", &SwitchFailure{Code: 1, Text: "error: config file not found: " + switchConfigDir(home, spec.id, oldName)}
+		return "", missingConfig(spec.id, oldName)
 	}
 	newDir := switchConfigDir(home, spec.id, newName)
 	if _, err := os.Lstat(newDir); err == nil {
-		return "", &SwitchFailure{Code: 1, Text: "error: config already exists: " + newDir}
+		return "", configExists(spec.id, newName)
 	} else if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return "", err
 	}
@@ -501,31 +374,7 @@ func SwitchMove(home, client, oldName, newName string) (string, error) {
 	if err := finishStackRename(home, spec, journal); err != nil {
 		return "", err
 	}
-	return fmt.Sprintf("renamed %s/%s %s", spec.id, oldName, newName), nil
-}
-
-func clearActive(home, client, name string) error {
-	path := filepath.Join(home, ".acm", switchActiveFile)
-	data, err := os.ReadFile(path)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	active := map[string]string{}
-	if err := json.Unmarshal(data, &active); err != nil {
-		return nil
-	}
-	if active[client] != name {
-		return nil
-	}
-	delete(active, client)
-	encoded, err := json.MarshalIndent(active, "", "  ")
-	if err != nil {
-		return err
-	}
-	return writeFileAtomic(path, append(encoded, '\n'), 0o600)
+	return fmt.Sprintf("renamed %s/%s to %s", spec.id, oldName, newName), nil
 }
 
 func ApplySwitch(home, client, name string) (string, error) {
@@ -536,17 +385,11 @@ func ApplySwitch(home, client, name string) (string, error) {
 	defer unlock()
 	spec, ok := switchSpec(client)
 	if !ok {
-		return "", switchUsageFailure(client)
-	}
-	if ignoredSwitchConfigName(name) {
-		return "", switchUsageFailure(client)
+		return "", unknownClient(client)
 	}
 	config, ok := findSwitchConfig(home, spec, name)
 	if !ok {
-		if spec.id == "codex" {
-			return "", &SwitchFailure{Code: 1, Text: fmt.Sprintf("unknown config: %s", name)}
-		}
-		return "", &SwitchFailure{Code: 1, Text: fmt.Sprintf("error: config file not found: %s", switchConfigFile(home, spec.id, name, spec.files[0]))}
+		return "", missingConfig(spec.id, name)
 	}
 	switch spec.id {
 	case "claude":
@@ -567,19 +410,21 @@ func switchSpec(client string) (switchClientSpec, bool) {
 	return switchClientSpec{}, false
 }
 
-func switchUsageFailure(client string) error {
-	if client == "" {
-		return &SwitchFailure{Code: 2, Text: switchCommandUsage()}
-	}
-	spec, ok := switchSpec(client)
-	if !ok {
-		return &SwitchFailure{Code: 2, Text: switchCommandUsage()}
-	}
-	names := SwitchUsageNames(client)
-	if len(names) == 0 {
-		return &SwitchFailure{Code: 2, Text: fmt.Sprintf("usage: acm switch %s [name|status]", spec.id)}
-	}
-	return &SwitchFailure{Code: 2, Text: fmt.Sprintf("usage: acm switch %s [%s|status]", spec.id, strings.Join(names, "|"))}
+// unknownClient is the error for a client acm does not manage. The
+// invocation is wrong, so it exits 2.
+func unknownClient(client string) error {
+	return fail(2, fmt.Sprintf("unknown client %q", client), nothingChanged, "Use codex, claude, gemini, or grok")
+}
+
+// invalidConfigName is the error for a config name that cannot be a
+// directory name. The argument is wrong, so it exits 2.
+func invalidConfigName(name string) error {
+	return fail(2, fmt.Sprintf("invalid config name %q", name), nothingChanged, configNameRule)
+}
+
+// InvalidConfigNameText describes a config name ValidateScopedName rejects.
+func InvalidConfigNameText(name string) string {
+	return JoinSentences(fmt.Sprintf("invalid config name %q", name), nothingChanged, configNameRule)
 }
 
 func writePatch(dir string, patch AccountPatch) error {
@@ -674,7 +519,7 @@ func listSwitchConfigs(home string, spec switchClientSpec) ([]SwitchConfig, erro
 	}
 	byName := map[string]SwitchConfig{}
 	for _, entry := range entries {
-		if !entry.IsDir() || strings.HasPrefix(entry.Name(), ".") || ignoredSwitchConfigName(entry.Name()) {
+		if !entry.IsDir() || strings.HasPrefix(entry.Name(), ".") {
 			continue
 		}
 		config := SwitchConfig{Name: entry.Name(), Dir: filepath.Join(dir, entry.Name())}
@@ -719,81 +564,6 @@ func findSwitchConfig(home string, spec switchClientSpec, name string) (SwitchCo
 	return SwitchConfig{}, false
 }
 
-func switchToken(home string, spec switchClientSpec) (string, error) {
-	configs, err := listSwitchConfigs(home, spec)
-	if err != nil {
-		return "", err
-	}
-	if err := stackEnter(home, spec); err != nil {
-		return "", err
-	}
-	missing, err := switchLiveMissing(home, spec)
-	if err != nil {
-		return "", err
-	}
-	if len(configs) == 0 {
-		if stackIsDetached(home, spec.id) && !missing {
-			return detachedBaseToken, nil
-		}
-		return "not imported", nil
-	}
-	if missing {
-		return "not configured", nil
-	}
-	for _, file := range spec.files {
-		if !jsonAccountFile(spec.id, file) {
-			continue
-		}
-		if _, err := readAccountFile(filepath.Join(home, spec.liveDir, file), true); err != nil {
-			return "", err
-		}
-	}
-	if name := stackCurrentName(home, spec.id); name != "" {
-		if _, ok := findSwitchConfig(home, spec, name); ok {
-			return stackStatusToken(home, spec, name)
-		}
-	}
-	if name := readActiveName(home, spec.id); name != "" {
-		if _, ok := findSwitchConfig(home, spec, name); ok {
-			return name, nil
-		}
-	}
-	if stackIsDetached(home, spec.id) {
-		return detachedBaseToken, nil
-	}
-	return "current config is unknown", nil
-}
-
-// detachedBaseToken is the visible state after deleting the config that a
-// pre-stack upgrade had adopted: the live account files are still there.
-const detachedBaseToken = "custom or changed (base changed)"
-
-func lockedSwitchToken(home string, spec switchClientSpec) (string, error) {
-	unlock, err := lockSwitchClient(home, spec.id)
-	if err != nil {
-		return "", err
-	}
-	defer unlock()
-	return switchToken(home, spec)
-}
-
-func switchStatusLine(home string, spec switchClientSpec) (string, error) {
-	token, err := switchToken(home, spec)
-	if err != nil {
-		return "", err
-	}
-	if token == "not imported" {
-		return spec.statusName + "not imported", nil
-	}
-	if token == "not configured" {
-		return spec.missingLine, nil
-	}
-	if token == "current config is unknown" {
-		return spec.statusName + "unknown", nil
-	}
-	return spec.statusName + token, nil
-}
-
 func switchLiveMissing(home string, spec switchClientSpec) (bool, error) {
 	missingRequired := false
 	sawFile := false
@@ -833,12 +603,12 @@ func applyClaudeSwitch(home string, spec switchClientSpec, config SwitchConfig) 
 	data, err := os.ReadFile(source)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			return "", &SwitchFailure{Code: 1, Text: "error: config file not found: " + source}
+			return "", savedFileMissing(source)
 		}
 		return "", err
 	}
 	if err := requireJSONObject(data); err != nil {
-		return "", &SwitchFailure{Code: 1, Text: fmt.Sprintf("error: %s must contain one JSON object. The current config was not changed.", source)}
+		return "", fail(1, source+" must contain one JSON object", "The current config was not changed", "Fix the saved file, then retry")
 	}
 	if _, err := claudePatchFromSettings(home, config.Dir, data); err != nil {
 		return "", err
@@ -855,34 +625,21 @@ func switchSuccessLine(name, description string) string {
 	return "→ Switched to " + name
 }
 
-func backupClaudeSettings(home string, current []byte) (string, error) {
-	dir := filepath.Join(home, ".claude", "backups", "switch")
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return "", err
+// writePrivateFile replaces path with a 0600 file atomically.
+// activeRetiredFile marks a client whose stack record replaced active.json.
+const activeRetiredFile = "active-retired"
+
+// retireActiveFile marks active.json as retired for the client, so a later
+// missing stack record (after the current config is removed) is not rebuilt
+// from a stale active.json entry.
+func retireActiveFile(home, client string) error {
+	path := filepath.Join(switchAppliedDir(home, client), activeRetiredFile)
+	if _, err := os.Stat(path); err == nil {
+		return nil
 	}
-	if err := os.Chmod(dir, 0o700); err != nil {
-		return "", err
-	}
-	pattern := fmt.Sprintf("settings.json.bak.%s.*", time.Now().Format("20060102-150405"))
-	file, err := os.CreateTemp(dir, pattern)
-	if err != nil {
-		return "", err
-	}
-	name := file.Name()
-	if _, err := file.Write(current); err != nil {
-		file.Close()
-		return "", err
-	}
-	if err := file.Close(); err != nil {
-		return "", err
-	}
-	if err := os.Chmod(name, 0o600); err != nil {
-		return "", err
-	}
-	return name, nil
+	return writePrivateFile(path, nil)
 }
 
-// writePrivateFile replaces path with a 0600 file atomically.
 func writePrivateFile(path string, data []byte) error {
 	return writeFileAtomic(path, data, 0o600)
 }
@@ -894,7 +651,14 @@ func readLegacyName(home, client string) string {
 	return readActiveName(home, client)
 }
 
+// readActiveName reads the client's entry in active.json, the record kept by
+// versions before the applied stack. acm only reads it to build a missing
+// stack record and never writes it. Once acm has written a stack record for
+// the client, active.json is retired for that client and ignored.
 func readActiveName(home, client string) string {
+	if _, err := os.Stat(filepath.Join(switchAppliedDir(home, client), activeRetiredFile)); err == nil {
+		return ""
+	}
 	data, err := os.ReadFile(filepath.Join(home, ".acm", switchActiveFile))
 	if err != nil {
 		return ""
@@ -904,24 +668,6 @@ func readActiveName(home, client string) string {
 		return ""
 	}
 	return active[client]
-}
-
-func writeActive(home, client, name string) error {
-	path := filepath.Join(home, ".acm", switchActiveFile)
-	active := map[string]string{}
-	if data, err := os.ReadFile(path); err == nil {
-		_ = json.Unmarshal(data, &active)
-	}
-	if active == nil {
-		active = map[string]string{}
-	}
-	active[client] = name
-	data, err := json.MarshalIndent(active, "", "  ")
-	if err != nil {
-		return err
-	}
-	data = append(data, '\n')
-	return writePrivateFile(path, data)
 }
 
 func readSwitchMeta(path string) (switchMeta, error) {
@@ -958,8 +704,4 @@ func switchClientDir(home, client string) string {
 
 func switchConfigDir(home, client, name string) string {
 	return filepath.Join(switchClientDir(home, client), name)
-}
-
-func switchConfigFile(home, client, name, file string) string {
-	return filepath.Join(switchConfigDir(home, client, name), file)
 }
