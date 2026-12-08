@@ -1,0 +1,362 @@
+//go:build linux
+
+// Command performance measures the acm CLI in the offline Dockerfile.test image.
+package main
+
+import (
+	"crypto/sha256"
+	"encoding/json"
+	"fmt"
+	"io/fs"
+	"net"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"time"
+
+	"acm/internal/core"
+)
+
+const samples = 25
+
+var failed bool
+
+type budget struct {
+	median, p95, fixtureP95 time.Duration
+}
+
+var (
+	readBudget         = budget{p95: 100 * time.Millisecond}
+	writeBudget        = budget{p95: 300 * time.Millisecond}
+	fixtureReadBudget  = budget{p95: readBudget.p95, fixtureP95: 50 * time.Millisecond}
+	fixtureWriteBudget = budget{p95: writeBudget.p95, fixtureP95: 50 * time.Millisecond}
+)
+
+type client struct {
+	id, modelFile, keyFile, framework string
+	modelField, credentialField       string
+}
+
+var clients = []client{
+	{"codex", ".codex/config.toml", "auth.json", `sandbox_mode = "read-only"`, "model = ", `"OPENAI_API_KEY": `},
+	{"claude", ".claude/settings.json", "settings.json", `"additionalDirectories": ["fixture-local"]`, `"model": `, `"ANTHROPIC_API_KEY": `},
+	{"gemini", ".gemini/settings.json", ".env", `"theme": "fixture-local"`, `"name": `, "GEMINI_API_KEY="},
+	{"grok", ".grok/config.toml", "config.toml", `theme = "fixture-local"`, "default = ", "api_key = "},
+}
+
+type cli struct {
+	home   string
+	binary string
+}
+
+func main() {
+	run()
+	if failed {
+		os.Exit(1)
+	}
+}
+
+func (c cli) binaryDir() string { return filepath.Dir(c.binary) }
+
+func run() {
+	interfaces, err := net.Interfaces()
+	must(err)
+	for _, iface := range interfaces {
+		if iface.Flags&net.FlagLoopback == 0 {
+			panic("run in the Dockerfile.test image with --network=none")
+		}
+	}
+	enableChildReaping()
+	defer finishChildren()
+
+	fmt.Println("summary_ms\tcase\tn\tmin\tmedian\tp95\tp99\tmax\tmedian_target\tp95_target\tfixture_p95_target\tverdict")
+	if len(os.Args) > 1 {
+		if len(os.Args) != 2 || !runHarnessProbe(os.Args[1]) {
+			panic("usage: performance [--probe-delay|--probe-pipe]")
+		}
+		return
+	}
+
+	root, err := os.MkdirTemp("", "acm-performance-")
+	must(err)
+	defer os.RemoveAll(root)
+	acm := cli{home: filepath.Join(root, "home"), binary: filepath.Join(root, "acm")}
+	populated := cli{home: filepath.Join(root, "populated-home"), binary: acm.binary}
+	missing := cli{home: filepath.Join(root, "missing-client-home"), binary: acm.binary}
+	must(os.Mkdir(acm.home, 0o700))
+	must(os.Mkdir(missing.home, 0o700))
+	must(os.Mkdir(populated.home, 0o700))
+
+	build := exec.Command("go", "build", "-trimpath", "-ldflags=-s -w -X acm/internal/core.Version=0.1.0", "-o", acm.binary, "./cmd/acm")
+	build.Env = append(os.Environ(), "HOME="+acm.home, "CGO_ENABLED=0", "GOTOOLCHAIN=local", "GOPROXY=off")
+	buildResult := captureCommand(build, "", 2*time.Minute)
+	buildResult.expect("build fixture acm", 0, "")
+
+	measure("version", readBudget, func() time.Duration {
+		return acm.run("version", "", nil, 0, []string{"acm 0.1.0"}, "version")
+	})
+
+	// With only Codex active, the argument-free diff has an unambiguous target.
+	installFixture(acm, clients[0], 2)
+	restore := editLiveModel(acm, clients[0], "a-model")
+	measure("switch diff", fixtureReadBudget, func() time.Duration {
+		return acm.run("switch diff", "", nil, 0, []string{"live-model"}, "switch", "diff")
+	})
+	restore()
+	for _, c := range clients[1:] {
+		installFixture(acm, c, 2)
+	}
+	measure("list", fixtureReadBudget, func() time.Duration {
+		return acm.run("list", "", nil, 0, []string{"codex", "claude", "gemini", "grok"}, "list")
+	})
+	for _, c := range clients {
+		measureClient(acm, missing, c)
+	}
+	measurePopulated(populated)
+	measureShims(acm, root)
+	measureUpgrade(acm, root)
+}
+
+func installFixture(acm cli, c client, count int) {
+	_, err := core.InstallManagedClient(acm.home, c.id, "1.0.0", core.ClientRuntime{
+		Fetch: func(id, _ string, dest string) error {
+			return os.WriteFile(filepath.Join(dest, id), []byte(fixtureClient), 0o755)
+		},
+	})
+	must(err)
+	for i := 0; i < count; i++ {
+		account := fixtureAccount(i)
+		acm.run(c.id+" setup", "fixture-input-"+account+"\n", nil, 0, []string{"created " + c.id + "/" + account},
+			"switch", "create", c.id, account, "--model", account+"-model")
+	}
+	switchTo(acm, c, "a")
+	addLiveFramework(acm, c)
+	verifyAccount(acm, c, "a", true)
+}
+
+func fixtureAccount(i int) string {
+	switch i {
+	case 0:
+		return "a"
+	case 1:
+		return "b"
+	default:
+		return fmt.Sprintf("account-%02d", i)
+	}
+}
+
+func switchTo(acm cli, c client, name string) time.Duration {
+	return acm.run(c.id+" switch", "", nil, 0, []string{"Switched to " + name}, "switch", c.id, name)
+}
+
+func addLiveFramework(acm cli, c client) {
+	path := filepath.Join(acm.home, c.modelFile)
+	data, err := os.ReadFile(path)
+	must(err)
+	switch c.id {
+	case "claude":
+		data = []byte(strings.Replace(string(data), "{", `{"permissions": {`+c.framework+`},`, 1))
+	case "gemini":
+		data = []byte(strings.Replace(string(data), "{", `{"ui": {`+c.framework+`},`, 1))
+	default:
+		data = append([]byte(c.framework+"\n"), data...)
+	}
+	must(os.WriteFile(path, data, 0o600))
+}
+
+func verifyAccount(acm cli, c client, name string, live bool) {
+	root := filepath.Join(acm.home, ".acm", "configs", c.id, name)
+	model := name + "-model"
+	if live {
+		data, err := os.ReadFile(filepath.Join(acm.home, ".acm", "active.json"))
+		must(err)
+		var active map[string]string
+		must(json.Unmarshal(data, &active))
+		if active[c.id] != name {
+			panic(c.id + " active account mismatch")
+		}
+		root = filepath.Join(acm.home, filepath.Dir(c.modelFile))
+	} else if name == "created" {
+		model = "fixture-model"
+	}
+	data, err := os.ReadFile(filepath.Join(root, filepath.Base(c.modelFile)))
+	must(err)
+	// JSON rendering can put whitespace between a key and its value.
+	if !strings.Contains(string(data), c.modelField+`"`+model+`"`) ||
+		live && !strings.Contains(string(data), strings.Split(c.framework, ":")[0]) {
+		panic(c.id + " model or live framework field mismatch")
+	}
+	if live && (c.id == "claude" || c.id == "gemini") && !strings.Contains(string(data), "fixture-local") {
+		panic(c.id + " live framework value mismatch")
+	}
+	key, err := os.ReadFile(filepath.Join(root, c.keyFile))
+	must(err)
+	if !strings.Contains(string(key), c.credentialField+`"fixture-input-`+name+`"`) {
+		panic(c.id + " account credential field mismatch")
+	}
+}
+
+func measureSwitch(acm cli, c client, label, first, second string) string {
+	account := first
+	measure(label, fixtureWriteBudget, func() time.Duration {
+		if account == first {
+			account = second
+		} else {
+			account = first
+		}
+		elapsed := switchTo(acm, c, account)
+		verifyAccount(acm, c, account, true)
+		return elapsed
+	})
+	return account
+}
+
+func measurePopulated(acm cli) {
+	for _, c := range clients {
+		installFixture(acm, c, 20)
+		for i := 1; i < 20; i++ {
+			name := fixtureAccount(i)
+			switchTo(acm, c, name)
+			verifyAccount(acm, c, name, true)
+		}
+		backups, err := os.ReadDir(filepath.Join(acm.home, ".acm", "backups", "switch", c.id))
+		must(err)
+		if len(backups) < 19 {
+			panic(c.id + " populated fixture lacks switch history")
+		}
+	}
+	measure("populated list", fixtureReadBudget, func() time.Duration {
+		return acm.run("populated list", "", nil, 0, []string{"codex", "claude", "gemini", "grok", "account-19"}, "list")
+	})
+	for _, c := range clients {
+		restore := editLiveModel(acm, c, "account-19-model")
+		label := "populated " + c.id + " diff"
+		measure(label, fixtureReadBudget, func() time.Duration {
+			return acm.run(label, "", nil, 0, []string{"live-model"}, "switch", "diff", c.id, "account-19")
+		})
+		restore()
+		measureSwitch(acm, c, "populated "+c.id+" switch", "account-19", "a")
+	}
+}
+
+func measureClient(acm, missing cli, c client) {
+	measure(c.id+" show", fixtureReadBudget, func() time.Duration {
+		return acm.run(c.id+" show", "", nil, 0, []string{"a-model"}, "switch", c.id, "show")
+	})
+	account := measureSwitch(acm, c, c.id+" switch", "a", "b")
+	next := "a"
+	if account == "a" {
+		next = "b"
+	}
+	restore := editLiveModel(acm, c, account+"-model")
+	before := treeDigest(acm.home)
+	measure(c.id+" conflict", fixtureWriteBudget, func() time.Duration {
+		duration := acm.run(c.id+" conflict", "", nil, 0, []string{"The switch conflicts with the live files", "Cancelled"}, "switch", c.id, next)
+		if treeDigest(acm.home) != before {
+			panic(c.id + " conflict changed the fixture HOME")
+		}
+		return duration
+	})
+	restore()
+
+	created := filepath.Join(acm.home, ".acm", "configs", c.id, "created")
+	args := []string{"switch", "create", c.id, "created", "--model", "fixture-model"}
+	measure(c.id+" create", fixtureWriteBudget, func() time.Duration {
+		duration := acm.run(c.id+" create", "fixture-input-created\n", nil, 0, []string{"created " + c.id + "/created"}, args...)
+		verifyAccount(acm, c, "created", false)
+		must(os.RemoveAll(created))
+		return duration
+	})
+	before = treeDigest(missing.home)
+	measure(c.id+" create missing client", fixtureWriteBudget, func() time.Duration {
+		duration := missing.run(c.id+" create missing client", "", nil, 1, []string{"is not installed", "acm client install " + c.id}, args...)
+		if treeDigest(missing.home) != before {
+			panic(c.id + " missing client changed the fixture HOME")
+		}
+		return duration
+	})
+}
+
+func editLiveModel(acm cli, c client, model string) func() {
+	path := filepath.Join(acm.home, c.modelFile)
+	original, err := os.ReadFile(path)
+	must(err)
+	edited := strings.ReplaceAll(string(original), model, "live-model")
+	if edited == string(original) {
+		panic(c.id + " live fixture has no model to edit")
+	}
+	must(os.WriteFile(path, []byte(edited), 0o600))
+	return func() { must(os.WriteFile(path, original, 0o600)) }
+}
+
+func measure(label string, target budget, sample func() time.Duration) {
+	times := make([]time.Duration, samples)
+	for i := range times {
+		times[i] = sample()
+	}
+	printSamples(label, times, target)
+}
+
+func milliseconds(d time.Duration) float64 { return float64(d) / float64(time.Millisecond) }
+
+func printSamples(label string, times []time.Duration, target budget) {
+	n := len(times)
+	fmt.Printf("raw_ns\t%s", label)
+	for _, duration := range times {
+		fmt.Printf("\t%d", duration.Nanoseconds())
+	}
+	fmt.Println()
+	sorted := slices.Clone(times)
+	slices.Sort(sorted)
+	median := (sorted[(n-1)/2] + sorted[n/2]) / 2
+	p95 := sorted[(95*n+99)/100-1]
+	p99 := sorted[(99*n+99)/100-1]
+	verdict := "pass"
+	if target.median > 0 && median > target.median || p95 > target.p95 || target.fixtureP95 > 0 && p95 > target.fixtureP95 {
+		failed = true
+		verdict = "fail"
+	}
+	fmt.Printf("summary_ms\t%s\t%d\t%.3f\t%.3f\t%.3f\t%.3f\t%.3f\t%.3f\t%.3f\t%.3f\t%s\n",
+		label, n, milliseconds(sorted[0]), milliseconds(median), milliseconds(p95), milliseconds(p99), milliseconds(sorted[n-1]),
+		milliseconds(target.median), milliseconds(target.p95), milliseconds(target.fixtureP95), verdict)
+}
+
+// Compare every path, permission, modification time, file hash and symlink
+// target. WalkDir does not follow symlinks or print any of the fixture contents.
+func treeDigest(root string) string {
+	hash := sha256.New()
+	must(filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		info, err := entry.Info()
+		if err != nil {
+			return err
+		}
+		fmt.Fprintf(hash, "%q %v %v\n", path, info.Mode(), info.ModTime().UnixNano())
+		switch {
+		case info.Mode().IsRegular():
+			data, err := os.ReadFile(path)
+			if err != nil {
+				return err
+			}
+			fmt.Fprintf(hash, "%x\n", sha256.Sum256(data))
+		case info.Mode()&os.ModeSymlink != 0:
+			target, err := os.Readlink(path)
+			if err != nil {
+				return err
+			}
+			fmt.Fprintf(hash, "%q\n", target)
+		}
+		return nil
+	}))
+	return fmt.Sprintf("%x", hash.Sum(nil))
+}
+
+func must(err error) {
+	if err != nil {
+		panic(err)
+	}
+}
