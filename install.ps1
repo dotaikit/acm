@@ -7,6 +7,8 @@ $Preview = $env:ACM_CHANNEL -eq "pre"
 $ArchiveLimit = 64MB
 $ChecksumLimit = 1MB
 $ExpansionLimit = 96MB
+$MetadataLimit = 4MB
+$DownloadDeadline = 3600000
 $Headers = @{}
 
 if ($env:GITHUB_TOKEN) {
@@ -19,12 +21,25 @@ function Fail($Message) {
     throw "acm install: $Message"
 }
 
-function Copy-Limited($InputStream, $OutFile, [long]$Limit) {
+function Time-Left($Clock, [int]$Deadline) {
+    return [int][Math]::Max(0, $Deadline - $Clock.ElapsedMilliseconds)
+}
+
+function Copy-Limited($InputStream, $OutFile, [long]$Limit, $Clock = $null, [int]$Deadline = 0) {
     $OutputStream = [IO.File]::Open($OutFile, [IO.FileMode]::Create)
     try {
         $Buffer = [byte[]]::new(32768)
         $Total = 0L
-        while (($Read = $InputStream.Read($Buffer, 0, $Buffer.Length)) -gt 0) {
+        while ($true) {
+            if ($Clock) {
+                $Pending = $InputStream.ReadAsync($Buffer, 0, $Buffer.Length)
+                $Remaining = [Math]::Min(10000, (Time-Left $Clock $Deadline))
+                if ($Remaining -eq 0 -or -not $Pending.Wait($Remaining)) { Fail "download deadline exceeded" }
+                $Read = $Pending.Result
+            } else {
+                $Read = $InputStream.Read($Buffer, 0, $Buffer.Length)
+            }
+            if ($Read -eq 0) { break }
             $Total += $Read
             if ($Total -gt $Limit) { Fail "download or expansion exceeds its size limit" }
             $OutputStream.Write($Buffer, 0, $Read)
@@ -34,34 +49,55 @@ function Copy-Limited($InputStream, $OutFile, [long]$Limit) {
     }
 }
 
-function Download([uri]$Url, $OutFile, [long]$Limit) {
-    $Origin = $Url.GetLeftPart([UriPartial]::Authority)
+function Download([uri]$Url, $OutFile, [long]$Limit, $Accept = "application/octet-stream", [switch]$LatestMetadata) {
+    $Authenticated = $Headers.ContainsKey("Authorization") -and
+        $Url.GetLeftPart([UriPartial]::Authority) -eq "https://api.github.com"
+    $Clock = [Diagnostics.Stopwatch]::StartNew()
+    $Deadline = $DownloadDeadline
+    if ($Accept -eq "application/vnd.github+json") { $Deadline = 15000 }
     for ($Redirects = 0; $Redirects -le 10; $Redirects++) {
         if ($Url.Scheme -ne "https" -or $Url.UserInfo) { Fail "release downloads require HTTPS" }
         $Request = [Net.HttpWebRequest]::Create($Url)
         $Request.AllowAutoRedirect = $false
-        $Request.Timeout = 15000
+        $Request.UserAgent = "acm"
+        $Request.Accept = $Accept
+        $Remaining = Time-Left $Clock $Deadline
+        if ($Remaining -eq 0) { Fail "download deadline exceeded" }
+        $Request.Timeout = [Math]::Min(15000, $Remaining)
         $Request.ReadWriteTimeout = 10000
-        if ($Headers.ContainsKey("Authorization") -and $Url.GetLeftPart([UriPartial]::Authority) -eq $Origin) {
+        if ($Authenticated) {
             $Request.Headers["Authorization"] = $Headers["Authorization"]
+            $Request.Headers["X-GitHub-Api-Version"] = "2022-11-28"
         }
         try {
             $Response = $Request.GetResponse()
         } catch {
+            $ErrorResponse = $_.Exception.GetBaseException().Response
+            if ($ErrorResponse) {
+                $Status = [int]$ErrorResponse.StatusCode
+                $ErrorResponse.Dispose()
+                if ($LatestMetadata -and $Status -eq 404) { return $false }
+            }
             Fail "the release download failed"
         }
         try {
             if ([int]$Response.StatusCode -ge 300 -and [int]$Response.StatusCode -lt 400 -and $Response.Headers["Location"]) {
+                if ($LatestMetadata) { Fail "unexpected redirect for formal release metadata" }
                 $Url = [uri]::new($Url, $Response.Headers["Location"])
+                if ($Url.GetLeftPart([UriPartial]::Authority) -ne "https://api.github.com") {
+                    $Authenticated = $false
+                }
                 continue
             }
+            if ([int]$Response.StatusCode -ne 200) { Fail "unexpected release download response" }
             if ($Response.ContentLength -gt $Limit) { Fail "download exceeds its size limit" }
             $Stream = $Response.GetResponseStream()
             try {
-                Copy-Limited $Stream $OutFile $Limit
+                Copy-Limited $Stream $OutFile $Limit $Clock $Deadline
             } finally {
                 $Stream.Dispose()
             }
+            if ($LatestMetadata) { return $true }
             return
         } finally {
             $Response.Dispose()
@@ -74,25 +110,47 @@ function Download-WithGh($Command, $Name, $OutFile, [long]$Limit) {
     $Start = [Diagnostics.ProcessStartInfo]::new()
     $Start.FileName = $Command.Source
     # The repository, tag and filename are validated and contain no secrets.
-    $Start.Arguments = "release download $Tag -R $Repo -p $Name --output -"
+    $Start.Arguments = "release download $Tag -R github.com/$Repo -p $Name --output -"
     $Start.UseShellExecute = $false
     $Start.RedirectStandardOutput = $true
     $Start.RedirectStandardError = $true
+    $Deadline = $DownloadDeadline
+    $Clock = [Diagnostics.Stopwatch]::StartNew()
     $Native = [Diagnostics.Process]::Start($Start)
     try {
         $Drain = $Native.StandardError.BaseStream.CopyToAsync([IO.Stream]::Null)
-        Copy-Limited $Native.StandardOutput.BaseStream $OutFile $Limit
-        return $Native.WaitForExit(10000) -and $Native.ExitCode -eq 0
+        Copy-Limited $Native.StandardOutput.BaseStream $OutFile $Limit $Clock $Deadline
+        $Remaining = [Math]::Min(10000, (Time-Left $Clock $Deadline))
+        return $Remaining -gt 0 -and $Native.WaitForExit($Remaining) -and $Native.ExitCode -eq 0
     } finally {
-        if (-not $Native.HasExited) { $Native.Kill() }
-        $Native.Dispose()
+        try {
+            if (-not $Native.HasExited) { $Native.Kill() }
+        } finally {
+            $Native.StandardOutput.Dispose()
+            $Native.StandardError.Dispose()
+            $Native.Dispose()
+        }
     }
 }
 
+function Read-ReleaseMetadata($Url) {
+    $MetadataFile = Join-Path $Tmp "release.json"
+    Download $Url $MetadataFile $MetadataLimit "application/vnd.github+json"
+    ConvertFrom-Json -InputObject ([IO.File]::ReadAllText($MetadataFile))
+}
+
+function Download-ReleaseAsset($Release, $Name, $OutFile, [long]$Limit) {
+    $Assets = @($Release.assets | Where-Object { $_.name -ceq $Name })
+    if ($Assets.Count -ne 1 -or "$($Assets[0].id)" -cnotmatch '\A[1-9][0-9]*\z') {
+        Fail "expected one REST asset ID for $Name"
+    }
+    Download "$Api/assets/$($Assets[0].id)" $OutFile $Limit
+}
+
 function Release-Rank($Tag, $Prerelease) {
-    if ($Tag -notmatch '^v?(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-pre\.([1-9][0-9]*))?$') { return "" }
+    if ($Tag -cnotmatch '^v?(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-pre\.([1-9][0-9]*))?\z') { return "" }
     $IsPre = $Matches.ContainsKey(4)
-    if ($Prerelease -ne $IsPre) { return "" }
+    if ([bool]$Prerelease -ne $IsPre) { return "" }
     $Rank = "v"
     foreach ($Index in 1..3) { $Rank += "{0:D6}{1}" -f $Matches[$Index].Length, $Matches[$Index] }
     if ($IsPre) { return $Rank + ("0{0:D6}{1}" -f $Matches[4].Length, $Matches[4]) }
@@ -100,11 +158,36 @@ function Release-Rank($Tag, $Prerelease) {
 }
 
 function Replace-File($Candidate, $Target) {
-    if (Test-Path -LiteralPath $Target -PathType Leaf) {
-        [IO.File]::Replace($Candidate, $Target, [NullString]::Value)
-    } else {
+    if (-not [IO.File]::Exists($Target)) {
         [IO.File]::Move($Candidate, $Target)
+        return
     }
+
+    # Keep a copy independent of ReplaceFileW. Some failure codes can
+    # remove the live name before assigning the backup name.
+    $Suffix = [guid]::NewGuid().ToString("N")
+    $Rescue = "$Target.rescue-$Suffix"
+    $SwapBackup = "$Target.replace-$Suffix"
+    [IO.File]::Copy($Target, $Rescue)
+    $OriginalHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $Rescue).Hash
+    try {
+        [IO.File]::Replace($Candidate, $Target, $SwapBackup)
+    } catch {
+        try {
+            if ([IO.File]::Exists($Target)) {
+                if ((Get-FileHash -Algorithm SHA256 -LiteralPath $Target).Hash -ne $OriginalHash) {
+                    [IO.File]::Replace($Rescue, $Target, "$Target.failed-$Suffix")
+                }
+            } else {
+                [IO.File]::Move($Rescue, $Target)
+            }
+        } catch {
+            Fail "replacement and restoration failed. Recover the previous file from $Rescue"
+        }
+        Remove-Item -LiteralPath $Rescue, $SwapBackup -Force -ErrorAction SilentlyContinue
+        Fail "replacement failed. The previous file is available at $Target"
+    }
+    Remove-Item -LiteralPath $Rescue, $SwapBackup -Force -ErrorAction SilentlyContinue
 }
 
 function New-PrivateStateDirectory($Path) {
@@ -136,52 +219,86 @@ switch ($Processor) {
     default { Fail "unsupported architecture: $Processor" }
 }
 
-if ($VersionInput -eq "latest" -or [string]::IsNullOrWhiteSpace($VersionInput)) {
-    $Api = "https://api.github.com/repos/$Repo/releases"
-    if ($Preview) {
-        $Tag = ""
-        $Best = ""
-        for ($Page = 1; $Page -le 3; $Page++) {
-            $Releases = Invoke-RestMethod -Headers $Headers -TimeoutSec 15 -Uri "$($Api)?per_page=100&page=$Page"
-            foreach ($Release in $Releases) {
-                if ($Release.draft) { continue }
-                $Rank = Release-Rank $Release.tag_name $Release.prerelease
-                if ([string]::CompareOrdinal($Rank, $Best) -gt 0) {
-                    $Best = $Rank
-                    $Tag = $Release.tag_name
-                }
-            }
-            if ($Releases.Count -lt 100) { break }
-        }
-        if (-not $Tag) { Fail "no release available on the pre channel" }
-    } else {
-        try {
-            $Release = Invoke-RestMethod -Headers $Headers -TimeoutSec 15 -Uri "$Api/latest"
-        } catch {
-            Fail "could not fetch a formal release; set ACM_CHANNEL to pre if no formal release exists yet"
-        }
-        if ($Release.draft -or -not (Release-Rank $Release.tag_name $false)) { Fail "invalid formal release" }
-        $Tag = $Release.tag_name
-    }
-} elseif ($VersionInput.StartsWith("v")) {
-    $Tag = $VersionInput
-} else {
-    $Tag = "v$VersionInput"
-}
-if ($Tag -notmatch '^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-pre\.[1-9][0-9]*)?$') { Fail "invalid release version" }
-
-$Version = $Tag.TrimStart("v")
-$Archive = "acm_${Version}_windows_${Arch}.zip"
-$BaseUrl = "https://github.com/$Repo/releases/download/$Tag"
 $Tmp = Join-Path ([System.IO.Path]::GetTempPath()) ("acm-install-" + [System.Guid]::NewGuid().ToString("N"))
 New-Item -ItemType Directory -Force -Path $Tmp | Out-Null
 $Stage = $null
 $ChannelTemp = $null
+$InstallLock = $null
 
 try {
+    [void][IO.Directory]::CreateDirectory($InstallDir)
+    $Target = Join-Path $InstallDir "acm.exe"
+    # This uses the same exclusive open and path as acm's Windows file lock.
+    try {
+        $InstallLock = [IO.File]::Open("$InstallDir/.acm.exe.upgrade.lock",
+            [IO.FileMode]::OpenOrCreate, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None)
+    } catch {
+        Fail "another installer holds the install lock or the lock is unavailable"
+    }
+    $Recovery = Join-Path $InstallDir ".acm.exe.upgrade-recovery"
+    if (Test-Path -LiteralPath $Recovery) {
+        Fail "install recovery is pending in $Recovery. See README Rollback before retrying"
+    }
+    $Gh = Get-Command gh -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($Gh -and -not $Headers.ContainsKey("Authorization")) {
+        try {
+            $Token = & $Gh.Source auth token --hostname github.com 2>$null
+            if ($LASTEXITCODE -eq 0 -and $Token -cmatch '\A[A-Za-z0-9_.-]+\z') {
+                $Headers["Authorization"] = "Bearer $Token"
+            }
+        } catch {
+            # Public releases can be downloaded without stored credentials.
+        }
+    }
+    $Api = "https://api.github.com/repos/$Repo/releases"
+    if ($VersionInput -eq "latest" -or [string]::IsNullOrWhiteSpace($VersionInput)) {
+        if ($Preview) {
+            $Tag = ""
+            $Best = ""
+            for ($Page = 1; $Page -le 3; $Page++) {
+                $Releases = Read-ReleaseMetadata "$($Api)?per_page=100&page=$Page"
+                if ($Releases.Count -gt 100) { Fail "invalid release list" }
+                foreach ($Release in $Releases) {
+                    if ($Release.draft -isnot [bool] -or $Release.prerelease -isnot [bool] -or $Release.draft) { continue }
+                    $Rank = Release-Rank ("$($Release.tag_name)".Trim()) $Release.prerelease
+                    if ([string]::CompareOrdinal($Rank, $Best) -gt 0) {
+                        $Best = $Rank
+                        $Tag = "$($Release.tag_name)".Trim()
+                    }
+                }
+                if ($Releases.Count -lt 100) { break }
+            }
+            if (-not $Tag) { Fail "no release available on the pre channel" }
+        } else {
+            $MetadataFile = Join-Path $Tmp "release.json"
+            try {
+                $Found = Download "$Api/latest" $MetadataFile $MetadataLimit "application/vnd.github+json" -LatestMetadata
+            } catch {
+                Fail "formal release metadata is unavailable from GitHub. Check authentication and the connection, then retry"
+            }
+            if (-not $Found) {
+                Fail "GitHub returned no formal release (HTTP 404). Verify repository access, then use ACM_CHANNEL=pre if only pre-releases exist"
+            }
+            $Release = ConvertFrom-Json -InputObject ([IO.File]::ReadAllText($MetadataFile))
+            if ($Release.draft -isnot [bool] -or $Release.prerelease -isnot [bool] -or
+                $Release.draft -or $Release.prerelease -or -not (Release-Rank ("$($Release.tag_name)".Trim()) $false)) {
+                Fail "invalid formal release metadata from GitHub"
+            }
+            $Tag = "$($Release.tag_name)".Trim()
+        }
+    } elseif ($VersionInput.StartsWith("v")) {
+        $Tag = $VersionInput
+    } else {
+        $Tag = "v$VersionInput"
+    }
+    if ($Tag -cnotmatch '^v?(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-pre\.[1-9][0-9]*)?\z') { Fail "invalid release version" }
+
+    $Version = $Tag.TrimStart("v")
+    $Archive = "acm_${Version}_windows_${Arch}.zip"
+    $BaseUrl = "https://github.com/$Repo/releases/download/$Tag"
+
     $ArchivePath = Join-Path $Tmp $Archive
     $ChecksumsPath = Join-Path $Tmp "checksums.txt"
-    $Gh = Get-Command gh -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
     $DownloadedWithGh = $false
     if ($Gh) {
         try {
@@ -196,23 +313,35 @@ try {
         }
     }
     if (-not $DownloadedWithGh) {
-        Download "$BaseUrl/checksums.txt" $ChecksumsPath $ChecksumLimit
-        Download "$BaseUrl/$Archive" $ArchivePath $ArchiveLimit
+        if ($Headers.ContainsKey("Authorization")) {
+            $AssetRelease = Read-ReleaseMetadata "$Api/tags/$Tag"
+            if ($AssetRelease.tag_name -cne $Tag) { Fail "unexpected release asset metadata" }
+            Download-ReleaseAsset $AssetRelease "checksums.txt" $ChecksumsPath $ChecksumLimit
+            Download-ReleaseAsset $AssetRelease $Archive $ArchivePath $ArchiveLimit
+        } else {
+            Download "$BaseUrl/checksums.txt" $ChecksumsPath $ChecksumLimit
+            Download "$BaseUrl/$Archive" $ArchivePath $ArchiveLimit
+        }
     }
 
-    $ChecksumLine = Select-String -Path $ChecksumsPath -Pattern ([regex]::Escape($Archive) + "$") | Select-Object -First 1
-    if (-not $ChecksumLine) {
-        Fail "checksum for $Archive not found"
+    $ChecksumLines = @(Get-Content -LiteralPath $ChecksumsPath | Where-Object {
+        $_ -cmatch ("^\S+[ \t]+\*?" + [regex]::Escape($Archive) + "\z")
+    })
+    if ($ChecksumLines.Count -ne 1) {
+        Fail "expected one valid checksum for $Archive"
+    }
+    $Checksum = [regex]::Match($ChecksumLines[0], '^([0-9a-fA-F]{64})[ \t]')
+    if (-not $Checksum.Success) {
+        Fail "expected one valid checksum for $Archive"
     }
 
-    $Expected = ($ChecksumLine.Line -split "\s+")[0].ToLowerInvariant()
+    $Expected = $Checksum.Groups[1].Value.ToLowerInvariant()
     $Actual = (Get-FileHash -Algorithm SHA256 $ArchivePath).Hash.ToLowerInvariant()
     if ($Expected -ne $Actual) {
         Fail "checksum mismatch for $Archive"
     }
+    Write-Host "Verified SHA-256 for $Archive"
 
-    [void][IO.Directory]::CreateDirectory($InstallDir)
-    $Target = Join-Path $InstallDir "acm.exe"
     $Stage = Join-Path $InstallDir (".acm-install-" + [guid]::NewGuid().ToString("N"))
     [void][IO.Directory]::CreateDirectory($Stage)
     $Candidate = Join-Path $Stage "acm.exe"
@@ -240,9 +369,35 @@ try {
     if ($LASTEXITCODE -ne 0 -or "$Reported" -notmatch "^acm $([regex]::Escape($Version))( |$)") {
         Fail "the verified executable reported an unexpected version or could not run"
     }
-    $Previous = Join-Path $Stage "previous.exe"
-    if (Test-Path -LiteralPath $Target -PathType Leaf) {
-        Copy-Item -LiteralPath $Target -Destination $Previous
+    $Previous = Join-Path $Recovery "current.exe"
+    $Backup = Join-Path $InstallDir "acm.old"
+    $PreserveBackup = $false
+    $SameBytes = $false
+    $Unreadable = $false
+    if ([IO.File]::Exists($Target)) {
+        try {
+            $Current = & $Target version 2>$null
+            $ProbeExit = $LASTEXITCODE
+            $Probe = [regex]::Match("$Current", '^acm ((?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)(?:-pre\.[1-9][0-9]*)?)( |$)')
+            $Unreadable = $ProbeExit -ne 0 -or -not $Probe.Success
+            $SameVersion = -not $Unreadable -and $Probe.Groups[1].Value -ceq $Version
+            $SameBytes = $SameVersion -and ((Get-FileHash -Algorithm SHA256 -LiteralPath $Target).Hash -eq
+                (Get-FileHash -Algorithm SHA256 -LiteralPath $Candidate).Hash)
+        } catch {
+            $Unreadable = $true
+            $SameVersion = $false
+            $SameBytes = $false
+        }
+        $PreserveBackup = $Unreadable -or $SameVersion
+        if ($PreserveBackup) {
+            $Previous = Join-Path $Recovery "repair.exe"
+        }
+    }
+    if ([IO.File]::Exists($Target) -and -not $SameBytes) {
+        $Saved = Join-Path $Stage "previous.exe"
+        [IO.File]::Copy($Target, $Saved)
+        [void][IO.Directory]::CreateDirectory($Recovery)
+        [IO.File]::Move($Saved, $Previous)
     }
 
     if ($Preview) {
@@ -252,27 +407,45 @@ try {
         $ChannelTemp = "$Channel.install-$([guid]::NewGuid().ToString('N'))"
         [IO.File]::WriteAllText($ChannelTemp, '{"channel":"pre"}')
     }
-    Replace-File $Candidate $Target
+    if (-not $SameBytes) { Replace-File $Candidate $Target }
+    $LiveVersion = & $Target version
+    if ($LASTEXITCODE -ne 0 -or "$LiveVersion" -cnotmatch "^acm $([regex]::Escape($Version))( |$)") {
+        Fail "the installed executable failed its version check. Inspect $Recovery"
+    }
     if ($Preview) {
         try {
             Replace-File $ChannelTemp $Channel
         } catch {
-            try {
-                if ([IO.File]::Exists($Previous)) { Replace-File $Previous $Target }
-                else { [IO.File]::Move($Target, $Candidate) }
-            } catch {
-                $Stage = $null
-                Fail "could not save the pre channel or restore the previous installation; inspect $Previous"
+            if (-not [IO.File]::Exists($Previous)) {
+                Fail "could not save the pre channel. The live executable is available"
             }
-            Fail "could not save the pre channel; the previous installation was restored"
+            try {
+                $RestoreCopy = Join-Path $Stage "restore.exe"
+                [IO.File]::Copy($Previous, $RestoreCopy)
+                Replace-File $RestoreCopy $Target
+                [IO.Directory]::Delete($Recovery, $true)
+            } catch {
+                Fail "could not save the pre channel or finish recovery. Inspect $Recovery"
+            }
+            Fail "could not save the pre channel. The previous installation was restored"
         }
     }
     if ([IO.File]::Exists($Previous)) {
         try {
-            Replace-File $Previous (Join-Path $InstallDir "acm.old")
+            if (-not $PreserveBackup) {
+                $BackupCandidate = Join-Path $Stage "rollback-copy.exe"
+                [IO.File]::Copy($Previous, $BackupCandidate)
+                Replace-File $BackupCandidate $Backup
+            }
         } catch {
-            $Stage = $null
-            Fail "installed the new executable but could not publish acm.old; recover the previous executable from $Previous"
+            Fail "installed the new executable but could not publish acm.old. Recover the previous executable from $Previous"
+        }
+        if ($Unreadable) {
+            Write-Warning "Replaced an unreadable executable. Its bytes are in $Previous and acm.old was preserved. See README Rollback to clear recovery."
+        } else {
+            try { [IO.Directory]::Delete($Recovery, $true) } catch {
+                Fail "the executable was installed but recovery remains in $Recovery"
+            }
         }
     }
 
@@ -284,6 +457,7 @@ try {
         Write-Host "  $InstallDir"
     }
 } finally {
+    if ($InstallLock) { $InstallLock.Dispose() }
     if ($Stage) { Remove-Item -LiteralPath $Stage -Recurse -Force -ErrorAction SilentlyContinue }
     if ($ChannelTemp) { Remove-Item -LiteralPath $ChannelTemp -Force -ErrorAction SilentlyContinue }
     Remove-Item -Recurse -Force $Tmp -ErrorAction SilentlyContinue

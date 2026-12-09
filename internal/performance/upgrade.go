@@ -33,7 +33,7 @@ func measureUpgrade(acm cli, root string) {
 	asset := fmt.Sprintf("acm_0.2.0_%s_%s.tar.gz", runtime.GOOS, runtime.GOARCH)
 	releasePath := "/repos/" + core.DefaultReleaseOwner + "/" + core.DefaultReleaseRepo + "/releases"
 	canary := "redaction-canary"
-	release := fmt.Sprintf(`{"tag_name":"v0.2.0","assets":[{"name":%q,"browser_download_url":%q},{"name":"checksums.txt","browser_download_url":%q}]}`,
+	release := fmt.Sprintf(`{"draft":false,"tag_name":"v0.2.0","prerelease":false,"assets":[{"name":%q,"browser_download_url":%q},{"name":"checksums.txt","browser_download_url":%q}]}`,
 		asset, "https://"+releaseHost+"/artifact?fixture="+canary, "https://"+releaseHost+"/checksums.txt?fixture="+canary)
 	var stall atomic.Value
 	stall.Store("")

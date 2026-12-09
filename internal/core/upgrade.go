@@ -90,7 +90,10 @@ type UpgradeResult struct {
 	UpgradeCommand string
 	Updated        bool
 	AlreadyLatest  bool
+	CurrentIsNewer bool
 	CheckOnly      bool
+	Rollback       string
+	Recovery       string
 	original       os.FileInfo
 }
 
@@ -101,8 +104,8 @@ type PackageManagerInstall struct {
 
 type releaseInfo struct {
 	TagName    string         `json:"tag_name"`
-	Draft      bool           `json:"draft"`
-	Prerelease bool           `json:"prerelease"`
+	Draft      *bool          `json:"draft"`
+	Prerelease *bool          `json:"prerelease"`
 	Assets     []releaseAsset `json:"assets"`
 }
 
@@ -125,30 +128,42 @@ func Upgrade(ctx context.Context, options UpgradeOptions) (UpgradeResult, error)
 }
 
 func queryUpgrade(ctx context.Context, options UpgradeOptions, checkOnly bool) (UpgradeResult, error) {
+	verifyRunning := options.Executable == ""
 	options.Executable = resolveExecutablePath(options.Executable)
 	original, _ := os.Stat(options.Executable)
+	if err := checkUpgradeRecovery(options.Executable); err != nil {
+		return UpgradeResult{}, err
+	}
+	if verifyRunning && (options.Executable != processExecutable.path || original == nil ||
+		processExecutable.info == nil || !sameUpgradeExecutable(original, processExecutable.info)) {
+		return UpgradeResult{}, fmt.Errorf("%w: the executable changed before the release query; restart acm from its install path", ErrUpgradeInstall)
+	}
 	ctx, cancel := context.WithTimeoutCause(ctx, upgradeQueryTimeout, ErrUpgradeQueryDeadline)
 	defer cancel()
 	if options.QueryPending != nil {
 		timer := time.AfterFunc(upgradeQueryNotice, options.QueryPending)
 		defer timer.Stop()
 	}
-	release, newer, err := resolveUpgradeRelease(ctx, options)
+	release, comparison, err := resolveUpgradeRelease(ctx, options)
 	if err != nil {
 		return UpgradeResult{}, upgradeQueryError(ctx, err)
 	}
-	if !newer {
-		if checkOnly || !options.AllowDowngrade {
-			return alreadyLatestResult(options, checkOnly), nil
-		}
-		release, err = fetchLatestRelease(ctx, options)
-		if err != nil {
-			return UpgradeResult{}, upgradeQueryError(ctx, err)
-		}
+	if comparison <= 0 && (checkOnly || !options.AllowDowngrade) {
+		return UpgradeResult{
+			CurrentVersion: normalizeVersion(options.Current),
+			LatestVersion:  normalizeVersion(release.TagName),
+			Channel:        channelName(options),
+			AlreadyLatest:  true,
+			CurrentIsNewer: comparison < 0,
+			CheckOnly:      checkOnly,
+		}, nil
 	}
 	result, err := buildUpgradeResult(options, release, checkOnly)
 	if err != nil {
 		return UpgradeResult{}, upgradeQueryError(ctx, err)
+	}
+	if verifyRunning {
+		original = processExecutable.info
 	}
 	result.original = original
 	return result, nil
@@ -176,6 +191,10 @@ func InstallUpgrade(ctx context.Context, options UpgradeOptions, result UpgradeR
 	}
 	if options.SkipInstall {
 		return result, nil
+	}
+	// Check again after confirmation, before requesting the release files.
+	if err := checkUpgradeRecovery(result.Executable); err != nil {
+		return result, fmt.Errorf("%w: %w", ErrUpgradeInstall, err)
 	}
 
 	deadline := fmt.Errorf("%w (%s)", errUpgradeDownloadDeadline, options.DownloadTimeout)
@@ -220,7 +239,18 @@ func InstallUpgrade(ctx context.Context, options UpgradeOptions, result UpgradeR
 	}
 	err = replaceExecutable(ctx, result.Executable, binary, result.LatestVersion, result.original)
 	var backupErr *upgradeBackupError
-	result.Updated = err == nil || errors.As(err, &backupErr)
+	var cleanupErr *upgradeCleanupError
+	result.Updated = err == nil || errors.As(err, &backupErr) || errors.As(err, &cleanupErr)
+	if result.Updated {
+		result.Rollback = "published"
+		if backupErr != nil {
+			result.Rollback = "failed"
+			result.Recovery = backupErr.recoveryDir
+		}
+		if cleanupErr != nil {
+			result.Recovery = cleanupErr.path
+		}
+	}
 	if err != nil {
 		return result, fmt.Errorf("%w: %w", ErrUpgradeInstall, err)
 	}
@@ -275,27 +305,16 @@ func channelName(options UpgradeOptions) string {
 	return "stable"
 }
 
-func alreadyLatestResult(options UpgradeOptions, checkOnly bool) UpgradeResult {
-	current := normalizeVersion(options.Current)
-	return UpgradeResult{
-		CurrentVersion: current,
-		LatestVersion:  current,
-		Channel:        channelName(options),
-		AlreadyLatest:  true,
-		CheckOnly:      checkOnly,
-	}
-}
-
-func resolveUpgradeRelease(ctx context.Context, options UpgradeOptions) (releaseInfo, bool, error) {
+func resolveUpgradeRelease(ctx context.Context, options UpgradeOptions) (releaseInfo, int, error) {
 	if err := options.validateChannel(); err != nil {
-		return releaseInfo{}, false, err
+		return releaseInfo{}, 0, err
 	}
 	var release releaseInfo
 	var err error
 	if options.Channel == "pre" {
 		releases, listErr := listReleases(ctx, options)
 		if listErr != nil {
-			return releaseInfo{}, false, listErr
+			return releaseInfo{}, 0, listErr
 		}
 		release, err = selectPreChannelRelease(releases)
 	} else {
@@ -305,13 +324,13 @@ func resolveUpgradeRelease(ctx context.Context, options UpgradeOptions) (release
 		}
 	}
 	if err != nil {
-		return releaseInfo{}, false, err
+		return releaseInfo{}, 0, err
 	}
 	comparison, err := compareReleaseVersions(release.TagName, options.Current)
 	if err != nil {
-		return releaseInfo{}, false, err
+		return releaseInfo{}, 0, err
 	}
-	return release, comparison > 0, nil
+	return release, comparison, nil
 }
 
 func listReleases(ctx context.Context, options UpgradeOptions) ([]releaseInfo, error) {
@@ -359,12 +378,14 @@ func selectPreChannelRelease(releases []releaseInfo) (releaseInfo, error) {
 
 func validPreRelease(release releaseInfo) bool {
 	version := normalizeVersion(release.TagName)
-	return !release.Draft && release.Prerelease && strings.Contains(version, "-pre.") && releaseVersionPattern.MatchString(version)
+	return release.Draft != nil && !*release.Draft && release.Prerelease != nil && *release.Prerelease &&
+		strings.Contains(version, "-pre.") && releaseVersionPattern.MatchString(version)
 }
 
 func validStableRelease(release releaseInfo) bool {
 	version := normalizeVersion(release.TagName)
-	return !release.Draft && !release.Prerelease && !strings.Contains(version, "-pre.") && releaseVersionPattern.MatchString(version)
+	return release.Draft != nil && !*release.Draft && release.Prerelease != nil && !*release.Prerelease &&
+		!strings.Contains(version, "-pre.") && releaseVersionPattern.MatchString(version)
 }
 
 func compareReleaseVersions(next, current string) (int, error) {
@@ -565,24 +586,99 @@ func resolveExecutablePath(executable string) string {
 	return executable
 }
 
-func DetectPackageManagerInstall(executable string) PackageManagerInstall {
-	normalized := strings.ReplaceAll(executable, "\\", "/")
-	normalized = filepath.ToSlash(normalized)
-	normalized = strings.ToLower(normalized)
+// Capture the identity before callers can reach the upgrade command.
+var processExecutable = snapshotProcessExecutable()
 
-	if strings.Contains(normalized, "/cellar/acm/") {
-		return PackageManagerInstall{
-			Manager:        "homebrew",
-			UpgradeCommand: "brew update && brew upgrade acm",
+type executableSnapshot struct {
+	path string
+	info os.FileInfo
+}
+
+func snapshotProcessExecutable() executableSnapshot {
+	path := resolveExecutablePath("")
+	if runtime.GOOS == "linux" {
+		// /proc still identifies the original inode if the name was replaced
+		// before Go package initialization.
+		if running, err := os.Stat("/proc/self/exe"); err == nil {
+			return executableSnapshot{path, running}
 		}
 	}
-	if strings.Contains(normalized, "/scoop/apps/acm/") || strings.HasSuffix(normalized, "/scoop/shims/acm.exe") {
+	info, _ := os.Stat(path)
+	return executableSnapshot{path, info}
+}
+
+func sameUpgradeExecutable(current, original os.FileInfo) bool {
+	return os.SameFile(current, original) && current.Size() == original.Size() &&
+		current.ModTime().Equal(original.ModTime())
+}
+
+func upgradeRecoveryDir(path string) string {
+	return filepath.Join(filepath.Dir(path), "."+filepath.Base(path)+".upgrade-recovery")
+}
+
+// UpgradeRecoveryError identifies saved state from an interrupted replacement.
+type UpgradeRecoveryError struct{ Path string }
+
+func (e *UpgradeRecoveryError) Error() string {
+	return fmt.Sprintf("install recovery is pending in %q. After the other installer exits, follow README Rollback to finish publishing acm.old or move the recovery directory aside to discard it", e.Path)
+}
+
+// CheckUpgradeRecovery lets the CLI report pending recovery before channel settings.
+func CheckUpgradeRecovery(executable string) error {
+	return checkUpgradeRecovery(resolveExecutablePath(executable))
+}
+
+func checkUpgradeRecovery(path string) error {
+	if path == "" {
+		return nil
+	}
+	recovery := upgradeRecoveryDir(path)
+	if _, err := os.Lstat(recovery); err == nil {
+		return &UpgradeRecoveryError{Path: recovery}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("%w: could not inspect the install recovery path", ErrUpgradeInstall)
+	}
+	return nil
+}
+
+func DetectPackageManagerInstall(executable string) PackageManagerInstall {
+	normalized := packageManagerPath(executable)
+
+	_, cellarPath, inCellar := strings.Cut(normalized, "/cellar/")
+	formula, _, hasKeg := strings.Cut(cellarPath, "/")
+	if inCellar && hasKeg {
+		if formula == "acm" {
+			return PackageManagerInstall{Manager: "homebrew", UpgradeCommand: "brew update && brew upgrade acm"}
+		}
+		if strings.HasPrefix(formula, "acm@") {
+			return PackageManagerInstall{
+				Manager:        "homebrew",
+				UpgradeCommand: "follow Homebrew rollback in README to unlink the versioned keg and link acm",
+			}
+		}
+	}
+	_, scoopPath, inScoop := strings.Cut(normalized, "/scoop/")
+	for _, name := range []string{"SCOOP", "SCOOP_GLOBAL"} {
+		root := strings.TrimRight(packageManagerPath(os.Getenv(name)), "/")
+		if root != "" && strings.HasPrefix(normalized, root+"/") {
+			scoopPath, inScoop = strings.TrimPrefix(normalized, root+"/"), true
+			break
+		}
+	}
+	if inScoop && (strings.HasPrefix(scoopPath, "apps/acm-rollback/") || scoopPath == "shims/acm-rollback.exe") {
+		return PackageManagerInstall{Manager: "scoop", UpgradeCommand: "follow Scoop rollback in README to return to the standard acm installation"}
+	}
+	if inScoop && (strings.HasPrefix(scoopPath, "apps/acm/") || scoopPath == "shims/acm.exe") {
 		return PackageManagerInstall{
 			Manager:        "scoop",
 			UpgradeCommand: "scoop update acm",
 		}
 	}
 	return PackageManagerInstall{}
+}
+
+func packageManagerPath(path string) string {
+	return strings.ToLower(filepath.ToSlash(strings.ReplaceAll(path, "\\", "/")))
 }
 
 func artifactName(version, goos, goarch string) string {
@@ -866,26 +962,60 @@ func readUpgradeBinary(reader io.Reader) ([]byte, error) {
 }
 
 type upgradeReplacement struct {
-	stage    func(dir string, content []byte) (string, error)
-	validate func(ctx context.Context, executable, version string) error
-	link     func(oldPath, newPath string) error
-	rename   func(oldPath, newPath string) error
+	stage          func(dir string, content []byte) (string, error)
+	validate       func(ctx context.Context, executable, version string) error
+	link           func(oldPath, newPath string) error
+	rename         func(oldPath, newPath string) error
+	syncDir        func(path string) error
+	removeRecovery func(path string) error
 }
 
 type upgradeBackupError struct{ recoveryDir string }
 
 func (e *upgradeBackupError) Error() string {
-	return fmt.Sprintf("the new executable is installed, but .old could not be updated. The previous executable is saved as 'current' in %q", e.recoveryDir)
+	return fmt.Sprintf("the new executable is installed, but rollback publication could not be completed. Inspect %q and acm.old using README Rollback", e.recoveryDir)
+}
+
+type upgradeCleanupError struct {
+	path string
+}
+
+func (e *upgradeCleanupError) Error() string {
+	if e.path == "" {
+		return "the new executable and acm.old are installed, but the install directory could not be synced after recovery cleanup"
+	}
+	return fmt.Sprintf("the new executable and acm.old are installed, but recovery remains in %q. Follow README Rollback", e.path)
 }
 
 func replaceExecutable(ctx context.Context, path string, content []byte, version string, original os.FileInfo) error {
-	ops := upgradeReplacement{stageUpgradeExecutable, validateUpgradeExecutable, os.Link, os.Rename}
+	ops := upgradeReplacement{stage: stageUpgradeExecutable, validate: validateUpgradeExecutable, link: os.Link, rename: os.Rename}
 	return ops.replace(ctx, path, content, version, original)
 }
 
-func (ops upgradeReplacement) replace(ctx context.Context, path string, content []byte, version string, original os.FileInfo) error {
+func (ops upgradeReplacement) replace(ctx context.Context, path string, content []byte, version string, original os.FileInfo) (retErr error) {
 	dir := filepath.Dir(path)
-	lock, acquired, err := tryLockFile(filepath.Join(dir, "."+filepath.Base(path)+".upgrade.lock"))
+	if ops.syncDir == nil {
+		ops.syncDir = syncUpgradeDirectory
+	}
+	if ops.removeRecovery == nil {
+		ops.removeRecovery = os.RemoveAll
+	}
+	if err := checkUpgradeRecovery(path); err != nil {
+		return err
+	}
+	lockPath := filepath.Join(dir, "."+filepath.Base(path)+".upgrade.lock")
+	lockDir := lockPath + ".d"
+	if err := os.Mkdir(lockDir, 0o700); err != nil {
+		if errors.Is(err, os.ErrExist) {
+			return fmt.Errorf("another upgrade holds the install lock %q; see README Rollback if the installer was interrupted", lockDir)
+		}
+		return errors.New("could not create the install lock directory")
+	}
+	defer os.RemoveAll(lockDir)
+	if err := os.WriteFile(filepath.Join(lockDir, "pid"), []byte(fmt.Sprintln(os.Getpid())), 0o600); err != nil {
+		return errors.New("could not record the install lock owner")
+	}
+	lock, acquired, err := tryLockFile(lockPath)
 	if err != nil {
 		return errors.New("could not open the upgrade lock")
 	}
@@ -893,9 +1023,11 @@ func (ops upgradeReplacement) replace(ctx context.Context, path string, content 
 		return errors.New("another upgrade holds the install lock; retry after it finishes")
 	}
 	defer lock.Close()
+	if err := checkUpgradeRecovery(path); err != nil {
+		return err
+	}
 	current, err := os.Stat(path)
-	if err != nil || !os.SameFile(current, original) || current.Size() != original.Size() ||
-		!current.ModTime().Equal(original.ModTime()) {
+	if err != nil || !sameUpgradeExecutable(current, original) {
 		return errors.New("the executable changed after the upgrade started; run 'acm upgrade --check' again")
 	}
 
@@ -908,17 +1040,21 @@ func (ops upgradeReplacement) replace(ctx context.Context, path string, content 
 		return fmt.Errorf("%w; current executable kept", err)
 	}
 
-	recoveryDir := filepath.Join(dir, "."+filepath.Base(path)+".upgrade-recovery")
+	recoveryDir := upgradeRecoveryDir(path)
 	if err := os.Mkdir(recoveryDir, 0o700); err != nil {
 		if errors.Is(err, os.ErrExist) {
-			return fmt.Errorf("inspect and move the interrupted upgrade's recovery directory %q before retrying; current executable kept", recoveryDir)
+			return &UpgradeRecoveryError{Path: recoveryDir}
 		}
 		return fmt.Errorf("could not create the recovery directory %q; current executable kept", recoveryDir)
 	}
-	cleanup := true
+	promoted := false
 	defer func() {
-		if cleanup {
-			_ = os.RemoveAll(recoveryDir)
+		if !promoted {
+			if err := ops.removeRecovery(recoveryDir); err != nil {
+				retErr = errors.Join(retErr, &UpgradeRecoveryError{Path: recoveryDir})
+			} else if err := ops.syncDir(dir); err != nil {
+				retErr = errors.Join(retErr, errors.New("could not sync the install directory after recovery cleanup"))
+			}
 		}
 	}()
 	backup := path + ".old"
@@ -935,14 +1071,38 @@ func (ops upgradeReplacement) replace(ctx context.Context, path string, content 
 	if err := ops.link(path, nextBackup); err != nil {
 		return errors.New("could not link the current executable for rollback; current executable kept")
 	}
+	if err := errors.Join(ops.syncDir(recoveryDir), ops.syncDir(dir)); err != nil {
+		return errors.New("could not sync the rollback copies; current executable kept")
+	}
 	if err := ops.rename(staged, path); err != nil {
 		return errors.New("could not replace the executable; current executable and .old kept")
 	}
-	if err := ops.rename(nextBackup, backup); err != nil {
-		cleanup = false
+	promoted = true
+	if err := ops.syncDir(dir); err != nil {
 		return &upgradeBackupError{recoveryDir: recoveryDir}
 	}
+	if err := ops.rename(nextBackup, backup); err != nil {
+		return &upgradeBackupError{recoveryDir: recoveryDir}
+	}
+	if err := errors.Join(ops.syncDir(dir), ops.syncDir(recoveryDir)); err != nil {
+		return &upgradeBackupError{recoveryDir: recoveryDir}
+	}
+	if err := ops.removeRecovery(recoveryDir); err != nil {
+		return &upgradeCleanupError{path: recoveryDir}
+	}
+	if err := ops.syncDir(dir); err != nil {
+		return &upgradeCleanupError{}
+	}
 	return nil
+}
+
+func syncUpgradeDirectory(path string) error {
+	dir, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer dir.Close()
+	return dir.Sync()
 }
 
 func stageUpgradeExecutable(dir string, content []byte) (string, error) {

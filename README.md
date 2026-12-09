@@ -12,59 +12,53 @@ Until the first formal release is published, install on the `pre` channel. Stabl
 
 ### macOS and Linux
 
-Install the latest version on the `pre` channel and save that channel for upgrades:
+Set `ACM_CHANNEL=pre` to install the latest version on the pre channel and save that channel for upgrades. Leave it unset to select a stable artifact. The installer preserves any saved channel. To move future updates to stable, run `acm upgrade channel stable`. To pin a release, set `ACM_VERSION` to its version, for example `v0.1.0-pre.2`. Set `ACM_INSTALL_DIR` to override `~/.local/bin`.
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/dotaikit/acm/main/install.sh | env ACM_CHANNEL=pre sh
+(
+  set -eu
+  installer=$(mktemp)
+  trap 'rm -f "$installer"' EXIT
+  case "${ACM_VERSION:-latest}" in
+    latest) url=https://raw.githubusercontent.com/dotaikit/acm/main/install.sh ;;
+    v*) url="https://github.com/dotaikit/acm/releases/download/$ACM_VERSION/install.sh" ;;
+    *) url="https://github.com/dotaikit/acm/releases/download/v$ACM_VERSION/install.sh" ;;
+  esac
+  curl -q -fsSL --proto '=https' --proto-redir '=https' --max-time 60 "$url" -o "$installer"
+  sh "$installer"
+)
 ```
 
-Install the latest release into `~/.local/bin`:
-
-```sh
-curl -fsSL https://raw.githubusercontent.com/dotaikit/acm/main/install.sh | sh
-```
-
-Install a pinned version:
-
-```sh
-curl -fsSL https://raw.githubusercontent.com/dotaikit/acm/main/install.sh | env ACM_VERSION=0.1.0 sh
-```
-
-To pin a pre-release and stay on the `pre` channel:
-
-```sh
-curl -fsSL https://raw.githubusercontent.com/dotaikit/acm/main/install.sh | env ACM_CHANNEL=pre ACM_VERSION=v0.1.0-pre.2 sh
-```
-
-Install somewhere else:
-
-```sh
-curl -fsSL https://raw.githubusercontent.com/dotaikit/acm/main/install.sh | env ACM_INSTALL_DIR=/usr/local/bin sh
-```
-
-The script detects `darwin`/`linux` and `amd64`/`arm64`, downloads the matching GitHub Release artifact, verifies it against `checksums.txt`, and installs the `acm` binary.
+Export the variables before running the block. The installer requires curl 7.83.0 or newer. The GitHub CLI walkthrough below also supports a manual install. The installer detects the OS and architecture and verifies the archive against `checksums.txt`.
 
 ### Windows
 
-Set `ACM_CHANNEL` before running the PowerShell installer to install from the `pre` channel and save it:
+The Windows installer installs the acm CLI. Managed client installation, updates, and launch shims currently require macOS or Linux.
+
+Set `$env:ACM_CHANNEL = "pre"` to install from the pre channel and save that channel for upgrades. Leave it unset to select a stable artifact. The installer preserves any saved channel. To move future updates to stable, run `acm upgrade channel stable`. To pin a release, set `$env:ACM_VERSION` to its version, for example `"v0.1.0-pre.2"`.
 
 ```powershell
-$env:ACM_CHANNEL = "pre"; irm https://raw.githubusercontent.com/dotaikit/acm/main/install.ps1 | iex
+& {
+    $ErrorActionPreference = "Stop"
+    $Installer = Join-Path ([IO.Path]::GetTempPath()) ("acm-install-" + [guid]::NewGuid() + ".ps1")
+    try {
+        $Url = "https://raw.githubusercontent.com/dotaikit/acm/main/install.ps1"
+        if ($env:ACM_VERSION -and $env:ACM_VERSION -ne "latest") {
+            $Tag = "v" + $env:ACM_VERSION.TrimStart("v")
+            $Url = "https://github.com/dotaikit/acm/releases/download/$Tag/install.ps1"
+        }
+        Invoke-WebRequest -UseBasicParsing -TimeoutSec 60 -Uri $Url -OutFile $Installer
+        powershell.exe -NoProfile -ExecutionPolicy Bypass -File $Installer
+        if ($LASTEXITCODE -ne 0) { throw "The installer failed with exit code $LASTEXITCODE" }
+    } finally {
+        if (Test-Path -LiteralPath $Installer) { Remove-Item -LiteralPath $Installer }
+    }
+}
 ```
 
-Install the latest release into `%USERPROFILE%\.local\bin`:
+The execution policy option applies to the child process. If your organization enforces a policy that blocks scripts, follow the Windows manual install below or use an approved Scoop installation.
 
-```powershell
-irm https://raw.githubusercontent.com/dotaikit/acm/main/install.ps1 | iex
-```
-
-Install a pinned version:
-
-```powershell
-$env:ACM_VERSION = "0.1.0"; irm https://raw.githubusercontent.com/dotaikit/acm/main/install.ps1 | iex
-```
-
-The PowerShell installer downloads the matching `windows_amd64` or `windows_arm64` zip, verifies its SHA-256 checksum, and installs `acm.exe`.
+The PowerShell installer verifies the SHA-256 checksum of the Windows zip and installs `acm.exe` into `%USERPROFILE%\.local\bin`. Set `$env:ACM_INSTALL_DIR` to use a different directory.
 
 ### Homebrew
 
@@ -115,7 +109,7 @@ scoop install https://github.com/dotaikit/acm/releases/download/v0.1.0/scoop-acm
 For a manual install on macOS or Linux, use a fresh directory for the pinned release assets. For private repositories, authenticate `gh` first. Use the exact tag reported by `acm upgrade --check` or `acm upgrade --check --pre`. The example uses a published pre-release and Linux amd64:
 
 ```sh
-gh release download v0.1.0-pre.2 -R dotaikit/acm \
+gh release download v0.1.0-pre.2 -R github.com/dotaikit/acm \
   -p acm_0.1.0-pre.2_linux_amd64.tar.gz -p checksums.txt
 ```
 
@@ -137,8 +131,45 @@ Run this block from the directory containing both files. It also works with asse
     shasum -a 256 -c checksums.one
   fi
   mkdir -p "$acm_dir"
+  lock_file="$acm_dir/.acm.upgrade.lock"
+  recovery="$acm_dir/.acm.upgrade-recovery"
+  if [ -e "$recovery" ] || [ -L "$recovery" ]; then
+    printf 'Recovery is pending at %s. See Rollback.\n' "$recovery" >&2
+    exit 1
+  fi
+  (umask 077; mkdir "$lock_file.d") || {
+    printf 'Install lock is held at %s. See Rollback if the process was interrupted.\n' "$lock_file.d" >&2
+    exit 1
+  }
+  stage=
+  trap 'if [ -n "$stage" ]; then rm -rf "$stage"; fi; rm -f "$lock_file.d/pid"; rmdir "$lock_file.d"' EXIT
+  trap 'exit 1' INT TERM
+  sh -c 'printf "%s\n" "$PPID"' > "$lock_file.d/pid"
+  if command -v flock >/dev/null 2>&1; then
+    exec 9>>"$lock_file"
+    flock -n 9 || { printf 'Another acm installer holds the file lock.\n' >&2; exit 1; }
+  elif [ -e "$acm_dir/acm" ] || [ -L "$acm_dir/acm" ]; then
+    lock_status=2
+    if [ -x "$acm_dir/acm" ] && [ ! -L "$acm_dir/acm" ]; then
+      exec 9>>"$lock_file"
+      if lock_result=$("$acm_dir/acm" __install-lock 2>/dev/null); then
+        test "$lock_result" = locked
+        lock_status=0
+      else
+        lock_status=$?
+        test "$lock_status" -eq 2 || { printf 'Another acm installer holds the file lock.\n' >&2; exit 1; }
+      fi
+    fi
+    if [ "$lock_status" -eq 2 ] && [ "${ACM_ALLOW_LEGACY_UNLOCKED:-}" != 1 ]; then
+      printf 'Install flock and retry, or confirm no older acm upgrade is running or will start during replacement, then retry with ACM_ALLOW_LEGACY_UNLOCKED=1.\n' >&2
+      exit 1
+    fi
+  fi
+  if [ -e "$recovery" ] || [ -L "$recovery" ]; then
+    printf 'Recovery is pending at %s. See Rollback.\n' "$recovery" >&2
+    exit 1
+  fi
   stage=$(mktemp -d "$acm_dir/.acm-install.XXXXXXXX")
-  trap 'rm -rf "$stage"' EXIT
   tar -xOzf "$archive" "$release/acm" > "$stage/acm"
   chmod 0755 "$stage/acm"
   staged_version=$("$stage/acm" version)
@@ -146,14 +177,40 @@ Run this block from the directory containing both files. It also works with asse
     "acm $version"|"acm $version "*) ;;
     *) printf 'Unexpected executable version: %s\n' "$staged_version" >&2; exit 1 ;;
   esac
-  if [ -e "$acm_dir/acm" ]; then
-    test -f "$acm_dir/acm"
-    cp -p "$acm_dir/acm" "$stage/acm.old"
-    test ! -d "$acm_dir/acm.old"
-    mv -f "$stage/acm.old" "$acm_dir/acm.old"
+  if [ -L "$acm_dir/acm" ] || [ -d "$acm_dir/acm" ] || [ -d "$acm_dir/acm.old" ]; then
+    printf 'Invalid executable or rollback path.\n' >&2
+    exit 1
+  fi
+  saved="$recovery/current"
+  unreadable=no
+  if [ -f "$acm_dir/acm" ]; then
+    if current_version=$("$acm_dir/acm" version 2>/dev/null) && [ "${current_version#acm }" != "$current_version" ]; then
+      live_version=${current_version#acm }
+      live_version=${live_version%% *}
+      release_version='(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-pre\.[1-9][0-9]*)?'
+      if ! printf '%s\n' "$live_version" | LC_ALL=C grep -Eq "^$release_version$"; then
+        unreadable=yes
+      elif [ "$live_version" = "$version" ]; then
+        if cmp -s "$stage/acm" "$acm_dir/acm"; then printf '%s\n' "$current_version"; exit 0; fi
+        saved="$recovery/repair"
+      fi
+    else
+      unreadable=yes
+    fi
+    if [ "$unreadable" = yes ]; then saved="$recovery/repair"; fi
+    (umask 077; mkdir "$recovery")
+    ln "$acm_dir/acm" "$saved"
   fi
   mv -f "$stage/acm" "$acm_dir/acm"
   test "$("$acm_dir/acm" version)" = "$staged_version"
+  if [ -f "$saved" ]; then
+    if [ "$unreadable" = yes ]; then
+      printf 'Replaced an unreadable executable. Its bytes are in %s. acm.old was preserved. See Rollback.\n' "$saved" >&2
+    else
+      if [ "$saved" = "$recovery/repair" ]; then rm "$saved"; else mv -f "$saved" "$acm_dir/acm.old"; fi
+      rmdir "$recovery"
+    fi
+  fi
   printf '%s\n' "$staged_version"
 )
 ```
@@ -166,6 +223,112 @@ Use the matching archive for your platform:
 - `acm_<version>_linux_arm64.tar.gz`
 - `acm_<version>_windows_amd64.zip`
 - `acm_<version>_windows_arm64.zip`
+
+### Windows manual install
+
+Close acm. In a private download directory, paste the following into PowerShell. Set `$Requested` to the pinned version and `$Arch` to `amd64` or `arm64` for your system. Authenticate `gh` to GitHub.com first if the repository is private.
+
+```powershell
+& {
+    $ErrorActionPreference = "Stop"
+    $Requested = "0.1.0-pre.2"
+    $Arch = "amd64"
+    $Tag = "v$Requested"
+    $Release = "acm_${Requested}_windows_$Arch"
+    $Archive = "$Release.zip"
+    gh release download $Tag -R github.com/dotaikit/acm -p $Archive -p checksums.txt
+    if ($LASTEXITCODE -ne 0) { throw "Release download failed" }
+    $Entries = @(Get-Content -LiteralPath .\checksums.txt | Where-Object {
+        $_ -cmatch ('^\S+[ \t]+\*?' + [regex]::Escape($Archive) + '\z')
+    })
+    if ($Entries.Count -ne 1) { throw "Expected one checksum for $Archive" }
+    $Hash = [regex]::Match($Entries[0], '^([0-9a-fA-F]{64})[ \t]')
+    if (-not $Hash.Success -or (Get-FileHash -LiteralPath $Archive -Algorithm SHA256).Hash -ne $Hash.Groups[1].Value) {
+        throw "Invalid or mismatched checksum for $Archive"
+    }
+
+    $Acmdir = if ($env:ACM_INSTALL_DIR) { $env:ACM_INSTALL_DIR } else { Join-Path $HOME ".local\bin" }
+    [void][IO.Directory]::CreateDirectory($Acmdir)
+    $Lock = [IO.File]::Open((Join-Path $Acmdir ".acm.exe.upgrade.lock"),
+        [IO.FileMode]::OpenOrCreate, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None)
+    $Stage = Join-Path $Acmdir (".acm-install-" + [guid]::NewGuid())
+    try {
+        $Recovery = Join-Path $Acmdir ".acm.exe.upgrade-recovery"
+        if (Test-Path -LiteralPath $Recovery) { throw "Install recovery is pending at $Recovery. See Rollback." }
+        $Live = Join-Path $Acmdir "acm.exe"
+        Add-Type -AssemblyName System.IO.Compression.FileSystem
+        [void][IO.Directory]::CreateDirectory($Stage)
+        $Candidate = Join-Path $Stage "acm.exe"
+        $Zip = [IO.Compression.ZipFile]::OpenRead((Get-Item -LiteralPath $Archive).FullName)
+        try {
+            $Entries = @($Zip.Entries | Where-Object { $_.FullName -ceq "$Release/acm.exe" })
+            if ($Entries.Count -ne 1 -or $Entries[0].Length -le 0 -or $Entries[0].Length -gt 64MB) {
+                throw "Expected one acm.exe within the executable size limit"
+            }
+            [IO.Compression.ZipFileExtensions]::ExtractToFile($Entries[0], $Candidate)
+        } finally {
+            $Zip.Dispose()
+        }
+        $Expected = '^acm ' + [regex]::Escape($Requested) + '( |$)'
+        $Reported = & $Candidate version
+        if ($LASTEXITCODE -ne 0 -or "$Reported" -cnotmatch $Expected) { throw "Unexpected candidate version" }
+        if ([IO.File]::Exists($Live)) {
+            try {
+                $Current = & $Live version 2>$null
+                $Unreadable = $LASTEXITCODE -ne 0 -or "$Current" -cnotmatch '^acm (0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-pre\.[1-9][0-9]*)?( |$)'
+            } catch {
+                $Unreadable = $true
+            }
+            $SameVersion = -not $Unreadable -and "$Current" -cmatch $Expected
+            $Repair = $Unreadable -or $SameVersion
+            if ($SameVersion -and (Get-FileHash -LiteralPath $Live).Hash -eq (Get-FileHash -LiteralPath $Candidate).Hash) {
+                $Reported
+                return
+            }
+            $Saved = Join-Path $Stage "prior.exe"
+            [IO.File]::Copy($Live, $Saved)
+            [void][IO.Directory]::CreateDirectory($Recovery)
+            $Previous = Join-Path $Recovery $(if ($Repair) { "repair.exe" } else { "current.exe" })
+            [IO.File]::Move($Saved, $Previous)
+            $NativeBackup = Join-Path $Recovery "replace.exe"
+            try {
+                [IO.File]::Replace($Candidate, $Live, $NativeBackup)
+            } catch {
+                if (-not [IO.File]::Exists($Live)) { [IO.File]::Copy($Previous, $Live) }
+                throw "Replacement failed. Check the saved executable at $Previous."
+            }
+        } else {
+            [IO.File]::Move($Candidate, $Live)
+        }
+        $Reported = & $Live version
+        if ($LASTEXITCODE -ne 0 -or "$Reported" -cnotmatch $Expected) { throw "Live check failed. Inspect $Recovery." }
+        if (Test-Path -LiteralPath $Recovery) {
+            if (-not $Repair) {
+                $Backup = Join-Path $Acmdir "acm.old"
+                if ([IO.File]::Exists($Backup)) {
+                    [IO.File]::Replace($Previous, $Backup, (Join-Path $Recovery "previous.old"))
+                } else {
+                    [IO.File]::Move($Previous, $Backup)
+                }
+            }
+            if ($Unreadable) {
+                Write-Warning "Replaced an unreadable executable. acm.old was preserved. See Rollback to clear $Recovery."
+            } else {
+                [IO.Directory]::Delete($Recovery, $true)
+            }
+        }
+        $Reported
+    } finally {
+        try {
+            if ([IO.Directory]::Exists($Stage)) { [IO.Directory]::Delete($Stage, $true) }
+        } finally {
+            $Lock.Dispose()
+        }
+    }
+}
+```
+
+Add the install directory to PATH if necessary and verify `acm version`. To save the pre channel, run `acm upgrade channel pre`.
 
 ### Source Build
 
@@ -198,12 +361,72 @@ brew uninstall acm
 scoop uninstall acm
 ```
 
-For a manual install on macOS or Linux, move the binary and any rollback copy out of the install directory. The same commands move acm's data directory for either a manual or package-manager install. That directory holds saved configs, backups, managed clients, and the shims in `~/.acm/bin` and `~/.acm/libexec`. Keep the moved directory private because it can contain credentials.
+On macOS and Linux, paste these two helpers into the shell you use for uninstall, rollback, or state restore. Set `ACM_INSTALL_DIR` to the directory containing the manual installation if you used a custom path.
 
 ```sh
-(
+acm_with_install_lock() (
+  set -eu
   acm_dir=${ACM_INSTALL_DIR:-"$HOME/.local/bin"}
-  uninstall_backup=$(mktemp -d "$HOME/acm-uninstall.XXXXXXXX") || exit
+  mkdir -p "$acm_dir"
+  acm_install_path=$(cd -L -- "$acm_dir" && pwd -L)
+  acm_dir=$(cd -P -- "$acm_dir" && pwd -P)
+  lock_file="$acm_dir/.acm.upgrade.lock"
+  recovery="$acm_dir/.acm.upgrade-recovery"
+  (umask 077; mkdir "$lock_file.d") || {
+    printf 'Install lock is held at %s. See Rollback if the process was interrupted.\n' "$lock_file.d" >&2
+    exit 1
+  }
+  trap 'rm -f "$lock_file.d/pid"; rmdir "$lock_file.d"' EXIT
+  trap 'exit 1' INT TERM
+  sh -c 'printf "%s\n" "$PPID"' > "$lock_file.d/pid"
+  if command -v flock >/dev/null 2>&1; then
+    exec 9>>"$lock_file"
+    flock -n 9 || { printf 'Another acm installer holds the file lock.\n' >&2; exit 1; }
+  elif [ -e "$acm_dir/acm" ] || [ -L "$acm_dir/acm" ]; then
+    lock_status=2
+    if [ -x "$acm_dir/acm" ] && [ ! -L "$acm_dir/acm" ]; then
+      exec 9>>"$lock_file"
+      if lock_result=$("$acm_dir/acm" __install-lock 2>/dev/null); then
+        test "$lock_result" = locked
+        lock_status=0
+      else
+        lock_status=$?
+        test "$lock_status" -eq 2 || { printf 'Another acm installer holds the file lock.\n' >&2; exit 1; }
+      fi
+    fi
+    if [ "$lock_status" -eq 2 ] && [ "${ACM_ALLOW_LEGACY_UNLOCKED:-}" != 1 ]; then
+      printf 'Install flock and retry, or confirm no older acm upgrade is running or will start during this operation, then retry with ACM_ALLOW_LEGACY_UNLOCKED=1.\n' >&2
+      exit 1
+    fi
+  fi
+  if [ -e "$recovery" ] || [ -L "$recovery" ]; then
+    printf 'Recovery is pending at %s. See Rollback.\n' "$recovery" >&2
+    exit 1
+  fi
+  "$@"
+)
+
+acm_check_state_layout() (
+  acm_home=$(cd -P -- "$HOME" && pwd -P) || exit
+  for entry in .acm .codex .claude .gemini .grok; do
+    for path in "$acm_dir" "$acm_install_path"; do
+      case "$path" in
+        "$acm_home/$entry"|"$acm_home/$entry/"*|"$HOME/$entry"|"$HOME/$entry/"*)
+          printf 'Install directory %s is inside state root %s. Select an install directory outside the state roots before moving state.\n' "$path" "$acm_home/$entry" >&2
+          exit 1 ;;
+      esac
+    done
+  done
+)
+```
+
+For a manual install, move the binary and any rollback copy out of the install directory. The same commands move acm's data directory for either a manual or package-manager install. That directory holds saved configs, backups, managed clients, and shims. Keep the moved directory private because it can contain credentials.
+
+```sh
+uninstall_acm() (
+  set -eu
+  acm_check_state_layout
+  uninstall_backup=$(mktemp -d "$HOME/acm-uninstall.XXXXXXXX")
   printf 'Moving acm files to %s\n' "$uninstall_backup"
   for path in "$acm_dir/acm" "$acm_dir/acm.old" "$HOME/.acm"; do
     if [ -e "$path" ] || [ -L "$path" ]; then
@@ -213,9 +436,10 @@ For a manual install on macOS or Linux, move the binary and any rollback copy ou
     fi
   done
 )
+acm_with_install_lock uninstall_acm
 ```
 
-Set `acm_dir` to the directory you installed into if you used a custom path. For a Windows manual install, move `acm.exe` from `%USERPROFILE%\.local\bin` or your custom install directory, and move `%USERPROFILE%\.acm` to a private backup location. For a Scoop install, move the data directory after uninstalling the package.
+Set `acm_dir` to the directory you installed into if you used a custom path. For a Windows manual install, move `acm.exe` and `acm.old` from `%USERPROFILE%\.local\bin` or your custom install directory, and move `%USERPROFILE%\.acm` to a private backup location. For a Scoop install, move the data directory after uninstalling the package.
 
 If you added a line to your shell startup file for `~/.acm/bin`, remove that line. Remove the install directory from your shell or Windows user PATH if you added it solely for acm. Open a new terminal to pick up the PATH change. The client config directories `~/.codex`, `~/.claude`, `~/.gemini`, and `~/.grok` belong to the clients.
 
@@ -223,74 +447,214 @@ On macOS or Linux, run `command -v acm` in the new terminal. It should print not
 
 ## Rollback
 
-On macOS and Linux, `acm upgrade` leaves the previous executable as `acm.old` beside the new one. Verify its version, save the current executable, and install the older copy:
+On macOS and Linux, `acm upgrade` leaves the previous executable as `acm.old` beside the new one. Paste the Unix lock helpers from Uninstall into this shell first. Set `requested` to the version you intend to restore. If you also need to restore saved state, define the restore functions below and set `ACM_STATE_BACKUP` to the backup directory before running the rollback block. The block checks for pending recovery and verifies the rollback executable before moving any state. The install directory must be outside the state roots for a combined rollback.
 
 ```sh
-(
+requested=0.1.0
+rollback_acm() (
   set -eu
-  acm_dir=${ACM_INSTALL_DIR:-"$HOME/.local/bin"}
+  if [ -n "${ACM_STATE_BACKUP:-}" ]; then acm_check_state_layout; fi
   candidate="$acm_dir/acm.old"
-  rollback_backup=$(mktemp -d "$HOME/acm-rollback.XXXXXXXX")
   stage=$(mktemp -d "$acm_dir/.acm-rollback.XXXXXXXX")
   trap 'rm -rf "$stage"' EXIT
+  trap 'exit 1' INT TERM
   cp -p "$candidate" "$stage/acm"
-  "$stage/acm" version
+  expected=$("$stage/acm" version)
+  case "$expected" in
+    "acm $requested"|"acm $requested "*) printf 'Rollback candidate: %s\n' "$expected" ;;
+    *) printf 'Expected rollback candidate acm %s, got %s.\n' "$requested" "$expected" >&2; exit 1 ;;
+  esac
+  rollback_backup=$(mktemp -d "$HOME/acm-rollback.XXXXXXXX")
   if [ -e "$acm_dir/acm" ]; then
     test -f "$acm_dir/acm"
     cp -p "$acm_dir/acm" "$rollback_backup/acm"
   fi
-  mv -f "$stage/acm" "$acm_dir/acm"
-  "$acm_dir/acm" version
   printf 'Saved the replaced executable in %s\n' "$rollback_backup"
+  if [ -n "${ACM_STATE_BACKUP:-}" ]; then
+    restore_acm_state_locked "$ACM_STATE_BACKUP"
+  fi
+  mv -f "$stage/acm" "$acm_dir/acm"
+  reported=$("$acm_dir/acm" version)
+  test "$reported" = "$expected" || { printf 'Unexpected live version. Check the saved executable and state.\n' >&2; exit 1; }
+  printf '%s\n' "$reported"
 )
+acm_with_install_lock rollback_acm
 ```
 
-If you saved a separate copy, set `candidate` to its path. For a manual Windows install, keep a copy of the current `acm.exe` and put the saved executable in its place.
+If you saved a separate copy, set `candidate` to its path. For a manual Windows install, close acm and set `$Requested` to the rollback version. Define the Windows restore functions below first if you also need to restore state. Set `$StateBackup` to its directory or leave it empty for a binary-only rollback.
 
-If an upgrade was interrupted, look beside the installed executable for `.acm.upgrade-recovery`. Its `current` file is the executable that was active before the upgrade, and `previous` is the earlier `.old` when one existed. Inspect them with `version`, then move the recovery directory to a safe location before retrying. For a custom executable filename, replace `acm` in the directory name with that filename.
+```powershell
+$ErrorActionPreference = "Stop"
+$Acmdir = if ($env:ACM_INSTALL_DIR) { $env:ACM_INSTALL_DIR } else { Join-Path $HOME ".local\bin" }
+$Requested = "0.1.0"
+$StateBackup = ""
+$Lock = [IO.File]::Open((Join-Path $Acmdir ".acm.exe.upgrade.lock"),
+    [IO.FileMode]::OpenOrCreate, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None)
+try {
+    $Recovery = Join-Path $Acmdir ".acm.exe.upgrade-recovery"
+    if (Test-Path -LiteralPath $Recovery) { throw "Install recovery is pending. Follow the recovery instructions below." }
+    $Live = Join-Path $Acmdir "acm.exe"
+    $Stage = Join-Path $Acmdir (".acm-rollback-" + [guid]::NewGuid())
+    [void][IO.Directory]::CreateDirectory($Stage)
+    $Candidate = Join-Path $Stage "acm.exe"
+    $Previous = Join-Path $Stage "replaced.exe"
+    Copy-Item -LiteralPath (Join-Path $Acmdir "acm.old") -Destination $Candidate
+    $Expected = & $Candidate version
+    $VersionPattern = '^acm ' + [regex]::Escape($Requested) + '( |$)'
+    if ($LASTEXITCODE -ne 0 -or "$Expected" -cnotmatch $VersionPattern) { throw "Expected rollback candidate acm $Requested" }
+    if ([IO.File]::Exists($Live)) {
+        $Saved = Join-Path $Stage "saved.exe"
+        [IO.File]::Copy($Live, $Saved)
+        Write-Host "Saved the replaced executable in $Saved"
+    }
+    if ($StateBackup) { Restore-AcmStateUnderLock $StateBackup $Acmdir }
+    if ([IO.File]::Exists($Live)) {
+        try {
+            [IO.File]::Replace($Candidate, $Live, $Previous)
+        } catch {
+            if (-not [IO.File]::Exists($Live)) { [IO.File]::Move($Saved, $Live) }
+            throw "Rollback replacement failed. The original executable was saved in $Stage"
+        }
+    } else {
+        [IO.File]::Move($Candidate, $Live)
+    }
+    $Reported = & $Live version
+    if ($LASTEXITCODE -ne 0 -or "$Reported" -cne "$Expected") {
+        throw "The installed executable failed its version check. Check $Stage and the printed state directory for the saved copies."
+    }
+    $Reported
+} finally {
+    $Lock.Dispose()
+}
+```
 
-For Homebrew, extract the older formula from the tap history, then install it from a local tap. Use a version present in that history and create the local tap once:
+If an install or upgrade was interrupted, wait for it to exit. Look beside the installed executable for `.acm.upgrade-recovery` or `.acm.exe.upgrade-recovery` on Windows. For a custom executable filename, use that filename in the directory name. On macOS and Linux, run `acm version` and inspect `current` and `previous` in the recovery directory with their own `version` command if those files exist. On Windows the candidate is named `current.exe`. Then use the case that matches your files.
+
+- Before promotion, the live executable matches `current` byte for byte, the recovery directory is empty, or it contains only `previous` and `cmp -s previous acm.old` (using their full paths) confirms the existing rollback copy is still in place. Keep the live executable and the existing `acm.old`. Move the recovery directory aside before retrying.
+- After promotion, `current` still holds the executable you were running and the live file contains the new version. Check `current` with `version`, save any existing `acm.old` in a private location, then move `current` to `acm.old` beside the live executable. On Windows move `current.exe` to `acm.old`. Use the resulting `acm.old` for rollback if needed.
+- After publishing the backup, `current` is absent and `acm.old` holds the executable you were running. If `previous` exists and differs from `acm.old`, it is the older backup. Compare bytes with `cmp -s` on Unix or `Get-FileHash` on Windows when two executables report the same version.
+- A repair saves the replaced build as `repair` on Unix or `repair.exe` on Windows. When the previous executable could not report a version, the installer keeps that recovery file and preserves `acm.old`. Verify the live build and move the recovery directory aside. If the live name is vacant, verify the repair copy before restoring it as you would the saved `current` or `current.exe` below.
+- If Windows has no live `acm.exe`, copy `current.exe` from the recovery directory to a new temporary `acm.exe`, verify its version, then move it into the vacant live path. Retain the recovery copy until the live executable has been checked.
+
+To finish or to discard the pending recovery after checking the files, move the recovery directory out of the install directory. Keep it in a private location until you have verified the version you intend to run. On macOS or Linux, an interrupted process can also leave `.acm.upgrade.lock.d`. Check the PID in its `pid` file and confirm the installer or updater has exited before moving the lock directory aside. If there is no PID file, confirm no installation or update is running. The sibling `.acm.upgrade.lock` file can remain in place. For an interrupted pre-channel installer, use `acm upgrade channel` to check the saved channel and `acm upgrade channel pre` to save it if desired.
+
+For Homebrew, set `requested` to an older version in the tap history. The block stages the extracted formula and verifies it before switching the link.
 
 ```sh
 (
-  set -e
-  brew tap-new local/acm-rollback
-  brew extract --version=0.1.0 dotaikit/tap/acm local/acm-rollback
-  brew install --skip-link local/acm-rollback/acm@0.1.0
+  set -eu
+  requested=0.1.0
+  formula="local/acm-rollback/acm@$requested"
+  brew tap | grep -Fxq local/acm-rollback || brew tap-new local/acm-rollback
+  brew extract --force --version="$requested" dotaikit/tap/acm local/acm-rollback
+  HOMEBREW_NO_INSTALL_CLEANUP=1 brew install --skip-link "$formula"
+  candidate="$(brew --prefix "$formula")/bin/acm"
+  expected=$("$candidate" version)
+  case "$expected" in
+    "acm $requested"|"acm $requested "*) ;;
+    *) printf 'Expected acm %s from the staged keg, got %s.\n' "$requested" "$expected" >&2; exit 1 ;;
+  esac
   brew unlink acm
-  brew link --force acm@0.1.0 || { brew link acm; exit 1; }
-  acm version
+  hash -r
+  if brew link --force "$formula" && test "$(command -v acm)" -ef "$candidate" &&
+      reported=$(acm version) && test "$reported" = "$expected"; then
+    printf '%s\n' "$reported"
+  else
+    brew unlink "$formula"
+    brew link acm
+    hash -r
+    acm version
+    printf 'Rollback link or PATH check failed. Check command -v acm.\n' >&2
+    exit 1
+  fi
+)
+```
+
+Homebrew stores the extracted formula under `Cellar/acm@0.1.0/`. To return, set `rollback_formula` to the linked versioned formula and `requested` to the expected unversioned release. `brew install --skip-link` installs or upgrades the unversioned formula while the rollback keg remains linked.
+
+```sh
+(
+  set -eu
+  rollback_formula=local/acm-rollback/acm@0.1.0
+  requested=0.2.0
+  brew update
+  unset HOMEBREW_NO_INSTALL_UPGRADE
+  HOMEBREW_NO_INSTALL_CLEANUP=1 brew install --skip-link acm
+  candidate="$(brew --prefix acm)/bin/acm"
+  expected=$("$candidate" version)
+  case "$expected" in
+    "acm $requested"|"acm $requested "*) ;;
+    *) printf 'Expected acm %s from the staged keg, got %s.\n' "$requested" "$expected" >&2; exit 1 ;;
+  esac
+  brew unlink "$rollback_formula"
+  hash -r
+  if brew link acm && test "$(command -v acm)" -ef "$candidate" &&
+      reported=$(acm version) && test "$reported" = "$expected"; then
+    printf '%s\n' "$reported"
+  else
+    brew unlink acm
+    brew link --force "$rollback_formula"
+    hash -r
+    acm version
+    printf 'Return link or PATH check failed. Check command -v acm.\n' >&2
+    exit 1
+  fi
 )
 ```
 
 For Scoop, reset to an older version that remains installed:
 
 ```powershell
-scoop reset acm@0.1.0
-acm version
+$Requested = "0.1.0"
+scoop reset "acm@$Requested"
+if ($LASTEXITCODE -ne 0) { throw "Scoop reset failed" }
+$Reported = acm version
+$Expected = '^acm ' + [regex]::Escape($Requested) + '( |$)'
+if ($LASTEXITCODE -ne 0 -or "$Reported" -cnotmatch $Expected) {
+    throw "Expected acm $Requested. Check Get-Command acm -All, or use the side-by-side procedure if Scoop cleaned up that version."
+}
+$Reported
 ```
 
-If that version was cleaned up, save its published `scoop-acm.json` as `acm.json` first. Keep a state backup and the manifest for your current version, then run these commands from the directory containing the older manifest:
+If that version was cleaned up, download its published `scoop-acm.json` into a private directory. Install it as a separate app with its own shim, then select it for the current PowerShell session. Your usual Scoop app remains available in new sessions. To replace an existing `acm-rollback`, first use a fresh PowerShell session and verify that the standard `acm version` works, then run `scoop uninstall acm-rollback` and repeat this block with the new manifest. To return to the standard app, restore `$env:Path = $SavedPath` or open a fresh session, and verify `acm version`.
 
 ```powershell
-scoop uninstall acm
-if ($LASTEXITCODE -ne 0) { throw "Scoop uninstall failed" }
-scoop install .\acm.json
-if ($LASTEXITCODE -ne 0) { throw "Install failed. Reinstall from the retained manifest to recover." }
-acm version
+$Requested = "0.1.0"
+$Manifest = Get-Content -Raw .\scoop-acm.json | ConvertFrom-Json
+if ("$($Manifest.version)" -cne $Requested) { throw "Expected a manifest for acm $Requested" }
+$Manifest.bin = @(,@("acm.exe", "acm-rollback"))
+$Manifest | ConvertTo-Json -Depth 16 | Set-Content -Encoding ASCII .\acm-rollback.json
+scoop install .\acm-rollback.json
+if ($LASTEXITCODE -ne 0) { throw "Scoop rollback install failed" }
+$RollbackDir = (scoop prefix acm-rollback).Trim()
+if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath (Join-Path $RollbackDir "acm.exe"))) {
+    throw "Could not locate the rollback executable"
+}
+$Reported = & (Join-Path $RollbackDir "acm.exe") version
+$Expected = '^acm ' + [regex]::Escape($Requested) + '( |$)'
+if ($LASTEXITCODE -ne 0 -or "$Reported" -notmatch $Expected) { throw "Unexpected rollback version" }
+$SavedPath = $env:Path
+$env:Path = "$RollbackDir;$SavedPath"
+$Reported = acm version
+if ($LASTEXITCODE -ne 0 -or "$Reported" -cnotmatch $Expected) {
+    $env:Path = $SavedPath
+    throw "The shell resolved a different acm version. Check Get-Command acm -All."
+}
+$Reported
 ```
 
-The Homebrew and Scoop rollback walkthroughs use offline command fixtures. The current round has no native package-manager walkthrough.
+Homebrew and Scoop were checked with offline stand-ins. Native package-manager execution remains unverified.
 
 Changing the binary leaves the state in `~/.acm` at its current format. An older binary may display different config status, fail to read newer state, or refresh shims to its own format.
 
 ### Back up and restore state
 
-Before upgrading, exit acm and all four clients so the config files stay still during the backup. The state and client directories can contain credentials. Store the archive privately. On macOS or Linux:
+Before upgrading, record `acm version` alongside the backup so you can identify the matching executable. Exit acm and all four clients so the config files stay still during the backup. The state and client directories can contain credentials. Store the archive privately. On macOS or Linux:
 
 ```sh
 (
   set -eu
+  umask 077
   backup=$(mktemp -d "$HOME/acm-state.XXXXXXXX")
   set --
   for entry in .acm .codex .claude .gemini .grok; do
@@ -305,15 +669,20 @@ Before upgrading, exit acm and all four clients so the config files stay still d
 )
 ```
 
-To restore, exit the clients and acm again, restore the matching executable as described above, and run this block from the saved backup directory. It verifies the archive and checks the staged extraction before moving any live directories. The backup and restore blocks assume the listed state directories are real directories. If you use a symlink for one, back up and restore its target separately.
+To restore alongside a binary rollback, exit the clients and acm again. Paste the Unix lock helpers from Uninstall and the functions below into your shell. Set `ACM_STATE_BACKUP` to the directory containing `state.tar` and `state.sha256`. If you only need to restore state, run `restore_acm_state "/path/to/backup" 0.1.0` with the version that matches the backup. Both paths hold the install lock from version verification through the final state move. These blocks assume the state roots are real directories. If you use a symlink for one, back up and restore its target separately.
 
 ```sh
-(
+stage_acm_state() (
   set -eu
+  cd "$1"
+  if ! awk 'NR != 1 || length($1) != 64 || $1 ~ /[^0-9a-fA-F]/ ||
+      $0 !~ /^[0-9a-fA-F]+ [ *]state\.tar$/ {exit 1}
+      END {if (NR != 1) exit 1}' state.sha256; then
+    printf 'Expected exactly one SHA-256 entry for state.tar.\n' >&2
+    exit 1
+  fi
   shasum -a 256 -c state.sha256
-  stage=$(mktemp -d "$HOME/acm-state-staging.XXXXXXXX")
-  swapping=no
-  trap 'if [ "$swapping" = no ]; then rm -rf "$stage"; fi' EXIT
+  stage=$2
   tar -tf state.tar > "$stage/members"
   awk -F / '
     $1 !~ /^\.(acm|codex|claude|gemini|grok)$/ || /(^|\/)\.\.(\/|$)/ {exit 1}
@@ -327,20 +696,276 @@ To restore, exit the clients and acm again, restore the matching executable as d
       test ! -L "$stage/state/$entry"
     fi
   done
+)
+
+restore_acm_state_locked() (
+  set -eu
+  acm_check_state_layout
+  stage=$(mktemp -d "$HOME/acm-state-staging.XXXXXXXX")
+  retain=no
+  trap 'if [ "$retain" = no ]; then rm -rf "$stage"; fi' EXIT
+  stage_acm_state "$1" "$stage"
+  for entry in .acm .codex .claude .gemini .grok; do
+    if [ -e "$HOME/$entry" ] || [ -L "$HOME/$entry" ]; then
+      test -d "$HOME/$entry"
+      test ! -L "$HOME/$entry"
+    fi
+  done
   current=$(mktemp -d "$HOME/acm-state-before-restore.XXXXXXXX")
   printf 'Moving current state to %s\n' "$current"
   printf 'Restoring staged state from %s\n' "$stage/state"
-  swapping=yes
+  move_failed() {
+    printf 'Move failed for %s during %s.\n' "$entry" "$1" >&2
+    printf 'Keep %s and %s. Use the completed moves above and the recovery steps below to continue or reverse the restore.\n' "$current" "$stage/state" >&2
+    exit 1
+  }
+  retain=yes
   for entry in .acm .codex .claude .gemini .grok; do
-    if [ -e "$HOME/$entry" ]; then mv "$HOME/$entry" "$current/"; fi
-    if [ -d "$stage/state/$entry" ]; then mv "$stage/state/$entry" "$HOME/"; fi
+    if [ -d "$HOME/$entry" ]; then
+      mv "$HOME/$entry" "$current/" || move_failed 'saving live state'
+      printf 'Saved %s in %s\n' "$entry" "$current"
+    fi
+    if [ -d "$stage/state/$entry" ]; then
+      mv "$stage/state/$entry" "$HOME/" || move_failed 'restoring archive state'
+      printf 'Restored %s from the archive\n' "$entry"
+    fi
   done
-  swapping=no
-  acm version
+)
+
+restore_acm_state_current() (
+  set -eu
+  requested=$2
+  reported=$("$acm_dir/acm" version)
+  case "$reported" in
+    "acm $requested"|"acm $requested "*) restore_acm_state_locked "$1" ;;
+    *) printf 'Expected installed acm %s for this state backup.\n' "$requested" >&2; exit 1 ;;
+  esac
+)
+
+restore_acm_state() {
+  acm_with_install_lock restore_acm_state_current "$1" "$2"
+}
+
+verify_acm_state_restore() (
+  set -eu
+  check=$(mktemp -d "$HOME/acm-state-verify.XXXXXXXX")
+  trap 'rm -rf "$check"' EXIT
+  stage_acm_state "$1" "$check"
+  compare_tree() {
+    find "$1/$3" -exec sh -ec '
+      from=$1; to=$2; shift 2
+      for path do
+        other=$to${path#"$from"}
+        if [ -L "$path" ]; then
+          [ -L "$other" ] && [ "$(readlink "$path")" = "$(readlink "$other")" ] || exit 1
+        elif [ -d "$path" ]; then
+          [ -d "$other" ] && [ ! -L "$other" ] || exit 1
+        else
+          [ -f "$path" ] && [ -f "$other" ] && [ ! -L "$other" ] && cmp -s "$path" "$other" || exit 1
+        fi
+      done
+    ' sh "$1" "$2" {} +
+  }
+  for entry in .acm .codex .claude .gemini .grok; do
+    if [ -d "$check/state/$entry" ]; then
+      if ! compare_tree "$check/state" "$HOME" "$entry" || ! compare_tree "$HOME" "$check/state" "$entry"; then
+        printf 'Restored %s differs from the archive. Keep the saved state and resolve it before rolling back the binary.\n' "$entry" >&2
+        exit 1
+      fi
+    elif [ -e "$HOME/$entry" ] || [ -L "$HOME/$entry" ]; then
+      printf 'Unexpected live state at %s. Keep the saved state and resolve it before rolling back the binary.\n' "$HOME/$entry" >&2
+      exit 1
+    fi
+  done
 )
 ```
 
-On Windows, with the clients and acm closed, copy `%USERPROFILE%\.acm` and the client config directories you use to a private backup directory. To restore, keep a separate copy of the current directories before copying the saved ones back. Verify the restored executable with `acm version`.
+Each `Saved` line identifies an original directory moved to the before-restore directory. Each `Restored` line identifies an archived directory now in your home directory. If a move fails, check the three locations printed by the block before trying it again.
+
+- To continue, start with the failed entry. For each remaining entry, move the original from your home directory into the before-restore directory if it has yet to be saved. Move the corresponding staged directory into your home directory only with that home path vacant. The archive can omit entries.
+- To reverse, move every `Restored` directory back into the staging directory first, keeping its original name. Then move every `Saved` directory from the before-restore directory back into your home directory. Resolve any occupied destination before moving a directory.
+
+After continuing the state moves, use this block in the same shell with the `requested` version from the rollback block. State verification and the binary-only rollback share the install lock.
+
+```sh
+finish_acm_state_rollback() (
+  set -eu
+  verify_acm_state_restore "${ACM_STATE_BACKUP:?set the original state backup directory}"
+  unset ACM_STATE_BACKUP
+  rollback_acm
+  reported=$(command acm version)
+  case "$reported" in
+    "acm $requested"|"acm $requested "*) printf 'Verified on PATH: %s\n' "$reported" ;;
+    *) printf 'Expected acm %s on PATH, got %s. Keep the before-restore state.\n' "$requested" "$reported" >&2; exit 1 ;;
+  esac
+)
+acm_with_install_lock finish_acm_state_rollback
+state_rollback_exit=$?
+if [ "$state_rollback_exit" -eq 0 ]; then unset ACM_STATE_BACKUP; fi
+test "$state_rollback_exit" -eq 0
+```
+
+Keep the before-restore directory until both checks pass.
+
+On Windows, close acm and the clients and define the functions below. Use an NTFS volume. Set `$Backup` to a new directory and run `New-AcmPrivateStateDirectory $Backup` before copying the state directories you use (`.acm`, `.codex`, `.claude`, `.gemini`, and `.grok`) into it with `Copy-Item -Recurse -Force`. Then run `Protect-AcmState $Backup` and `Get-AcmStateManifest $Backup | Set-Content -LiteralPath (Join-Path $Backup "state.manifest") -Encoding UTF8`. Staging and restored state grant access to the current Windows user. For a rollback later, define the same functions in that PowerShell session and set `$StateBackup` in the Windows rollback block. For a state-only restore, run `Restore-AcmState $Backup "0.1.0"` with the version that matches the backup.
+
+```powershell
+function Set-AcmPrivateAcl($Path, [bool]$Directory) {
+    $User = [Security.Principal.WindowsIdentity]::GetCurrent().User
+    $Acl = if ($Directory) {
+        [Security.AccessControl.DirectorySecurity]::new()
+    } else {
+        [Security.AccessControl.FileSecurity]::new()
+    }
+    $Acl.SetOwner($User)
+    $Acl.SetAccessRuleProtection($true, $false)
+    $Inheritance = if ($Directory) { "ContainerInherit, ObjectInherit" } else { "None" }
+    $Acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new(
+        $User, "FullControl", $Inheritance, "None", "Allow"))
+    Set-Acl -LiteralPath $Path -AclObject $Acl -ErrorAction Stop
+}
+
+function Assert-AcmPrivateAcl($Path) {
+    $Sid = [Security.Principal.SecurityIdentifier]
+    $User = [Security.Principal.WindowsIdentity]::GetCurrent().User
+    $Acl = Get-Acl -LiteralPath $Path -ErrorAction Stop
+    $Rules = @($Acl.GetAccessRules($true, $true, $Sid))
+    if (-not $Acl.AreAccessRulesProtected -or $Acl.GetOwner($Sid) -ne $User -or
+        $Rules.Count -ne 1 -or $Rules[0].IdentityReference -ne $User -or
+        $Rules[0].AccessControlType -ne "Allow" -or $Rules[0].FileSystemRights -ne "FullControl") {
+        throw "Expected a private state ACL at $Path"
+    }
+}
+
+function New-AcmPrivateStateDirectory($Path) {
+    if (Test-Path -LiteralPath $Path) { throw "Expected a new private directory at $Path" }
+    New-Item -ItemType Directory -Path $Path -ErrorAction Stop | Out-Null
+    Set-AcmPrivateAcl $Path $true
+    Assert-AcmPrivateAcl $Path
+}
+
+function Protect-AcmState($Root, [switch]$VerifyOnly) {
+    foreach ($Name in ".acm", ".codex", ".claude", ".gemini", ".grok") {
+        $Path = Join-Path $Root $Name
+        if (-not (Test-Path -LiteralPath $Path)) { continue }
+        $Items = @(Get-Item -Force -LiteralPath $Path) + @(Get-ChildItem -Force -Recurse -LiteralPath $Path)
+        foreach ($Item in $Items) {
+            if ($Item.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw "Back up the link target separately: $($Item.FullName)" }
+            if (-not $VerifyOnly) { Set-AcmPrivateAcl $Item.FullName $Item.PSIsContainer }
+            Assert-AcmPrivateAcl $Item.FullName
+        }
+    }
+}
+
+function Get-AcmStateManifest($Root) {
+    $Names = ".acm", ".codex", ".claude", ".gemini", ".grok"
+    $Root = [IO.Path]::GetFullPath($Root).TrimEnd('\')
+    $Records = foreach ($Name in $Names) {
+        $Path = Join-Path $Root $Name
+        if (-not (Test-Path -LiteralPath $Path)) { continue }
+        $Top = Get-Item -Force -LiteralPath $Path
+        if (-not $Top.PSIsContainer -or ($Top.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+            throw "Expected a real directory at $Path"
+        }
+        "directory $Name"
+        foreach ($Item in (Get-ChildItem -Force -Recurse -LiteralPath $Path)) {
+            $Relative = $Item.FullName.Substring($Root.Length + 1)
+            if ($Item.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw "Back up the link target separately: $Relative" }
+            if ($Item.PSIsContainer) {
+                "directory $Relative"
+            } else {
+                $Hash = (Get-FileHash -LiteralPath $Item.FullName -Algorithm SHA256).Hash
+                "$Hash $Relative"
+            }
+        }
+    }
+    $Records | Sort-Object -CaseSensitive
+}
+
+function Restore-AcmStateUnderLock($Backup, $InstallDir) {
+    $ErrorActionPreference = "Stop"
+    $Names = ".acm", ".codex", ".claude", ".gemini", ".grok"
+    $InstallPath = [IO.Path]::GetFullPath($InstallDir).TrimEnd('\', '/')
+    foreach ($Name in $Names) {
+        $StateRoot = [IO.Path]::GetFullPath((Join-Path $HOME $Name))
+        if ($InstallPath -ieq $StateRoot -or $InstallPath.StartsWith("$StateRoot\", [StringComparison]::OrdinalIgnoreCase)) {
+            throw "Select an install directory outside the state roots before moving state."
+        }
+    }
+    $ExpectedState = @(Get-Content -LiteralPath (Join-Path $Backup "state.manifest"))
+    if ($ExpectedState.Count -eq 0) { throw "The backup manifest is empty" }
+    $Staging = Join-Path $HOME ("acm-state-staging-" + [guid]::NewGuid())
+    $Reversal = Join-Path $HOME ("acm-state-before-restore-" + [guid]::NewGuid())
+    New-AcmPrivateStateDirectory $Staging
+    Write-Host "Staging the saved state in $Staging"
+    foreach ($Name in $Names) {
+        $Source = Join-Path $Backup $Name
+        if (Test-Path -LiteralPath $Source) {
+            Copy-Item -LiteralPath $Source -Destination (Join-Path $Staging $Name) -Recurse -Force
+        }
+        $Live = Join-Path $HOME $Name
+        if (Test-Path -LiteralPath $Live) {
+            $Item = Get-Item -Force -LiteralPath $Live
+            if (-not $Item.PSIsContainer -or ($Item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+                throw "Expected a real directory at $Live"
+            }
+        }
+    }
+    $ActualState = @(Get-AcmStateManifest $Staging)
+    if ($ActualState.Count -eq 0 -or (Compare-Object $ExpectedState $ActualState -CaseSensitive)) {
+        throw "The staged state differs from the backup manifest"
+    }
+    Protect-AcmState $Staging
+    New-AcmPrivateStateDirectory $Reversal
+    Write-Host "Saving current state in $Reversal"
+    foreach ($Name in $Names) {
+        $Live = Join-Path $HOME $Name
+        $Staged = Join-Path $Staging $Name
+        try {
+            if ([IO.Directory]::Exists($Live)) {
+                [IO.Directory]::Move($Live, (Join-Path $Reversal $Name))
+                Write-Host "Saved $Name in $Reversal"
+            }
+            if ([IO.Directory]::Exists($Staged)) {
+                [IO.Directory]::Move($Staged, $Live)
+                Write-Host "Restored $Name from $Staging"
+            }
+        } catch {
+            throw "Move failed for $Name. Keep $Reversal and $Staging and follow the recovery steps below."
+        }
+    }
+    Protect-AcmState $HOME -VerifyOnly
+    $LiveState = @(Get-AcmStateManifest $HOME)
+    if ($LiveState.Count -eq 0 -or (Compare-Object $ExpectedState $LiveState -CaseSensitive)) {
+        throw "Live state differs from the verified manifest. Keep $Reversal and $Staging."
+    }
+    Write-Host "Verified live state. Keep $Reversal and $Staging until acm version and the restored state have been checked."
+}
+
+function Restore-AcmState($Backup, [string]$Requested) {
+    $ErrorActionPreference = "Stop"
+    if (-not $Requested) { throw "Specify the acm version that matches this backup" }
+    $Acmdir = if ($env:ACM_INSTALL_DIR) { $env:ACM_INSTALL_DIR } else { Join-Path $HOME ".local\bin" }
+    $Lock = [IO.File]::Open((Join-Path $Acmdir ".acm.exe.upgrade.lock"),
+        [IO.FileMode]::OpenOrCreate, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None)
+    try {
+        $Recovery = Join-Path $Acmdir ".acm.exe.upgrade-recovery"
+        if (Test-Path -LiteralPath $Recovery) { throw "Install recovery is pending at $Recovery. See Rollback." }
+        $Live = Join-Path $Acmdir "acm.exe"
+        $Reported = & $Live version
+        $Expected = '^acm ' + [regex]::Escape($Requested) + '( |$)'
+        if ($LASTEXITCODE -ne 0 -or "$Reported" -cnotmatch $Expected) { throw "Expected installed acm $Requested for this backup" }
+        Restore-AcmStateUnderLock $Backup $Acmdir
+    } finally {
+        $Lock.Dispose()
+    }
+}
+```
+
+If a move fails, use the printed `Saved` and `Restored` lines and inspect the home, staging, and before-restore directories.
+
+- To continue, move any unsaved live directory for the failed entry into the before-restore directory. Move the staged entry into the vacant home path if the backup contains it. Repeat for the remaining entries. Run `Protect-AcmState $HOME -VerifyOnly` and compare `Get-AcmStateManifest $HOME` with the saved manifest. Resume the binary rollback with `$StateBackup` empty after both checks pass.
+- To reverse, move each restored directory into its vacant staging path, then move each saved directory from the before-restore directory into its vacant home path. Keep both saved locations until you have checked the state and the intended executable.
 
 ## Configs
 
@@ -525,11 +1150,11 @@ acm asks only when stdin and stderr are terminals. Prompts, the diff shown befor
 
 ### Exit codes
 
-`0` success; `1` the operation failed or was cancelled; `2` the invocation is wrong (unknown command, flag, or client, a missing argument, or a prompt that needs a flag). `acm doctor` exits 1 when any row is `error`; a `missing` path is exit 0. `acm client run` passes the client's exit code through; it exits 127 when the client binary is missing and 126 when it is not executable.
+`0` success; `1` the operation failed or was cancelled; `2` the invocation is wrong (unknown command, flag, or client, a missing argument, or a prompt that needs a flag). `acm doctor` exits 1 when any row is `error`; a `missing` path is exit 0. `acm client run` passes the client's exit code through; it exits 127 when the client binary is missing and 126 when it is not executable. Both `acm client update` and `acm client update --check` exit 1 when no installed client could be checked. A successful lookup or a usable pin counts as a check. A batch with some readable versions reports unreadable rows and still processes the clients it can check. Install failures return exit 1. Missing installations and unreadable versions have distinct results.
 
 ### JSON output
 
-Each read command with `--json` prints one JSON object on stdout, with no color and no arrows. Every key is always present: strings are `""` when empty and lists are `[]`.
+JSON output contains one object on stdout with every key present. Empty strings use `""` and empty lists use `[]`. If `acm upgrade --check --json` fails to resolve or check a release, stdout is empty and stderr contains the diagnostic. Pending install recovery has its own JSON result and exits 1.
 
 `acm version --json`
 
@@ -543,10 +1168,10 @@ Each read command with `--json` prints one JSON object on stdout, with no color 
 {"checks": [{"name": "codex config", "status": "ok", "detail": "/home/me/.codex"}]}
 ```
 
-`acm upgrade --json` (`status` is `up-to-date`, `update available`, or `updated`; `asset` is empty when up to date, `executable` is set only when updated, `managed_by` and `upgrade_command` only for a package-managed install)
+`acm upgrade --check --json` (`status` is `up-to-date`, `installed version is newer`, `update available`, or `recovery pending`. The `recovery` field names the pending directory. An installing `acm upgrade --json` can also report `updated` with `rollback` set to `published` or `failed`. If rollback was published and recovery cleanup failed, `recovery` names the retained directory and the command exits 1.)
 
 ```json
-{"current": "0.1.0", "channel": "stable", "latest": "0.2.0", "status": "update available", "asset": "acm_0.2.0_linux_amd64.tar.gz", "managed_by": "", "upgrade_command": "", "executable": "", "shims": ""}
+{"current": "0.1.0", "channel": "stable", "latest": "0.2.0", "status": "update available", "asset": "acm_0.2.0_linux_amd64.tar.gz", "managed_by": "", "upgrade_command": "", "executable": "", "shims": "", "rollback": "", "recovery": ""}
 ```
 
 `acm client list --json`
@@ -555,7 +1180,7 @@ Each read command with `--json` prints one JSON object on stdout, with no color 
 {"clients": [{"client": "codex", "installed": true, "version": "1.0.0", "path": ""}]}
 ```
 
-`acm client update --json` (`state` is `current`, `pinned`, `update`, `updated`, `unknown`, or `not installed`)
+`acm client update --check --json` (`state` is `current`, `pinned`, `update`, `latest unreadable`, `invalid pin`, `update failed`, or `not installed`. An installing `acm client update --json` reports `updated` on success. A failed row reports the active version as `current`.)
 
 ```json
 {"clients": [{"client": "codex", "state": "update", "current": "1.0.0", "target": "1.1.0"}]}
@@ -606,7 +1231,7 @@ Each read command with `--json` prints one JSON object on stdout, with no color 
 {"schemas": [{"client": "codex", "kind": "builtin", "location": "https://example.invalid/schema.json", "version": "", "fetched_at": "", "error": ""}]}
 ```
 
-`acm client` installs Codex, Claude, Gemini, and Grok under `~/.acm/clients` and writes shims in `~/.acm/bin`. It does not change system packages, shell aliases, or dotai's permission and sandbox settings. `acm client shell` prints a PATH line and does not edit the shell rc. `acm client list` starts no shell and uses no network; `acm doctor` checks shell aliases with one `$SHELL -ic alias` call (bash or zsh, 3-second limit). Each shim and `~/.acm/libexec/npm` start with `# generated by acm <version>; protocol <n>`. A shim runs `acm client run <client>` whenever `acm` is on PATH, and runs the client binary directly only when `acm` is missing. Every `acm client` command rewrites a shim or the npm wrapper that differs from what the running acm generates, and `acm upgrade` does the same with the new binary after replacing it. `acm config use` replaces config fields and leaves dotai's framework fields in place.
+On macOS and Linux, `acm client` installs Codex, Claude, Gemini, and Grok under `~/.acm/clients` and writes shims in `~/.acm/bin`. Managed client installation, update, and launch shims on Windows are pending. `acm client shell` prints a PATH line. `acm client list` starts no shell and uses no network. `acm doctor` checks shell aliases with one `$SHELL -ic alias` call (bash or zsh, 3-second limit). Each shim and `~/.acm/libexec/npm` start with `# generated by acm <version>; protocol <n>`. A shim runs `acm client run <client>` whenever `acm` is on PATH. Otherwise it runs the validated managed launcher directly. `acm client update --check` is read-only. Other `acm client` commands can refresh generated launchers, and `acm upgrade` refreshes them after replacing the binary. Pins require exact versions such as `1.2.3` or `1.2.3-rc.1`. To repair a saved selector, use `acm client unpin <client>` or pin an exact version. `acm config use` replaces config fields and leaves dotai's framework fields in place.
 
 `acm schema update` is the only command that fetches schemas; `acm client install` and `acm client update` do not. Every HTTP request has a timeout: 15 seconds for npm version lookups and schema downloads. A failed fetch leaves `source.json` unchanged. A `--command` source prints `acm: running schema command: <command>` on stderr before running it.
 
@@ -651,24 +1276,35 @@ go run ./cmd/acm upgrade --check
 
 ## Releases
 
-GitHub Actions builds release artifacts when a `v*` tag is pushed to `git@github.com:dotaikit/acm.git`:
+GitHub Actions builds release artifacts for `v*` tags pushed to `dotaikit/acm`.
+
+Finish other build, test, and disk-heavy work before running the release gate. Set `tag` to the version you intend to publish. The block measures an image built from the exact commit it tags. Record the commit, host load, and result. If a target misses, record the miss and its cause, then repeat the gate after addressing the cause. The workflow also logs an advisory measurement.
 
 ```sh
-git remote add origin git@github.com:dotaikit/acm.git
-git tag v0.1.0
-git push origin v0.1.0
+(
+  set -eu
+  tag=v0.1.0
+  release_commit=$(git rev-parse --verify 'HEAD^{commit}')
+  gate_dir=$(mktemp -d)
+  trap 'rm -rf "$gate_dir"' EXIT
+  git archive --format=tar --output="$gate_dir/context.tar" "$release_commit"
+  docker build --network=none --iidfile "$gate_dir/image-id" -f Dockerfile.test - < "$gate_dir/context.tar"
+  release_image=$(cat "$gate_dir/image-id")
+  printf 'Measuring %s\n' "$release_commit"
+  docker run --rm --network=none --entrypoint go "$release_image" run ./internal/performance
+  case "$tag" in
+    v*-pre.*) ;;
+    *)
+      git fetch origin refs/heads/main:refs/remotes/origin/main
+      git merge-base --is-ancestor "$release_commit" refs/remotes/origin/main
+      ;;
+  esac
+  git tag "$tag" "$release_commit"
+  git push origin "$tag"
+)
 ```
 
-Use a tag such as `v0.1.0-pre.3` for a pre-release. The pre channel can select pre-releases. Stable installs and package managers receive formal releases.
-
-Before pushing a release tag, use the exact commit to build `Dockerfile.test` and run the local container measurement with `--network=none`:
-
-```sh
-docker build --network=none -f Dockerfile.test -t acm-switch-test .
-docker run --rm --network=none --entrypoint go acm-switch-test run ./internal/performance
-```
-
-Record the commit, host load, and the result. Publication requires a complete run that meets every target with other build, test, and disk-heavy work finished. If a run misses a target, record the miss and its diagnosed cause. A rerun counts after that cause has been addressed and the same release commit and targets are measured again. The workflow also logs an advisory measurement.
+For a pre-release, set `tag` to a tag such as `v0.1.0-pre.3`. The ancestry check applies to formal releases. The pre channel can select pre-releases. Stable installs and package managers receive formal releases.
 
 The release workflow runs `go test ./...`, builds Linux/macOS/Windows artifacts for amd64 and arm64, and generates:
 
@@ -678,7 +1314,7 @@ The release workflow runs `go test ./...`, builds Linux/macOS/Windows artifacts 
 - `acm.rb`
 - `scoop-acm.json`
 
-It uploads the full set to a draft and downloads it again to compare the inventory and bytes before publishing. A rerun leaves an existing published release alone. If an interrupted draft contains assets that differ from a rebuild, inspect the draft, remove the incomplete draft in GitHub without deleting the tag, and rerun the release job.
+It uploads the full set to a draft and downloads it again to compare the inventory and bytes before publishing. A rerun replaces incomplete draft assets whose upload state or size differs from the build. If an uploaded asset has the expected size but different bytes, inspect the draft before retrying. If the release job times out or stops, rerun the same tag workflow. A rerun verifies any published assets against the build and reconciles Latest from the published formal releases. The release job records the verified package hashes as an Actions artifact for package publication and retries.
 
 For package-manager upgrades, create these repositories:
 
@@ -695,11 +1331,13 @@ Optional repository variables can override the target repositories:
 - `HOMEBREW_TAP_REPO`, default `dotaikit/homebrew-tap`
 - `SCOOP_BUCKET_REPO`, default `dotaikit/scoop-bucket`
 
-For a formal tag, the workflow updates the tap and bucket after the GitHub release is published. If a token is missing, that package-manager update is skipped. To retry a failed package update, use **Actions → Release → Run workflow**, choose `homebrew` or `scoop` for `package`, and enter the formal `release_tag` currently marked **Latest** on GitHub. The retry downloads the corresponding manifest from that release. Check that the package repository contains the version you published.
+Each release tag has its own workflow concurrency group. Manual package retries use separate groups. Formal publication jobs share a queue that retains pending jobs, and package jobs queue separately by manager. If a tag run is canceled or exceeds the queue limit, rerun that tag’s workflow from Actions. The highest published formal version is marked Latest, even when an older tag finishes later. Pre-releases never become Latest. Automatic tap and bucket updates apply to the formal release currently marked Latest. Each update has its own result, and a missing token skips that manager. To retry a failed or timed-out package job, use **Actions → Release → Run workflow**, choose `homebrew` or `scoop` for `package`, and enter the formal `release_tag` currently marked **Latest**. The package job checks the downloaded metadata against the verified hashes from that tag's release workflow. If the hashes expired, rerun the tag workflow to regenerate them. This requires a tag built with the workflow that records the hashes. Check that the package repository contains the version you published.
+
+After the revised installers reach the default branch, smoke-test the public bootstrap from a temporary home or a disposable VM. Leave `ACM_VERSION` unset and use the default-branch installer command from Installation. Use the pre channel if there is only a pre-release. Check the installer output for the selected platform archive and its successful checksum verification, then run the installed binary's `acm version` and `acm upgrade channel`. The installed version must match the verified release and the saved channel must match your selection. Repeat with the Windows bootstrap in a disposable Windows user profile.
 
 ## Updates
 
-If installed with the shell installer, PowerShell installer, manual release download, or a copied binary, check the saved channel. The default channel is stable. `acm upgrade --pre` checks the pre-release channel once and does not change the saved channel.
+If installed with the shell installer, PowerShell installer, manual release download, or a copied binary, check the saved channel. The default channel is stable. `acm upgrade --check --pre` checks the pre channel without installing. `--pre` selects that channel for one invocation and leaves the saved channel in effect for subsequent commands.
 
 ```sh
 acm upgrade --check
@@ -720,11 +1358,11 @@ acm upgrade --pre
 acm upgrade --yes
 ```
 
-The updater downloads the platform-specific release artifact from `dotaikit/acm`, verifies it against `checksums.txt`, extracts the `acm` binary, and replaces the currently running executable. macOS and Linux self-update are supported. On Windows, `acm upgrade --check` works, but self-update currently reports that manual download is required.
+The updater downloads the platform-specific release artifact from `dotaikit/acm`, verifies it against `checksums.txt`, extracts the `acm` binary, and replaces the currently running executable. macOS and Linux self-update are supported. On Windows, use `acm upgrade --check --pre` for a one-time preview-channel check, or `acm upgrade --check` to use the saved channel. If it reports an update for a manual install, use the pinned Windows installer with the reported `latest` version. Set `$env:ACM_CHANNEL = "pre"` before running the installer if you also want to save the pre channel.
 
 With a terminal on stderr, a long download reports bytes received about every five seconds while data is arriving. The download stops after five seconds without progress or one hour across both files. The checksum file is limited to 1 MiB and the archive to 64 MiB. If the download fails, acm keeps the current executable.
 
-After installing, both text and JSON modes refresh the managed client shims. If the refresh fails, acm keeps the new executable, reports the failure, and exits 1. In JSON the install still has `"status":"updated"` and `shims` is `"refreshed"` or `"failed"`. On a check or any result without an installation, `shims` is empty. Run `acm client list` to retry the refresh.
+After installing, both text and JSON modes refresh the managed client shims. If the refresh fails, acm keeps the new executable, reports the failure, and exits 1. In JSON the install still has `"status":"updated"` and `shims` is `"refreshed"` or `"failed"`. On a check or any result without an installation, `shims` is empty. Run `acm client list` to retry the refresh. A failed rollback publication also exits 1 and sets `"rollback":"failed"` even if the shims refresh. If acm reports pending recovery, follow the interrupted install steps under Rollback.
 
 If `acm` detects that the running binary is managed by Homebrew or Scoop, it does not replace the binary itself. It prints the package-manager command instead:
 

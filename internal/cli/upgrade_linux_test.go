@@ -18,6 +18,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -26,6 +27,63 @@ import (
 
 const fixtureUpgradeAsset = "acm_0.2.0_linux_amd64.tar.gz"
 const fixtureOldExecutable = "#!/bin/sh\nprintf 'fixture old\\n'\n"
+
+func TestUpgradeRefusesReplacementBeforeQuery(t *testing.T) {
+	running, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	binary, err := os.ReadFile(running)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "acm")
+	if err := os.WriteFile(path, binary, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	replacement := append(append([]byte(nil), binary...), []byte("distinct same-version build")...)
+	if err := os.WriteFile(path+".next", replacement, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path+".old", []byte(fixtureOldExecutable), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(path, "-test.run=^TestUpgradeReplacedProcess$", "--", path)
+	output, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("replacement fixture: %v, %s", err, output)
+	}
+	got, err := os.ReadFile(path)
+	if err != nil || !bytes.Equal(got, replacement) {
+		t.Fatalf("competing binary was changed: %v", err)
+	}
+	if old, err := os.ReadFile(path + ".old"); err != nil || string(old) != fixtureOldExecutable {
+		t.Fatalf("rollback path changed: %v", err)
+	}
+}
+
+func TestUpgradeReplacedProcess(t *testing.T) {
+	if len(os.Args) < 3 || os.Args[len(os.Args)-2] != "--" {
+		return
+	}
+	path := os.Args[len(os.Args)-1]
+	if err := os.Rename(path+".next", path); err != nil {
+		t.Fatal(err)
+	}
+	queried := make(chan struct{}, 1)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		queried <- struct{}{}
+		http.Error(w, "unexpected query", http.StatusBadRequest)
+	}))
+	defer server.Close()
+	var stderr bytes.Buffer
+	code := RunWithOptions([]string{"upgrade", "--yes"}, io.Discard, &stderr, Options{
+		Home: t.TempDir(), Upgrade: UpgradeOptions{APIBaseURL: server.URL, Client: server.Client()},
+	})
+	if code != 1 || len(queried) != 0 || !strings.Contains(stderr.String(), "executable changed before the release query") {
+		t.Fatalf("upgrade exit %d, requests %d, stderr %q", code, len(queried), stderr.String())
+	}
+}
 
 func TestUpgradeDownloadBounds(t *testing.T) {
 	t.Parallel()
@@ -384,7 +442,7 @@ func upgradeDownloadFixture(t *testing.T, serve func(http.ResponseWriter, *http.
 		case "/repos/dotaikit/acm/releases":
 			fmt.Fprint(w, "[]")
 		case "/repos/dotaikit/acm/releases/latest":
-			fmt.Fprintf(w, `{"tag_name":"v0.2.0","assets":[{"name":%q,"browser_download_url":%q},{"name":"checksums.txt","browser_download_url":%q}]}`,
+			fmt.Fprintf(w, `{"draft":false,"tag_name":"v0.2.0","prerelease":false,"assets":[{"name":%q,"browser_download_url":%q},{"name":"checksums.txt","browser_download_url":%q}]}`,
 				fixtureUpgradeAsset, "https://"+r.Host+"/archive", "https://"+r.Host+"/checksum")
 		case "/archive":
 			serve(w, r, false)

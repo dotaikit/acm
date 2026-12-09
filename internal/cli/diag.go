@@ -32,6 +32,9 @@ func publicErrorText(err error) string {
 		return failure.Text
 	}
 	text := err.Error()
+	if errors.Is(err, core.ErrNPMInstall) {
+		return text
+	}
 	if npmMissing(text) {
 		return "npm was not found. Nothing was installed. Install npm, then retry"
 	}
@@ -117,12 +120,24 @@ func explainClientExec(err error, action string) error {
 	for _, part := range parts {
 		text := part.Error()
 		switch {
+		case errors.Is(part, core.ErrNoClientVersionChecked):
+			out = append(out, errors.New(text+". Managed versions were kept. Check the npm registry connection, then retry 'acm client "+action+"'"))
+		case errors.Is(part, core.ErrNoInstalledClientToCheck):
+			out = append(out, errors.New(text+". Managed versions were kept. Run 'acm client list' or 'acm client install <client>'"))
+		case errors.Is(part, core.ErrNPMInstall):
+			out = append(out, fmt.Errorf("%w. The active version was kept. Check npm, then retry 'acm client %s'", part, action))
+		case errors.Is(part, core.ErrClientUpdateChanged):
+			out = append(out, fmt.Errorf("%w. The active version was kept. Retry 'acm client %s'", part, action))
 		case npmMissing(text):
 			out = append(out, fmt.Errorf("npm was not found while trying to %s. Nothing was installed. Install npm, then retry", action))
 		case networkFailed(text):
 			out = append(out, fmt.Errorf("the network request failed while trying to %s. Nothing was installed. Check the network connection, then retry, or pin a version with 'acm client pin <client> <version>'", action))
 		default:
-			out = append(out, part)
+			if core.HasErrorShape(text) {
+				out = append(out, part)
+			} else {
+				out = append(out, fmt.Errorf("%w. The active version was kept. Check the cause and retry 'acm client %s'. Run 'acm client list' for the active version", part, action))
+			}
 		}
 	}
 	return errors.Join(out...)

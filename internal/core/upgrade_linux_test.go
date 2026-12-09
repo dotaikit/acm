@@ -100,12 +100,17 @@ func TestUpgradeReplacementFailuresKeepLiveExecutable(t *testing.T) {
 }
 
 func TestUpgradeReplacementSurvivesProcessKill(t *testing.T) {
-	for _, point := range []string{"before-promotion", "after-promotion", "after-backup"} {
+	oldBinary := buildUpgradeCLI(t, "0.1.0")
+	newBinary := buildUpgradeCLI(t, "0.2.0")
+	for _, point := range []string{"previous-only", "before-promotion", "after-promotion", "after-backup"} {
 		t.Run(point, func(t *testing.T) {
 			dir := t.TempDir()
 			path := filepath.Join(dir, "acm")
-			for file, version := range map[string]string{path: "0.1.0", path + ".old": "0.0.9"} {
-				if err := os.WriteFile(file, []byte("#!/bin/sh\necho 'acm "+version+"'\n"), 0o755); err != nil {
+			for file, binary := range map[string][]byte{
+				path: oldBinary, path + ".old": []byte("#!/bin/sh\necho 'acm 0.0.9'\n"),
+				filepath.Join(dir, "candidate"): newBinary,
+			} {
+				if err := os.WriteFile(file, binary, 0o755); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -118,13 +123,14 @@ func TestUpgradeReplacementSurvivesProcessKill(t *testing.T) {
 			check := func(file, version string) {
 				t.Helper()
 				output, err := exec.Command(file, "version").Output()
-				if err != nil || string(output) != "acm "+version+"\n" {
+				fields := strings.Fields(string(output))
+				if err != nil || len(fields) < 2 || fields[0] != "acm" || fields[1] != version {
 					t.Fatalf("%s version: %q, %v", file, output, err)
 				}
 			}
 			recovery := filepath.Join(dir, ".acm.upgrade-recovery")
 			check(filepath.Join(recovery, "previous"), "0.0.9")
-			if point == "before-promotion" {
+			if point == "before-promotion" || point == "previous-only" {
 				check(path, "0.1.0")
 			} else {
 				check(path, "0.2.0")
@@ -133,7 +139,29 @@ func TestUpgradeReplacementSurvivesProcessKill(t *testing.T) {
 				check(path+".old", "0.1.0")
 			} else {
 				check(path+".old", "0.0.9")
-				check(filepath.Join(recovery, "current"), "0.1.0")
+				if point == "previous-only" {
+					previous, err := os.Stat(filepath.Join(recovery, "previous"))
+					old, oldErr := os.Stat(path + ".old")
+					if err != nil || oldErr != nil || !os.SameFile(previous, old) {
+						t.Fatalf("previous-only copy must still match acm.old: %v %v", err, oldErr)
+					}
+					if _, err := os.Stat(filepath.Join(recovery, "current")); !os.IsNotExist(err) {
+						t.Fatalf("unexpected current: %v", err)
+					}
+				} else {
+					check(filepath.Join(recovery, "current"), "0.1.0")
+				}
+			}
+			for _, flags := range [][]string{{"--yes"}, {"--check", "--json"}} {
+				restart := exec.Command(path, append([]string{"upgrade"}, flags...)...)
+				restart.Env = append(os.Environ(), "HOME="+dir)
+				output, err := restart.CombinedOutput()
+				var exitErr *exec.ExitError
+				if !errors.As(err, &exitErr) || exitErr.ExitCode() != 1 ||
+					!strings.Contains(string(output), recovery) || !strings.Contains(string(output), "finish publishing acm.old") ||
+					!strings.Contains(string(output), "discard it") {
+					t.Fatalf("restart %v exit %v, output %q", flags, err, output)
+				}
 			}
 			original, err := os.Stat(path)
 			if err != nil {
@@ -144,6 +172,21 @@ func TestUpgradeReplacementSurvivesProcessKill(t *testing.T) {
 			}
 		})
 	}
+}
+
+func buildUpgradeCLI(t *testing.T, version string) []byte {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "acm")
+	cmd := exec.Command("go", "build", "-ldflags", "-X acm/internal/core.Version="+version, "-o", path, "./cmd/acm")
+	cmd.Dir = "../.."
+	if output, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("build CLI: %v, %s", err, output)
+	}
+	binary, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return binary
 }
 
 func TestUpgradeReplacementKillProcess(t *testing.T) {
@@ -157,7 +200,14 @@ func TestUpgradeReplacementKillProcess(t *testing.T) {
 	}
 	kill := func() { _ = syscall.Kill(syscall.Getpid(), syscall.SIGKILL) }
 	ops := upgradeReplacement{
-		stage: stageUpgradeExecutable, validate: validateUpgradeExecutable, link: os.Link,
+		stage: stageUpgradeExecutable, validate: validateUpgradeExecutable,
+		link: func(src, dst string) error {
+			err := os.Link(src, dst)
+			if err == nil && src == path+".old" && point == "previous-only" {
+				kill()
+			}
+			return err
+		},
 		rename: func(src, dst string) error {
 			if dst == path && point == "before-promotion" {
 				kill()
@@ -171,7 +221,11 @@ func TestUpgradeReplacementKillProcess(t *testing.T) {
 			return nil
 		},
 	}
-	t.Fatalf("upgrade returned instead of reaching the kill point: %v", ops.replace(context.Background(), path, []byte(replacementFixture), "0.2.0", info))
+	binary, err := os.ReadFile(filepath.Join(filepath.Dir(path), "candidate"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Fatalf("upgrade returned instead of reaching the kill point: %v", ops.replace(context.Background(), path, binary, "0.2.0", info))
 }
 
 func TestUpgradeReplacementSerializesAndRejectsStaleExecutable(t *testing.T) {
@@ -298,5 +352,70 @@ func TestReadUpdateChannelRejectsOversizeAndPipe(t *testing.T) {
 	}
 	if _, err := ReadUpdateChannel(home); !errors.Is(err, ErrUpgradeChannel) {
 		t.Fatalf("channel pipe: %v", err)
+	}
+}
+
+func TestUpgradeSyncsPublicationDirectories(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "acm")
+	if err := os.WriteFile(path, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	original, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var calls []string
+	ops := upgradeReplacement{
+		stage: stageUpgradeExecutable, validate: validateUpgradeExecutable, link: os.Link,
+		rename: func(src, dst string) error {
+			calls = append(calls, "rename "+filepath.Base(dst))
+			return os.Rename(src, dst)
+		},
+		syncDir: func(path string) error {
+			name := "parent"
+			if path != dir {
+				name = "recovery"
+			}
+			calls = append(calls, "sync "+name)
+			return syncUpgradeDirectory(path)
+		},
+	}
+	if err := ops.replace(context.Background(), path, []byte(replacementFixture), "0.2.0", original); err != nil {
+		t.Fatal(err)
+	}
+	const want = "sync recovery, sync parent, rename acm, sync parent, rename acm.old, sync parent, sync recovery, sync parent"
+	if got := strings.Join(calls, ", "); got != want {
+		t.Fatalf("publication order %q, want %q", got, want)
+	}
+}
+
+func TestUpgradeReportsRetainedRecoveryWhenCleanupFails(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "acm")
+	old := []byte("#!/bin/sh\nexit 0\n")
+	if err := os.WriteFile(path, old, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	original, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ops := upgradeReplacement{
+		stage: stageUpgradeExecutable, validate: validateUpgradeExecutable, link: os.Link, rename: os.Rename,
+		removeRecovery: func(string) error { return os.ErrPermission },
+	}
+	err = ops.replace(context.Background(), path, []byte(replacementFixture), "0.2.0", original)
+	var cleanup *upgradeCleanupError
+	if !errors.As(err, &cleanup) || cleanup.path != upgradeRecoveryDir(path) {
+		t.Fatalf("missing cleanup result: %v", err)
+	}
+	if backup, err := os.ReadFile(path + ".old"); err != nil || string(backup) != string(old) {
+		t.Fatalf("rollback bytes %q, error %v", backup, err)
+	}
+	_, err = CheckUpgrade(context.Background(), UpgradeOptions{Executable: path})
+	var recovery *UpgradeRecoveryError
+	if !errors.As(err, &recovery) || recovery.Path != cleanup.path {
+		t.Fatalf("restart did not report retained recovery: %v", err)
 	}
 }

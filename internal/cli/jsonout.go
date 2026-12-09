@@ -49,6 +49,8 @@ type upgradeJSON struct {
 	UpgradeCommand string `json:"upgrade_command"`
 	Executable     string `json:"executable"`
 	Shims          string `json:"shims"`
+	Rollback       string `json:"rollback"`
+	Recovery       string `json:"recovery"`
 }
 
 func upgradeToJSON(result core.UpgradeResult, status string) upgradeJSON {
@@ -59,6 +61,8 @@ func upgradeToJSON(result core.UpgradeResult, status string) upgradeJSON {
 		Status:         status,
 		ManagedBy:      result.PackageManager,
 		UpgradeCommand: result.UpgradeCommand,
+		Rollback:       result.Rollback,
+		Recovery:       result.Recovery,
 	}
 	if status != "up-to-date" {
 		out.Asset = result.AssetName

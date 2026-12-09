@@ -185,7 +185,7 @@ func TestUpgradeChannelFlagDoesNotSave(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/repos/dotaikit/acm/releases":
-			fmt.Fprint(w, `[{"tag_name":"v0.1.0-pre.4","prerelease":true,"assets":[{"name":"acm_0.1.0-pre.4_linux_amd64.tar.gz","browser_download_url":"https://example.test/acm"},{"name":"checksums.txt","browser_download_url":"https://example.test/checksums.txt"}]}]`)
+			fmt.Fprint(w, `[{"draft":false,"tag_name":"v0.1.0-pre.4","prerelease":true,"assets":[{"name":"acm_0.1.0-pre.4_linux_amd64.tar.gz","browser_download_url":"https://example.test/acm"},{"name":"checksums.txt","browser_download_url":"https://example.test/checksums.txt"}]}]`)
 		case "/repos/dotaikit/acm/releases/latest":
 			http.NotFound(w, r)
 		default:
@@ -297,7 +297,7 @@ func TestRunListColorsOnlyForTerminal(t *testing.T) {
 
 func TestRemovedCommandsMatchUnknownErrors(t *testing.T) {
 	baseCode, baseOut, baseErr := runCLI(t, "nope")
-	if baseCode != 2 || baseOut != "" || !strings.Contains(baseErr, "unknown command \"nope\"") || !strings.Contains(baseErr, "Run 'acm help' for details.") || strings.Contains(baseErr, "hint:") {
+	if baseCode != 2 || baseOut != "" || !strings.Contains(baseErr, "unknown command \"nope\"") || !strings.Contains(baseErr, "Usage: acm <command>\n") || !strings.Contains(baseErr, "Run 'acm help' for details.") || strings.Contains(baseErr, "hint:") {
 		t.Fatalf("unknown = %d %q %q", baseCode, baseOut, baseErr)
 	}
 
@@ -469,10 +469,10 @@ func newCLIUpgradeServer(t *testing.T, version string, binary []byte) *httptest.
 	server = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/repos/dotaikit/acm/releases/latest":
-			fmt.Fprintf(w, `{"tag_name":"v%s","prerelease":false,"assets":[{"name":"%s","browser_download_url":"%s/%s"},{"name":"checksums.txt","browser_download_url":"%s/checksums.txt"}]}`,
+			fmt.Fprintf(w, `{"draft":false,"tag_name":"v%s","prerelease":false,"assets":[{"name":"%s","browser_download_url":"%s/%s"},{"name":"checksums.txt","browser_download_url":"%s/checksums.txt"}]}`,
 				version, assetName, server.URL, assetName, server.URL)
 		case "/repos/dotaikit/acm/releases":
-			fmt.Fprintf(w, `[{"tag_name":"v%s","prerelease":false}]`, version)
+			fmt.Fprintf(w, `[{"draft":false,"tag_name":"v%s","prerelease":false}]`, version)
 		case "/" + assetName:
 			_, _ = w.Write(archive)
 		case "/checksums.txt":

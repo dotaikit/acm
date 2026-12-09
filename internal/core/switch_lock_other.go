@@ -7,6 +7,10 @@ import (
 	"os"
 )
 
+func LockInheritedInstallFile() (bool, error) {
+	return false, ErrSelfUpdateUnsupported
+}
+
 // tryLockFile has no file lock to use on this system; the file is opened
 // only so callers handle the same errors.
 func tryLockFile(path string) (io.Closer, bool, error) {

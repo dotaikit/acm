@@ -16,9 +16,11 @@ on:
         type: string
 
 concurrency:
-  group: acm-release-${{ inputs.release_tag || github.ref_name }}
+  group: ${{ inputs.release_tag != '' && format('acm-package-retry-{0}-{1}', inputs.package, inputs.release_tag) || format('acm-release-{0}', github.ref) }}
+  cancel-in-progress: false
 
 permissions:
+  actions: read
   contents: write
 
 jobs:
@@ -26,6 +28,13 @@ jobs:
     name: Build and release
     if: inputs.package != 'homebrew' && inputs.package != 'scoop'
     runs-on: ubuntu-latest
+    timeout-minutes: 45
+    concurrency:
+      group: ${{ (startsWith(github.ref, 'refs/tags/') && !contains(github.ref_name, '-pre.')) && 'acm-formal-publication' || format('acm-build-{0}', github.ref) }}
+      cancel-in-progress: false
+      queue: max
+    outputs:
+      latest: ${{ steps.publish.outputs.latest }}
 
     steps:
       - name: Checkout
@@ -62,10 +71,20 @@ jobs:
           bash deploy/build-release.sh
 
       - name: Publish GitHub release
+        id: publish
         if: startsWith(github.ref, 'refs/tags/')
         env:
           GH_TOKEN: ${{ github.token }}
         run: bash deploy/publish-release.sh "$GITHUB_REF_NAME"
+
+      - name: Record verified package hashes
+        if: steps.publish.outputs.latest == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: acm-verified-package-hashes
+          path: verified-package-hashes.txt
+          if-no-files-found: error
+          overwrite: true
 
       - name: Upload workflow artifacts
         if: ${{ !startsWith(github.ref, 'refs/tags/') }}
@@ -79,27 +98,35 @@ jobs:
     needs: release
     if: >-
       always() && (
-        (needs.release.result == 'success' && startsWith(github.ref, 'refs/tags/') && !contains(github.ref_name, '-pre.')) ||
+        (needs.release.result == 'success' && needs.release.outputs.latest == 'true') ||
         (github.event_name == 'workflow_dispatch' && (inputs.package == 'homebrew' || inputs.package == 'scoop'))
       )
     runs-on: ubuntu-latest
-    concurrency:
-      group: acm-package-publication
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        manager: ${{ fromJSON(inputs.package == 'homebrew' && '["homebrew"]' || inputs.package == 'scoop' && '["scoop"]' || '["homebrew", "scoop"]') }}
     env:
       GH_TOKEN: ${{ github.token }}
       RELEASE_TAG: ${{ inputs.release_tag || github.ref_name }}
+      ACM_PACKAGE_AUTOMATIC: ${{ needs.release.result == 'success' }}
+    concurrency:
+      group: acm-package-publication-${{ matrix.manager }}
+      cancel-in-progress: false
+      queue: max
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
       - name: Update Homebrew tap
-        if: inputs.package != 'scoop'
+        if: matrix.manager == 'homebrew'
         env:
           PACKAGE_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
           PACKAGE_REPO: ${{ vars.HOMEBREW_TAP_REPO }}
         run: bash deploy/publish-package.sh homebrew "$RELEASE_TAG"
       - name: Update Scoop bucket
-        if: inputs.package != 'homebrew'
+        if: matrix.manager == 'scoop'
         env:
           PACKAGE_TOKEN: ${{ secrets.SCOOP_BUCKET_TOKEN }}
           PACKAGE_REPO: ${{ vars.SCOOP_BUCKET_REPO }}

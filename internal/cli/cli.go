@@ -30,9 +30,10 @@ type Options struct {
 	Upgrade        UpgradeOptions
 	// ShellAliases finds shell aliases named like the client binaries for
 	// 'acm doctor'. Tests set it; nil means run '$SHELL -ic alias' once.
-	ShellAliases func(names []string) (map[string]string, error)
-	Client       core.ClientRuntime
-	Schema       core.SchemaRuntime
+	ShellAliases  func(names []string) (map[string]string, error)
+	Client        core.ClientRuntime
+	clientContext context.Context
+	Schema        core.SchemaRuntime
 }
 
 type UpgradeOptions struct {
@@ -44,6 +45,7 @@ type UpgradeOptions struct {
 	// RefreshShims runs the new binary after an upgrade so it rewrites the
 	// shims it generates. Tests set it; nil runs '<executable> __refresh-shims'.
 	RefreshShims     func(executable string) error
+	install          func(context.Context, core.UpgradeOptions, core.UpgradeResult) (core.UpgradeResult, error)
 	downloadTimeout  time.Duration
 	progressInterval time.Duration
 }
@@ -74,10 +76,23 @@ func RunWithOptions(args []string, stdout, stderr io.Writer, options Options) in
 	if code := checkArguments(call, stderr); code != 0 {
 		return code
 	}
-	if len(call.node.path) > 0 && call.node.path[0] == "client" {
+	if len(call.node.path) > 0 && call.node.path[0] == "client" &&
+		!(len(call.node.path) == 2 && call.node.path[1] == "update" && call.boolFlag("check")) {
 		refreshShims(stderr, options)
 	}
 	return call.node.run(stdout, stderr, options, call)
+}
+
+func runInstallLock(stdout, _ io.Writer, _ Options, _ *parsed) int {
+	locked, err := core.LockInheritedInstallFile()
+	if errors.Is(err, core.ErrSelfUpdateUnsupported) {
+		return 2
+	}
+	if !locked {
+		return 1
+	}
+	fmt.Fprintln(stdout, "locked")
+	return 0
 }
 
 func runVersionCommand(stdout, _ io.Writer, _ Options, call *parsed) int {
@@ -105,12 +120,33 @@ func runUpgradeCommand(stdout, stderr io.Writer, options Options, call *parsed) 
 	channel := ""
 	if pre {
 		channel = "pre"
-	} else {
+	}
+	reportRecovery := func(err error) bool {
+		var recovery *core.UpgradeRecoveryError
+		if !errors.As(err, &recovery) {
+			return false
+		}
+		report(formatErrorLine(recovery.Error()))
+		if asJSON {
+			writeJSON(stdout, upgradeJSON{Current: core.Version, Channel: channel, Status: "recovery pending", Recovery: recovery.Path})
+		}
+		return true
+	}
+	if recoveryErr := core.CheckUpgradeRecovery(options.Upgrade.Executable); recoveryErr != nil {
+		if reportRecovery(recoveryErr) {
+			return 1
+		}
+		return upgradeFailed(report, recoveryErr, checkOnly, pre)
+	}
+	if !pre {
 		saved, err := core.ReadUpdateChannel(homeDir(options))
 		if err != nil {
 			return upgradeFailed(report, err, checkOnly, false)
 		}
 		channel = saved
+		if channel == "" {
+			channel = "stable"
+		}
 	}
 	upgradeOptions := core.UpgradeOptions{
 		APIBaseURL:       options.Upgrade.APIBaseURL,
@@ -133,6 +169,9 @@ func runUpgradeCommand(stdout, stderr io.Writer, options Options, call *parsed) 
 	}
 	check, err := core.CheckUpgrade(context.Background(), upgradeOptions)
 	if err != nil {
+		if reportRecovery(err) {
+			return 1
+		}
 		return upgradeFailed(report, err, checkOnly, pre)
 	}
 	goos := upgradeOptions.GOOS
@@ -140,13 +179,10 @@ func runUpgradeCommand(stdout, stderr io.Writer, options Options, call *parsed) 
 		goos = runtime.GOOS
 	}
 	if !checkOnly && !check.AlreadyLatest && check.PackageManager == "" && goos == "windows" {
-		report(formatErrorLine("self-update is not supported on Windows. Current version kept. Run 'acm upgrade --check', then follow the pinned Windows installer instructions in the README"))
+		report(formatErrorLine("self-update is not supported on Windows. Current version kept. Run 'acm upgrade --check' with the same channel options, then follow the pinned Windows installer instructions in the README"))
 		return 1
 	}
-	status := "update available"
-	if check.AlreadyLatest {
-		status = "up-to-date"
-	}
+	status := upgradeCheckStatus(check)
 	if checkOnly || check.AlreadyLatest || check.PackageManager != "" {
 		if asJSON {
 			return writeJSON(stdout, upgradeToJSON(check, status))
@@ -182,8 +218,15 @@ func runUpgradeCommand(stdout, stderr io.Writer, options Options, call *parsed) 
 		defer finishOutput()
 	}
 
-	result, err := core.InstallUpgrade(context.Background(), upgradeOptions, check)
+	install := options.Upgrade.install
+	if install == nil {
+		install = core.InstallUpgrade
+	}
+	result, err := install(context.Background(), upgradeOptions, check)
 	if err != nil && !result.Updated {
+		if reportRecovery(err) {
+			return 1
+		}
 		if err == core.ErrPackageManagedInstall {
 			if asJSON {
 				return writeJSON(stdout, upgradeToJSON(result, "update available"))
@@ -370,16 +413,25 @@ func printUpgradeCheck(stdout io.Writer, result core.UpgradeResult) {
 	fmt.Fprintf(stdout, "current: %s\n", result.CurrentVersion)
 	fmt.Fprintf(stdout, "channel: %s\n", result.Channel)
 	fmt.Fprintf(stdout, "latest: %s\n", result.LatestVersion)
+	fmt.Fprintf(stdout, "status: %s\n", upgradeCheckStatus(result))
 	if result.AlreadyLatest {
-		fmt.Fprintln(stdout, "status: up-to-date")
 		return
 	}
-	fmt.Fprintln(stdout, "status: update available")
 	fmt.Fprintf(stdout, "asset: %s\n", result.AssetName)
 	if result.PackageManager != "" {
 		fmt.Fprintf(stdout, "managed-by: %s\n", result.PackageManager)
 		fmt.Fprintf(stdout, "upgrade-command: %s\n", result.UpgradeCommand)
 	}
+}
+
+func upgradeCheckStatus(result core.UpgradeResult) string {
+	if result.CurrentIsNewer {
+		return "installed version is newer"
+	}
+	if result.AlreadyLatest {
+		return "up-to-date"
+	}
+	return "update available"
 }
 
 // formatConfigList prints each client as a heading followed by its configs,

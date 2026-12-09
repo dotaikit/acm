@@ -11,52 +11,74 @@ fail() {
 }
 
 command -v curl >/dev/null 2>&1 || fail "curl is required to download acm"
+curl_version=$(curl -q --version) || fail "could not read the curl version"
+if ! printf '%s\n' "$curl_version" | awk 'NR == 1 {
+	split($2, v, ".")
+	exit !(v[1] > 7 || (v[1] == 7 && v[2] >= 83))
+} END { if (NR == 0) exit 1 }'; then
+	fail "curl 7.83.0 or newer is required; update curl or use the manual release download in the README"
+fi
 printf '%s\n' "$repo" | LC_ALL=C grep -Eq '^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$' ||
 	fail "invalid GitHub repository"
 tmp_dir=$(mktemp -d "${TMPDIR:-/tmp}/acm-install.XXXXXXXX")
 stage=
 tmp_channel=
+lock_dir=
 
 cleanup() {
 	rm -rf "$tmp_dir"
 	[ -z "$stage" ] || rm -rf "$stage"
 	[ -z "$tmp_channel" ] || rm -f "$tmp_channel"
+	if [ -n "$lock_dir" ]; then
+		rm -f "$lock_dir/pid"
+		rmdir "$lock_dir"
+	fi
 }
 trap cleanup EXIT
 trap 'exit 1' INT TERM
 
-fetch() {
+fetch() (
 	url="$1"
 	out="$2"
 	limit="${3:-4194304}"
-	accept="${4:-application/vnd.github+json}"
+	kind="$4"
+	transport="$5"
 
-	# The file limit also bounds chunked responses on curl versions that
-	# enforce --max-filesize only when Content-Length is present.
-	if ! (
-		ulimit -f "$((limit / 512 + 1))" || exit
-		set -- -q -fsL --proto '=https' --proto-redir '=https' --connect-timeout 10 \
-			--speed-limit 1 --speed-time 10 --max-time 3600 --max-filesize "$limit" -H "Accept: $accept"
-		if [ -n "$token" ]; then
-			set -- "$@" -H "@$tmp_dir/headers"
-		fi
-		# curl follows redirects internally; signed asset URLs stay out of argv.
-		curl "$@" "$url" -o "$out"
-	); then
-		return 1
-	fi
+	ulimit -f "$((limit / 512 + 1))" || exit
+	case "$kind" in
+		metadata) accept=application/vnd.github+json; deadline=15 ;;
+		asset) accept=application/octet-stream; deadline=3600 ;;
+		*) exit 1 ;;
+	esac
+	set -- -q -fsS --proto '=https' --proto-redir '=https' --connect-timeout 10 \
+		--speed-limit 1 --speed-time 10 --max-time "$deadline" --max-filesize "$limit" -H "Accept: $accept"
+	case "$transport" in
+		api)
+			case "$url" in https://api.github.com/repos/"$repo"/releases*) ;; *) exit 1 ;; esac
+			if [ -n "$token" ]; then set -- "$@" -H "@$tmp_dir/headers"; fi
+			if ! response=$(curl "$@" -w '%{http_code} %{redirect_url}' "$url" -o "$out"); then
+				[ "$response" != '404 ' ] || exit 44
+				exit 1
+			fi
+			case "$response" in
+				'200 ') ;;
+				'404 ') exit 44 ;;
+				30[12378]\ https://*)
+					[ "$accept" = application/octet-stream ] || exit 1
+					redirect="${response#* }"
+					case "$redirect" in *[[:space:]]*|*\"*|*\\*) exit 1 ;; esac
+					# Start a fresh unauthenticated request and keep the signed URL out of argv.
+					fetch "$redirect" "$out" "$limit" "$kind" signed || exit
+					;;
+				*) exit 1 ;;
+			esac ;;
+		signed)
+			printf 'url = "%s"\n' "$url" | curl "$@" -L -K - -o "$out" || exit ;;
+		public)
+			curl "$@" -L "$url" -o "$out" || exit ;;
+		*) exit 1 ;;
+	esac
 	[ "$(wc -c < "$out")" -le "$limit" ]
-}
-
-if [ -z "$token" ] && command -v gh >/dev/null 2>&1; then
-	token="$(gh auth token 2>/dev/null || true)"
-fi
-case "$token" in *[!A-Za-z0-9_.-]*) fail "invalid GitHub token format" ;; esac
-(
-	umask 077
-	if [ -n "$token" ]; then
-		printf 'Authorization: Bearer %s\nX-GitHub-Api-Version: 2022-11-28\n' "$token" > "$tmp_dir/headers"
-	fi
 )
 
 os="$(uname -s | tr '[:upper:]' '[:lower:]')"
@@ -72,107 +94,256 @@ arm64 | aarch64) arch="arm64" ;;
 *) fail "unsupported architecture: $machine" ;;
 esac
 
+formal_version='(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)'
+release_version="$formal_version(-pre\.[1-9][0-9]*)?"
+
+read_release_json() {
+	# Assign release and asset roles only to objects at their expected paths.
+	LC_ALL=C ACM_RELEASE_VERSION_PATTERN="^v?$release_version$" awk \
+		-v mode="$1" -v wanted="${3:-}" '
+		function string_token(    start, char, escape, hex, code, i) {
+			start = cursor
+			while (cursor <= line_end) {
+				char = substr(line, cursor++, 1)
+				if (char == "\"") {
+					value = value substr(line, start, cursor - start - 1)
+					return "string"
+				}
+				if (char ~ /[\001-\037]/) exit 1
+				if (char != "\\") continue
+				value = value substr(line, start, cursor - start - 1)
+				escape = substr(line, cursor++, 1)
+				if (escape == "u") {
+					hex = tolower(substr(line, cursor, 4))
+					if (length(hex) != 4 || hex ~ /[^0-9a-f]/) exit 1
+					cursor += 4
+					code = 0
+					for (i = 1; i <= 4; i++) {
+						code = 16 * code + index("0123456789abcdef", substr(hex, i, 1)) - 1
+					}
+					# The fields and identifiers we use are ASCII. Keep
+					# other code points as escapes so they cannot match.
+					value = value (code > 0 && code < 128 ? sprintf("%c", code) : "\\u" hex)
+				} else if (escape in escapes) {
+					value = value escapes[escape]
+				} else {
+					exit 1
+				}
+				start = cursor
+			}
+			exit 1
+		}
+		function next_token(    char, start, status) {
+			value = ""
+			while (1) {
+				if (cursor > line_end) {
+					status = getline line
+					if (status < 0) exit 1
+					if (status == 0) { token = "eof"; return }
+					cursor = 1
+					line_end = length(line)
+					continue
+				}
+				char = substr(line, cursor++, 1)
+				if (char !~ /[ \t\r]/) break
+			}
+			if (char == "\"") {
+				token = string_token()
+			} else if (index("{}[],:", char)) {
+				token = char
+			} else {
+				start = cursor - 1
+				while (cursor <= line_end && substr(line, cursor, 1) ~ /[0-9A-Za-z.+-]/) cursor++
+				value = substr(line, start, cursor - start)
+				if (value == "true" || value == "false" || value == "null") token = value
+				else if (value ~ /^-?(0|[1-9][0-9]*)(\.[0-9]+)?([eE][+-]?[0-9]+)?$/) token = "number"
+				else exit 1
+			}
+		}
+		function number_rank(number) {
+			return sprintf("%07d%s", length(number), number)
+		}
+		function emit_release(    version, pre, parts, rank) {
+			sub(/^[[:space:]]+/, "", tag)
+			sub(/[[:space:]]+$/, "", tag)
+			pre = tag ~ /-pre\./
+			if (draft || pre != prerelease || tag !~ version_pattern) return
+			if (mode == "stable") {
+				if (!pre) print tag
+				return
+			}
+			version = tag
+			sub(/^v/, "", version)
+			split(version, parts, /[.-]/)
+			rank = number_rank(parts[1]) number_rank(parts[2]) number_rank(parts[3])
+			rank = rank (pre ? "0" number_rank(parts[5]) : "1")
+			print rank, tag
+		}
+		function object(role, depth,    field, child, seen_draft, seen_pre, seen_tag) {
+			if (role == "release") { tag = ""; draft = prerelease = 0 }
+			if (role == "asset") { name = id = "" }
+			next_token()
+			if (token != "}") {
+				while (1) {
+					if (token != "string") exit 1
+					field = value
+					next_token()
+					if (token != ":") exit 1
+					next_token()
+					child = ""
+					if (role == "release") {
+						if (field == "tag_name") {
+							if (mode == "stable" && (seen_tag++ || token != "string")) exit 1
+							if (token == "string") tag = value
+							else if (token != "null") exit 1
+						} else if (field == "draft" || field == "prerelease") {
+							if (mode == "stable" && ((token != "true" && token != "false") ||
+								(field == "draft" ? seen_draft++ : seen_pre++))) exit 1
+							if (token != "true" && token != "false" && token != "null") exit 1
+							if (token != "null") {
+								if (field == "draft") draft = token == "true"
+								else prerelease = token == "true"
+							}
+						}
+					} else if (role == "asset") {
+						if (field == "name" && token == "string") name = value
+						if (field == "id" && token == "number" && value ~ /^[0-9]+$/) id = value
+					} else if (role == "metadata" && field == "assets") {
+						child = "asset list"
+						if (token != "[" && token != "null") exit 1
+					}
+					parse_value(child, depth + 1)
+					if (token == "}") break
+					if (token != ",") exit 1
+					next_token()
+				}
+			}
+			if (role == "release") {
+				if (mode == "stable" && !(seen_draft && seen_pre && seen_tag)) exit 1
+				emit_release()
+			}
+			if (role == "asset" && name == wanted && id != "" && asset_id == "") asset_id = id
+			next_token()
+		}
+		function array(role, depth,    item) {
+			if (role == "release list") item = "release"
+			if (role == "asset list") item = "asset"
+			next_token()
+			if (token != "]") {
+				while (1) {
+					if (item != "" && token != "{" && token != "null") exit 1
+					if (item == "release" && ++count > 100) exit 1
+					parse_value(item, depth + 1)
+					if (token == "]") break
+					if (token != ",") exit 1
+					next_token()
+				}
+			}
+			next_token()
+		}
+		function parse_value(role, depth) {
+			if (depth > 64) exit 1
+			if (token == "{") object(role, depth)
+			else if (token == "[") array(role, depth)
+			else if (token ~ /^(string|number|true|false|null)$/) next_token()
+			else exit 1
+		}
+		BEGIN {
+			escapes["\""] = "\""; escapes["\\"] = "\\"; escapes["/"] = "/"
+			escapes["b"] = "\b"; escapes["f"] = "\f"; escapes["n"] = "\n"
+			escapes["r"] = "\r"; escapes["t"] = "\t"
+			version_pattern = ENVIRON["ACM_RELEASE_VERSION_PATTERN"]
+			cursor = 1
+			next_token()
+			if (mode == "pre" && token == "[") parse_value("release list", 0)
+			else if (mode == "stable" && token == "{") parse_value("release", 0)
+			else if (mode == "assets" && token == "{") parse_value("metadata", 0)
+			else exit 1
+			if (token != "eof") exit 1
+			if (mode == "pre") print count + 0
+			if (mode == "assets" && asset_id != "") print asset_id
+			exit
+		}
+	' "$2"
+}
+
+require_legacy_lock() {
+	[ "${ACM_ALLOW_LEGACY_UNLOCKED:-}" = 1 ] ||
+		fail "the installed acm cannot take the legacy lock without flock. Install flock and retry, or confirm no older acm upgrade is running or will start during replacement, then retry with ACM_ALLOW_LEGACY_UNLOCKED=1"
+}
+
+mkdir -p "$install_dir"
+[ -w "$install_dir" ] || fail "${install_dir} is not writable"
+target="$install_dir/acm"
+lock_file="$install_dir/.acm.upgrade.lock"
+recovery="$install_dir/.acm.upgrade-recovery"
+if [ -e "$recovery" ] || [ -L "$recovery" ]; then
+	fail "install recovery is pending in $recovery; see README Rollback before retrying"
+fi
+(umask 077; mkdir "$lock_file.d") 2>/dev/null ||
+	fail "another installer holds the install lock at $lock_file.d; see README Rollback if it was interrupted"
+lock_dir="$lock_file.d"
+printf '%s\n' "$$" > "$lock_dir/pid"
+# Also respect the file lock used by older updaters where flock is available.
+if command -v flock >/dev/null 2>&1; then
+	exec 9>>"$lock_file"
+	flock -n 9 || fail "another installer holds the install lock or the lock is unavailable"
+elif [ -e "$target" ] || [ -L "$target" ]; then
+	lock_status=2
+	if [ -x "$target" ] && [ ! -L "$target" ]; then
+		exec 9>>"$lock_file"
+		if lock_result=$("$target" __install-lock 2>/dev/null); then
+			[ "$lock_result" = locked ] || fail "the installed executable could not confirm the install lock"
+			lock_status=0
+		else
+			lock_status=$?
+			[ "$lock_status" -eq 2 ] || fail "another installer holds the install lock or the lock is unavailable"
+		fi
+	fi
+	[ "$lock_status" -eq 0 ] || require_legacy_lock
+fi
+if [ -e "$recovery" ] || [ -L "$recovery" ]; then
+	fail "install recovery is pending in $recovery; see README Rollback before retrying"
+fi
+
+if [ -z "$token" ] && command -v gh >/dev/null 2>&1; then
+	token="$(gh auth token --hostname github.com 2>/dev/null || true)"
+fi
+case "$token" in *[!A-Za-z0-9_.-]*) fail "invalid GitHub token format" ;; esac
+(
+	umask 077
+	if [ -n "$token" ]; then
+		printf 'Authorization: Bearer %s\nX-GitHub-Api-Version: 2022-11-28\n' "$token" > "$tmp_dir/headers"
+	fi
+)
+
 if [ "$version_input" = "latest" ] || [ -z "$version_input" ]; then
 	if [ "${ACM_CHANNEL:-}" = "pre" ]; then
-		combined="$tmp_dir/releases.json"
-		: > "$combined"
+		ranks="$tmp_dir/ranks"
+		: > "$ranks"
 		page=1
 		while [ "$page" -le 3 ]; do
-			page_json="$tmp_dir/page-${page}.json"
-			fetch "https://api.github.com/repos/${repo}/releases?per_page=100&page=${page}" "$page_json" ||
+			fetch "https://api.github.com/repos/${repo}/releases?per_page=100&page=${page}" "$tmp_dir/page.json" 4194304 metadata api ||
 				fail "could not fetch the pre channel release list"
-			cat "$page_json" >> "$combined"
-			count=$(grep -c '"tag_name"' "$page_json" || true)
-			if [ "$count" -lt 100 ]; then
-				break
-			fi
+			read_release_json pre "$tmp_dir/page.json" > "$tmp_dir/page-ranks" ||
+				fail "could not read the pre channel release list"
+			sed '$d' "$tmp_dir/page-ranks" >> "$ranks"
+			count=$(tail -n 1 "$tmp_dir/page-ranks")
+			[ "$count" -eq 100 ] || break
 			page=$((page + 1))
 		done
-		tag=$(awk '
-			function extract(value) {
-				sub(/^[^"]*"[^"]*"[[:space:]]*:[[:space:]]*"/, "", value)
-				sub(/".*/, "", value)
-				return value
-			}
-			function is_pre(tag) {
-				return tag ~ /^v?(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)-pre\.[1-9][0-9]*$/
-			}
-			function is_stable(tag) {
-				return tag ~ /^v?(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$/
-			}
-			function number_rank(number) {
-				return sprintf("%06d%s", length(number), number)
-			}
-			function rank(tag,    base, pre, parts, formal) {
-				base = tag
-				sub(/^v/, "", base)
-				formal = 1
-				pre = 0
-				if (match(base, /-pre\.[1-9][0-9]*$/)) {
-					pre = substr(base, RSTART + 5)
-					formal = 0
-					base = substr(base, 1, RSTART - 1)
-				}
-				split(base, parts, ".")
-				return "v" number_rank(parts[1]) number_rank(parts[2]) number_rank(parts[3]) formal number_rank(pre)
-			}
-			function finish() {
-				if (tag == "") {
-					return
-				}
-				count++
-				tags[count] = tag
-				pres[count] = preflag
-				drafts[count] = draft
-				tag = ""
-				preflag = ""
-				draft = ""
-			}
-			/"tag_name"/ {
-				finish()
-				tag = extract($0)
-			}
-			/"draft":/ {
-				draft = ($0 ~ /true/) ? "true" : "false"
-			}
-			/"prerelease":/ {
-				preflag = ($0 ~ /true/) ? "true" : "false"
-			}
-			END {
-				finish()
-				best = ""
-				best_rank = ""
-				for (i = 1; i <= count; i++) {
-					if (drafts[i] == "true") {
-						continue
-					}
-					ok = 0
-					if (pres[i] == "true" && is_pre(tags[i])) {
-						ok = 1
-					} else if (pres[i] == "false" && is_stable(tags[i])) {
-						ok = 1
-					}
-					if (!ok) {
-						continue
-					}
-					current_rank = rank(tags[i])
-					if (best == "" || current_rank > best_rank) {
-						best = tags[i]
-						best_rank = current_rank
-					}
-				}
-				if (best != "") {
-					print best
-				}
-			}
-		' "$combined")
+		tag=$(LC_ALL=C sort -r "$ranks" | awk 'NR == 1 { print $2 }')
 		[ -n "$tag" ] || fail "could not resolve a pre-release channel release for ${repo}"
 	else
-		release_json="$tmp_dir/release.json"
-		fetch "https://api.github.com/repos/${repo}/releases/latest" "$release_json" ||
-			fail "could not fetch a formal release; use ACM_CHANNEL=pre if no formal release exists yet"
-		tag="$(sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$release_json" | head -n 1)"
-		[ -n "$tag" ] || fail "could not resolve latest release for ${repo}"
+		if fetch "https://api.github.com/repos/$repo/releases/latest" "$tmp_dir/latest.json" 4194304 metadata api; then
+			tag=$(read_release_json stable "$tmp_dir/latest.json") || fail "invalid formal release metadata from GitHub"
+			[ -n "$tag" ] || fail "GitHub Latest is not a valid formal release"
+		else
+			status=$?
+			[ "$status" -ne 44 ] ||
+				fail "GitHub returned no formal release (HTTP 404). Verify repository access, then use ACM_CHANNEL=pre if only pre-releases exist"
+			fail "formal release metadata is unavailable from GitHub; check authentication and the connection, then retry"
+		fi
 	fi
 else
 	case "$version_input" in
@@ -182,14 +353,16 @@ else
 fi
 
 version="${tag#v}"
-case "$version" in ''|*[!A-Za-z0-9.-]*) fail "invalid release version" ;; esac
+printf '%s\n' "$version" | LC_ALL=C grep -Eq "^$release_version$" ||
+	fail "invalid release version"
+case "$version" in *[!0-9.pre-]*) fail "invalid release version" ;; esac
 archive="acm_${version}_${os}_${arch}.tar.gz"
 base_url="https://github.com/${repo}/releases/download/${tag}"
 
 fetch_release_asset() {
 	name="$1"
 	max_bytes="$2"
-	if fetch "$base_url/$name" "$tmp_dir/$name" "$max_bytes"; then
+	if fetch "$base_url/$name" "$tmp_dir/$name" "$max_bytes" asset public; then
 		return
 	fi
 	if [ -n "$token" ]; then
@@ -197,16 +370,10 @@ fetch_release_asset() {
 		assets="$tmp_dir/tag-assets.json"
 		api="https://api.github.com/repos/$repo/releases"
 		if [ ! -s "$assets" ]; then
-			fetch "$api/tags/$tag" "$assets" || fail "could not read release metadata"
+			fetch "$api/tags/$tag" "$assets" 4194304 metadata api || fail "could not read release metadata"
 		fi
-		id=$(awk -F '"' -v prefix="$api/assets/" -v name="$name" '
-			$2 == "url" {
-				id = ""
-				if (index($4, prefix) == 1) id = substr($4, length(prefix) + 1)
-			}
-			$2 == "name" && $4 == name && id ~ /^[0-9]+$/ { print id; exit }
-		' "$assets")
-		if [ -n "$id" ] && fetch "$api/assets/$id" "$tmp_dir/$name" "$max_bytes" application/octet-stream; then
+		id=$(read_release_json assets "$assets" "$name") || fail "could not read release assets"
+		if [ -n "$id" ] && fetch "$api/assets/$id" "$tmp_dir/$name" "$max_bytes" asset api; then
 			return
 		fi
 	fi
@@ -226,20 +393,20 @@ fetch_release_asset "$archive" 67108864
 		expected="$(awk '{print $1}' checksums.one)"
 		actual="$(shasum -a 256 "$archive" | awk '{print $1}')"
 		[ "$expected" = "$actual" ] || fail "checksum mismatch for ${archive}"
+		printf '%s: OK\n' "$archive"
 	fi
+	# Bound the complete gzip expansion before asking tar to scan it.
+	(gzip -dc "$archive" || printf 'failed\n' > gzip.failed) | head -c 100663297 > expanded.tar
+	[ "$(wc -c < expanded.tar)" -le 100663296 ] || fail "expanded archive exceeds 96 MiB"
+	[ ! -e gzip.failed ] || fail "invalid compressed archive"
 	ulimit -f 131073
-	tar -xOzf "$archive" "${archive%.tar.gz}/acm" > acm
+	tar -xOf expanded.tar "${archive%.tar.gz}/acm" > acm
 	[ -s acm ] && [ "$(wc -c < acm)" -le 67108864 ] || fail "invalid expanded executable size"
 )
 
 binary="$tmp_dir/acm"
 [ -f "$binary" ] || fail "release archive did not contain acm binary"
 
-mkdir -p "$install_dir"
-[ -w "$install_dir" ] || fail "${install_dir} is not writable"
-
-target="$install_dir/acm"
-[ ! -d "$target" ] || fail "install target is a directory"
 stage=$(mktemp -d "$install_dir/.acm-install.XXXXXXXX")
 cp "$binary" "$stage/acm"
 chmod 0755 "$stage/acm"
@@ -248,9 +415,32 @@ case "$reported" in
 	"acm $version"|"acm $version "*) ;;
 	*) fail "the verified executable reported an unexpected version" ;;
 esac
+[ ! -L "$target" ] && [ ! -d "$target" ] && [ ! -d "$target.old" ] ||
+	fail "invalid executable or rollback path"
+same_version=no
+same_bytes=no
+unreadable=no
+saved="$recovery/current"
 if [ -e "$target" ]; then
-	[ -f "$target" ] && [ ! -d "$target.old" ] || fail "invalid executable or rollback path"
-	cp -p "$target" "$stage/current"
+	[ -f "$target" ] || fail "invalid executable path"
+	if current_version=$("$target" version 2>/dev/null) && [ "${current_version#acm }" != "$current_version" ]; then
+		live_version=${current_version#acm }
+		live_version=${live_version%% *}
+		if printf '%s\n' "$live_version" | LC_ALL=C grep -Eq "^$release_version$"; then
+			[ "$live_version" != "$version" ] || same_version=yes
+		else
+			unreadable=yes
+		fi
+	else
+		unreadable=yes
+	fi
+	if [ "$same_version" = yes ] || [ "$unreadable" = yes ]; then
+		saved="$recovery/repair"
+		if [ "$same_version" = yes ] && cmp -s "$stage/acm" "$target"; then same_bytes=yes; fi
+	fi
+	if [ "$same_bytes" = no ]; then
+		ln "$target" "$stage/current"
+	fi
 fi
 
 if [ "${ACM_CHANNEL:-}" = "pre" ] && [ -n "${HOME:-}" ]; then
@@ -260,25 +450,39 @@ if [ "${ACM_CHANNEL:-}" = "pre" ] && [ -n "${HOME:-}" ]; then
 	chmod 600 "$tmp_channel"
 	[ ! -d "${HOME}/.acm/update.json" ] || fail "update channel path is a directory"
 fi
-mv -f "$stage/acm" "$target"
+
+# Moving the copy to a fixed location before promotion keeps it out of
+# the exit trap, including a signal delivered immediately after mv.
+if [ -f "$stage/current" ]; then
+	(umask 077; mkdir "$recovery")
+	mv -f "$stage/current" "$saved"
+fi
+if [ "$same_bytes" = no ]; then
+	mv -f "$stage/acm" "$target"
+fi
 if [ -n "$tmp_channel" ] && ! mv -f "$tmp_channel" "${HOME}/.acm/update.json"; then
-	if [ -f "$stage/current" ]; then
-		if mv -f "$stage/current" "$target"; then
+	if [ -f "$saved" ]; then
+		if mv -f "$saved" "$target"; then
+			rmdir "$recovery" || fail "the previous executable was restored but recovery remains in $recovery"
 			fail "could not save the pre channel; the previous executable was restored"
 		fi
-		recovery=$stage
-		stage=
-		fail "could not save the pre channel or restore the previous executable; recover it from $recovery/current"
+		fail "could not save the pre channel or restore the previous executable; recover it from $saved"
 	fi
-	if mv -f "$target" "$stage/acm"; then
-		fail "could not save the pre channel; the new executable was removed"
-	fi
-	fail "could not save the pre channel or move the newly installed executable"
+	if [ "$same_version" = yes ]; then fail "could not save the pre channel; the existing executable was kept"; fi
+	fail "could not save the pre channel; the new executable is installed"
 fi
-if [ -f "$stage/current" ] && ! mv -f "$stage/current" "$target.old"; then
-	recovery=$stage
-	stage=
-	fail "installed the new executable but could not publish acm.old; recover the previous executable from $recovery/current"
+if [ -f "$saved" ]; then
+	if [ "$unreadable" = yes ]; then
+		echo "Replaced an unreadable executable. Its bytes are in $saved. acm.old was preserved. See README Rollback to clear recovery." >&2
+	elif [ "$same_version" = yes ]; then
+		rm -f "$saved" || fail "the executable was repaired but recovery remains in $recovery"
+	else
+		mv -f "$saved" "$target.old" ||
+			fail "installed the new executable but could not publish acm.old; recover the previous executable from $saved"
+	fi
+	if [ "$unreadable" = no ]; then
+		rmdir "$recovery" || fail "the executable was installed but recovery remains in $recovery"
+	fi
 fi
 echo "installed acm ${version} to ${target}"
 

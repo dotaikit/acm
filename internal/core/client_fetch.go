@@ -3,6 +3,7 @@ package core
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -16,15 +17,28 @@ import (
 // MetadataTimeout bounds each HTTP request for version metadata and
 // schemas.
 const MetadataTimeout = 15 * time.Second
+const npmInstallTimeout = 5 * time.Minute
+
+var ErrNPMInstall = errors.New("npm install failed")
 
 func ManagedClientLatest(id string) (string, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), MetadataTimeout)
+	return ManagedClientLatestContext(context.Background(), id)
+}
+
+func ManagedClientLatestContext(ctx context.Context, id string) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, MetadataTimeout)
 	defer cancel()
 	return latestManagedVersion(ctx, http.DefaultClient, id)
 }
 
 func FetchManagedClient(id, version, dest string) error {
-	return fetchManagedArchive(id, version, dest)
+	return FetchManagedClientContext(context.Background(), id, version, dest)
+}
+
+func FetchManagedClientContext(ctx context.Context, id, version, dest string) error {
+	ctx, cancel := context.WithTimeout(ctx, npmInstallTimeout)
+	defer cancel()
+	return fetchManagedArchiveWithContext(ctx, id, version, dest)
 }
 
 func latestManagedVersion(ctx context.Context, client *http.Client, id string) (string, error) {
@@ -40,8 +54,8 @@ func NPMPrefixArgs(id, version, dest string) ([]string, error) {
 	if !ok {
 		return nil, fmt.Errorf("%s: not an npm-prefix install", id)
 	}
-	if version == "" || strings.Contains(version, "/") || strings.Contains(version, "..") {
-		return nil, fmt.Errorf("invalid version %q", version)
+	if err := validateManagedVersion(version); err != nil {
+		return nil, err
 	}
 	return []string{"npm", "install", "--prefix", dest, "--no-fund", "--no-audit", pkg + "@" + version}, nil
 }
@@ -61,16 +75,40 @@ func npmPackage(id string) (string, bool) {
 	}
 }
 
-func fetchManagedArchive(id, version, dest string) error {
+func fetchManagedArchiveWithContext(ctx context.Context, id, version, dest string) error {
 	args, err := NPMPrefixArgs(id, version, dest)
 	if err != nil {
 		return err
 	}
-	command := exec.Command(args[0], args[1:]...)
-	command.Stdout = io.Discard
-	command.Stderr = io.Discard
-	if err := command.Run(); err != nil {
-		return err
+	command := exec.CommandContext(ctx, args[0], args[1:]...)
+	if command.Err != nil {
+		return command.Err
+	}
+	setNPMProcessGroup(command)
+	// Leave stdout and stderr connected to the null device. Lifecycle scripts
+	// can print credentials, and descendants can keep inherited pipes open.
+	if err = command.Start(); err == nil {
+		err = command.Wait()
+	}
+	if err == nil {
+		err = ctx.Err()
+	}
+	if err != nil {
+		if command.Process != nil {
+			// The group can still have members after npm itself exits.
+			_ = command.Cancel()
+		}
+		switch ctx.Err() {
+		case context.DeadlineExceeded:
+			return fmt.Errorf("%w: deadline reached: %w", ErrNPMInstall, ctx.Err())
+		case context.Canceled:
+			return fmt.Errorf("%w: %w", ErrNPMInstall, ctx.Err())
+		}
+		var exit *exec.ExitError
+		if errors.As(err, &exit) {
+			return fmt.Errorf("%w: %s", ErrNPMInstall, exit.ProcessState)
+		}
+		return fmt.Errorf("%w: could not start npm", ErrNPMInstall)
 	}
 	return linkNPMBin(dest, id)
 }
@@ -87,8 +125,8 @@ func npmLatest(ctx context.Context, client *http.Client, pkg string) (string, er
 	if err := json.Unmarshal(body, &payload); err != nil {
 		return "", err
 	}
-	if payload.Version == "" {
-		return "", fmt.Errorf("%s latest has no version", pkg)
+	if err := validateManagedVersion(payload.Version); err != nil {
+		return "", fmt.Errorf("%s latest has no exact version", pkg)
 	}
 	return payload.Version, nil
 }
@@ -118,21 +156,32 @@ func linkNPMBin(dest, id string) error {
 		return fmt.Errorf("%s: unknown client", id)
 	}
 	target := filepath.Join(dest, spec.Binary)
-	if _, err := os.Stat(target); err == nil {
-		return nil
+	if _, err := os.Lstat(target); !errors.Is(err, os.ErrNotExist) {
+		_, err = managedLauncher(dest, spec.Binary)
+		return err
 	}
-	source := filepath.Join(dest, "bin", spec.Binary)
-	if _, err := os.Stat(source); err != nil {
-		nested := filepath.Join(dest, "node_modules", ".bin", spec.Binary)
-		if _, nestedErr := os.Stat(nested); nestedErr != nil {
-			return fmt.Errorf("%s: %s is not in the npm prefix", id, spec.Binary)
+	bin := filepath.Join(dest, "bin")
+	if info, err := os.Lstat(bin); err == nil {
+		if !info.IsDir() {
+			return fmt.Errorf("%s: npm bin path must be a directory within the version directory", id)
 		}
-		if err := os.MkdirAll(filepath.Dir(source), 0o755); err != nil {
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	source := filepath.Join("bin", spec.Binary)
+	if _, err := os.Lstat(filepath.Join(dest, source)); errors.Is(err, os.ErrNotExist) {
+		nested := filepath.Join("node_modules", ".bin", spec.Binary)
+		if _, err := managedLauncher(dest, nested); err != nil {
+			return fmt.Errorf("%s: %s is not a valid launcher in the npm prefix: %w", id, spec.Binary, err)
+		}
+		if err := os.MkdirAll(bin, 0o755); err != nil {
 			return err
 		}
-		if err := os.Symlink(filepath.Join("..", "node_modules", ".bin", spec.Binary), source); err != nil {
+		if err := os.Symlink(filepath.Join("..", nested), filepath.Join(dest, source)); err != nil {
 			return err
 		}
+	} else if _, err := managedLauncher(dest, source); err != nil {
+		return err
 	}
-	return os.Symlink(filepath.Join("bin", spec.Binary), target)
+	return os.Symlink(source, target)
 }

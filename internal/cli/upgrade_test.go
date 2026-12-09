@@ -2,6 +2,7 @@ package cli
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
@@ -19,6 +20,59 @@ import (
 )
 
 const fixtureNewExecutable = "#!/bin/sh\nif [ \"$1\" = version ]; then printf 'acm 0.2.0\\n'; else printf 'fixture new\\n'; fi\n"
+
+func TestUpgradeStableCheckReportsVersionOlderThanLocalPre(t *testing.T) {
+	saved := core.Version
+	core.Version = "0.2.0-pre.2"
+	t.Cleanup(func() { core.Version = saved })
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		fmt.Fprint(w, " {\"tag_name\":\"v0.1.0\",\"draft\":false,\"prerelease\":false} ")
+	}))
+	defer server.Close()
+	options := Options{Home: t.TempDir(), Upgrade: UpgradeOptions{
+		APIBaseURL: server.URL, Client: server.Client(), Executable: filepath.Join(t.TempDir(), "acm"),
+	}}
+	for _, args := range [][]string{{"upgrade", "--check"}, {"upgrade", "--check", "--json"}} {
+		var stdout, stderr bytes.Buffer
+		code := RunWithOptions(args, &stdout, &stderr, options)
+		if code != 0 || stderr.Len() != 0 {
+			t.Fatalf("check exit %d, stderr %q", code, stderr.String())
+		}
+		if len(args) == 2 {
+			if !strings.Contains(stdout.String(), "latest: 0.1.0\nstatus: installed version is newer\n") {
+				t.Fatalf("check output %q", stdout.String())
+			}
+		} else {
+			var result upgradeJSON
+			if err := json.Unmarshal(stdout.Bytes(), &result); err != nil ||
+				result.Latest != "0.1.0" || result.Current != core.Version || result.Status != "installed version is newer" {
+				t.Fatalf("check JSON %q, %v", stdout.String(), err)
+			}
+		}
+	}
+}
+
+func TestUpgradeJSONReportsFailedRollbackWithRefreshedShims(t *testing.T) {
+	server := newCLIUpgradeServer(t, "0.2.0", []byte(fixtureNewExecutable))
+	defer server.Close()
+	options := Options{Home: t.TempDir(), Upgrade: UpgradeOptions{
+		APIBaseURL: server.URL, Client: server.Client(), GOOS: "linux", GOARCH: "amd64",
+		Executable: filepath.Join(t.TempDir(), "acm"),
+		install: func(_ context.Context, _ core.UpgradeOptions, result core.UpgradeResult) (core.UpgradeResult, error) {
+			result.Updated = true
+			result.Rollback = "failed"
+			return result, core.ErrUpgradeInstall
+		},
+		RefreshShims: func(string) error { return nil },
+	}}
+	var stdout, stderr bytes.Buffer
+	code := RunWithOptions([]string{"upgrade", "--yes", "--json"}, &stdout, &stderr, options)
+	var result upgradeJSON
+	if code != 1 || json.Unmarshal(stdout.Bytes(), &result) != nil ||
+		result.Status != "updated" || result.Shims != "refreshed" || result.Rollback != "failed" {
+		t.Fatalf("upgrade exit %d, stdout %q, stderr %q", code, stdout.String(), stderr.String())
+	}
+}
 
 func TestUpgradeJSONRefreshesShimsAndReportsFailure(t *testing.T) {
 	for _, fail := range []bool{false, true} {
@@ -43,7 +97,7 @@ func TestUpgradeJSONRefreshesShimsAndReportsFailure(t *testing.T) {
 			if fail {
 				wantExit, wantShims = 1, "failed"
 			}
-			if code != wantExit || json.Unmarshal(stdout.Bytes(), &result) != nil || result.Status != "updated" || result.Shims != wantShims {
+			if code != wantExit || json.Unmarshal(stdout.Bytes(), &result) != nil || result.Status != "updated" || result.Shims != wantShims || result.Rollback != "published" {
 				t.Fatalf("upgrade exit %d, stdout %q, stderr %q", code, stdout.String(), stderr.String())
 			}
 			if fail {
@@ -70,7 +124,7 @@ func TestWindowsUpToDateUpgradeSucceeds(t *testing.T) {
 	core.Version = "0.1.0"
 	defer func() { core.Version = savedVersion }()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		fmt.Fprint(w, `{"tag_name":"v0.1.0"}`)
+		fmt.Fprint(w, `{"draft":false,"tag_name":"v0.1.0","prerelease":false}`)
 	}))
 	defer server.Close()
 	var stdout, stderr bytes.Buffer
@@ -134,7 +188,7 @@ func TestUpgradeRefusesCompetingInstallDuringPrompt(t *testing.T) {
 func TestWindowsUpgradeReportsUnsupportedWithoutConfirmation(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasSuffix(r.URL.Path, "/latest") {
-			fmt.Fprint(w, `{"tag_name":"v0.2.0","assets":[{"name":"acm_0.2.0_windows_amd64.zip","browser_download_url":"https://example.test/acm.zip"},{"name":"checksums.txt","browser_download_url":"https://example.test/checksums.txt"}]}`)
+			fmt.Fprint(w, `{"draft":false,"tag_name":"v0.2.0","prerelease":false,"assets":[{"name":"acm_0.2.0_windows_amd64.zip","browser_download_url":"https://example.test/acm.zip"},{"name":"checksums.txt","browser_download_url":"https://example.test/checksums.txt"}]}`)
 		} else {
 			fmt.Fprint(w, "[]")
 		}
@@ -168,7 +222,7 @@ func TestRunUpgradeInstallsConfirmedReleaseWithoutRequery(t *testing.T) {
 				http.Error(w, "latest release changed", http.StatusGone)
 				return
 			}
-			fmt.Fprintf(w, `{"tag_name":"v%s","assets":[{"name":%q,"browser_download_url":%q},{"name":"checksums.txt","browser_download_url":%q}]}`,
+			fmt.Fprintf(w, `{"draft":false,"tag_name":"v%s","prerelease":false,"assets":[{"name":%q,"browser_download_url":%q},{"name":"checksums.txt","browser_download_url":%q}]}`,
 				version, asset, "https://"+r.Host+"/archive", "https://"+r.Host+"/checksum")
 		case "/archive":
 			_, _ = w.Write(archive)
@@ -225,7 +279,7 @@ func TestRunUpgradeFailureStagesPreserveBinaryAndRedactURLs(t *testing.T) {
 						http.Error(w, canary, http.StatusBadGateway)
 						return
 					}
-					fmt.Fprintf(w, `{"tag_name":"v0.2.0","assets":[{"name":%q,"browser_download_url":%q},{"name":"checksums.txt","browser_download_url":%q}]}`,
+					fmt.Fprintf(w, `{"draft":false,"tag_name":"v0.2.0","prerelease":false,"assets":[{"name":%q,"browser_download_url":%q},{"name":"checksums.txt","browser_download_url":%q}]}`,
 						asset, "https://"+r.Host+"/archive?canary="+canary, "https://"+r.Host+"/checksum?canary="+canary)
 				case "/checksum":
 					if tc.stage == "checksum download" {
@@ -264,6 +318,9 @@ func TestRunUpgradeFailureStagesPreserveBinaryAndRedactURLs(t *testing.T) {
 			if _, err := os.Stat(path + ".old"); !os.IsNotExist(err) {
 				t.Fatal("upgrade created a backup before verifying the release")
 			}
+			if _, err := os.Stat(filepath.Join(home, ".acm.upgrade.lock")); !os.IsNotExist(err) {
+				t.Fatal("upgrade created an install lock before verifying the release")
+			}
 		})
 	}
 }
@@ -276,7 +333,7 @@ func TestRunUpgradeChannelRepairAndNetworkRetry(t *testing.T) {
 		Home:    home,
 		Upgrade: UpgradeOptions{Client: &http.Client{Transport: failingUpgradeTransport{}}},
 	}
-	if code := RunWithOptions([]string{"upgrade", "--check"}, &stdout, &stderr, options); code != 1 ||
+	if code := RunWithOptions([]string{"upgrade", "--check", "--json"}, &stdout, &stderr, options); code != 1 || stdout.Len() != 0 ||
 		stderr.String() != "acm: error: invalid update channel settings. Current version kept. Reset the channel with 'acm upgrade channel stable' or 'acm upgrade channel pre'.\n" {
 		t.Fatalf("saved channel error, exit %d, stderr %q", code, stderr.String())
 	}
@@ -284,7 +341,8 @@ func TestRunUpgradeChannelRepairAndNetworkRetry(t *testing.T) {
 	if code := RunWithOptions([]string{"upgrade", "channel", "pre"}, &stdout, &stderr, options); code != 0 || stderr.Len() != 0 {
 		t.Fatalf("channel repair, exit %d, stderr %q", code, stderr.String())
 	}
-	if code := RunWithOptions([]string{"upgrade", "--check", "--pre"}, &stdout, &stderr, options); code != 1 ||
+	stdout.Reset()
+	if code := RunWithOptions([]string{"upgrade", "--check", "--pre", "--json"}, &stdout, &stderr, options); code != 1 || stdout.Len() != 0 ||
 		stderr.String() != "acm: error: release query failed: fetch releases: network request failed. Current version kept. Check the network connection, then retry 'acm upgrade --check --pre'.\n" {
 		t.Fatalf("network error, exit %d, stderr %q", code, stderr.String())
 	}
@@ -294,4 +352,71 @@ type failingUpgradeTransport struct{}
 
 func (failingUpgradeTransport) RoundTrip(*http.Request) (*http.Response, error) {
 	return nil, errors.New("fixture transport error with https://fixture.invalid/secret")
+}
+
+func TestUpgradeJSONReportsRecoveryCreatedDuringConfirmation(t *testing.T) {
+	var assets atomic.Int32
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !strings.HasSuffix(r.URL.Path, "/releases/latest") {
+			assets.Add(1)
+			http.Error(w, "fixture asset unavailable", http.StatusServiceUnavailable)
+			return
+		}
+		origin := "https://" + r.Host
+		fmt.Fprintf(w, `{"draft":false,"tag_name":"v0.2.0","prerelease":false,"assets":[{"name":"checksums.txt","browser_download_url":%q},{"name":"acm_0.2.0_linux_amd64.tar.gz","browser_download_url":%q}]}`,
+			origin+"/checksums.txt", origin+"/archive")
+	}))
+	defer server.Close()
+	home := t.TempDir()
+	path := filepath.Join(home, "acm")
+	recovery := filepath.Join(home, ".acm.upgrade-recovery")
+	mustWriteFile(t, path, "old executable", 0o755)
+	options := Options{
+		Home: home, IsTerminal: func() bool { return true },
+		Stdin: &upgradePromptReader{Reader: strings.NewReader("yes\n"), beforeRead: func() {
+			if err := os.Mkdir(recovery, 0o700); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		Upgrade: UpgradeOptions{APIBaseURL: server.URL, Client: server.Client(), Executable: path, GOOS: "linux", GOARCH: "amd64"},
+	}
+	var stdout, stderr bytes.Buffer
+	if code := RunWithOptions([]string{"upgrade", "--json"}, &stdout, &stderr, options); code != 1 {
+		t.Fatalf("exit %d, stderr %s", code, stderr.String())
+	}
+	var result upgradeJSON
+	if err := json.Unmarshal(stdout.Bytes(), &result); err != nil || result.Status != "recovery pending" || result.Recovery != recovery || result.Channel != "stable" {
+		t.Fatalf("result %q: %v", stdout.String(), err)
+	}
+	if content, err := os.ReadFile(path); err != nil || string(content) != "old executable" {
+		t.Fatalf("installed executable changed: %v", err)
+	}
+	if calls := assets.Load(); calls != 0 {
+		t.Fatalf("made %d asset requests with recovery pending", calls)
+	}
+}
+
+func TestUpgradeReportsRecoveryBeforeReadingChannel(t *testing.T) {
+	home := t.TempDir()
+	mustWriteFile(t, filepath.Join(home, ".acm", "update.json"), "broken channel settings", 0o600)
+	path := filepath.Join(home, "acm")
+	mustWriteFile(t, path, "fixture executable", 0o755)
+	recovery := filepath.Join(home, ".acm.upgrade-recovery")
+	if err := os.Mkdir(recovery, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	var requests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		requests.Add(1)
+		http.Error(w, "unexpected request", http.StatusServiceUnavailable)
+	}))
+	defer server.Close()
+	options := Options{Home: home, Upgrade: UpgradeOptions{Executable: path, APIBaseURL: server.URL, Client: server.Client()}}
+	var stdout, stderr bytes.Buffer
+	code := RunWithOptions([]string{"upgrade", "--check", "--json"}, &stdout, &stderr, options)
+	var result upgradeJSON
+	if err := json.Unmarshal(stdout.Bytes(), &result); code != 1 || err != nil || result.Status != "recovery pending" ||
+		result.Recovery != recovery || result.Channel != "" || requests.Load() != 0 {
+		t.Fatalf("exit %d, stdout %q, stderr %q, decode %v, requests %d", code, stdout.String(), stderr.String(), err, requests.Load())
+	}
 }

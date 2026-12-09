@@ -14,18 +14,30 @@ func tryLockFile(path string) (io.Closer, bool, error) {
 	if err != nil {
 		return nil, false, err
 	}
-	for {
-		err = syscall.Flock(int(file.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
-		if !errors.Is(err, syscall.EINTR) {
-			break
-		}
-	}
-	if err == nil {
+	acquired, err := tryFlock(int(file.Fd()))
+	if acquired {
 		return file, true, nil
 	}
 	_ = file.Close()
-	if errors.Is(err, syscall.EWOULDBLOCK) {
-		return nil, false, nil
-	}
 	return nil, false, err
+}
+
+// LockInheritedInstallFile locks the installer's open file description.
+// The parent shell keeps descriptor 9 open while it replaces the executable.
+func LockInheritedInstallFile() (bool, error) {
+	return tryFlock(9)
+}
+
+func tryFlock(fd int) (bool, error) {
+	for {
+		err := syscall.Flock(fd, syscall.LOCK_EX|syscall.LOCK_NB)
+		switch {
+		case err == nil:
+			return true, nil
+		case errors.Is(err, syscall.EWOULDBLOCK):
+			return false, nil
+		case !errors.Is(err, syscall.EINTR):
+			return false, err
+		}
+	}
 }

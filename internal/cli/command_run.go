@@ -1,12 +1,14 @@
 package cli
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -18,7 +20,7 @@ import (
 // positionals are present, clients are known, config names are valid, and
 // flags are known and do not conflict. They call core directly.
 
-// refreshShims runs before every 'acm client' command: a managed shim that
+// refreshShims runs before 'acm client' commands except update --check. A shim that
 // differs from what this acm generates is rewritten. A failure is a warning;
 // the command still runs.
 func refreshShims(stderr io.Writer, options Options) {
@@ -61,6 +63,9 @@ func runClientInstall(stdout, stderr io.Writer, options Options, call *parsed) i
 		return code
 	}
 	id := call.arg(0)
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer stop()
+	options.clientContext = ctx
 	text, err := core.InstallManagedClient(home, id, "", clientRuntime(options))
 	if err != nil {
 		return printCLIError(stderr, explainClientExec(err, "install "+id))
@@ -75,6 +80,9 @@ func runClientUpdateCommand(stdout, stderr io.Writer, options Options, call *par
 		return code
 	}
 	checkOnly := call.boolFlag("check")
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer stop()
+	options.clientContext = ctx
 	updates, err := core.UpdateClients(home, call.arg(0), checkOnly, clientRuntime(options))
 	if call.boolFlag("json") {
 		out := clientUpdateListJSON{Clients: []clientUpdateJSON{}}
@@ -88,7 +96,17 @@ func runClientUpdateCommand(stdout, stderr io.Writer, options Options, call *par
 		}
 	}
 	if err != nil {
-		return printCLIError(stderr, explainClientExec(err, "update"))
+		action := "update"
+		if id := call.arg(0); id != "" {
+			action += " " + id
+		}
+		if checkOnly {
+			action += " --check"
+		}
+		if call.boolFlag("json") {
+			action += " --json"
+		}
+		return printCLIError(stderr, explainClientExec(err, action))
 	}
 	return 0
 }
@@ -130,6 +148,15 @@ func runClientRun(_, stderr io.Writer, options Options, call *parsed) int {
 	cmdArgs := append([]string{}, call.rest...)
 	path, err := core.ManagedClientBinary(home, id)
 	if err != nil {
+		if path != "" {
+			problem := "could not resolve " + path + " (" + strings.TrimSuffix(err.Error(), ".") + ")"
+			if errors.Is(err, fs.ErrNotExist) {
+				fmt.Fprintln(stderr, formatErrorLine(core.JoinSentences(path+" is missing", "Nothing was run", "Reinstall the client with 'acm client install "+id+"'")))
+				return 127
+			}
+			fmt.Fprintln(stderr, formatErrorLine(core.JoinSentences(problem, "Nothing was run", "Reinstall the client with 'acm client install "+id+"'")))
+			return 126
+		}
 		return printCLIError(stderr, err)
 	}
 	if code := checkClientBinary(id, path, stderr); code != 0 {
@@ -758,9 +785,13 @@ func clientRuntime(options Options) core.ClientRuntime {
 	if options.Client.LookPath != nil || options.Client.Fetch != nil || options.Client.Latest != nil || options.Client.Run != nil {
 		return options.Client
 	}
+	ctx := options.clientContext
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	return core.ClientRuntime{
 		LookPath: exec.LookPath,
-		Latest:   core.ManagedClientLatest,
-		Fetch:    core.FetchManagedClient,
+		Latest:   func(id string) (string, error) { return core.ManagedClientLatestContext(ctx, id) },
+		Fetch:    func(id, version, dest string) error { return core.FetchManagedClientContext(ctx, id, version, dest) },
 	}
 }

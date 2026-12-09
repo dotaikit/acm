@@ -13,6 +13,10 @@ import (
 // does not name.
 const errorSharingViolation = syscall.Errno(32)
 
+func LockInheritedInstallFile() (bool, error) {
+	return false, ErrSelfUpdateUnsupported
+}
+
 // tryLockFile opens the lock file with no sharing: while one process has it
 // open, another open fails with a sharing violation.
 func tryLockFile(path string) (io.Closer, bool, error) {

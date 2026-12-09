@@ -119,7 +119,7 @@ func (n *cmdNode) helpInvocation() string {
 }
 
 func (n *cmdNode) usageLine() string {
-	if n == nil {
+	if n == nil || len(n.path) == 0 {
 		return "acm <command>"
 	}
 	if n.usage != "" {
@@ -324,6 +324,7 @@ func buildCommands() *cmdNode {
 			{name: "__npm-guard", summary: "Exit status for the npm wrapper.", hidden: true, passthrough: true, run: runClientNpmUpgrade, example: "acm __npm-guard -- install"},
 			{name: "__refresh-notice", summary: "Refresh a client update notice.", hidden: true, positionals: []posSpec{clientPos}, run: runClientRefreshNotice, example: "acm __refresh-notice codex"},
 			{name: "__refresh-shims", summary: "Rewrite the client shims.", hidden: true, run: runRefreshShims, example: "acm __refresh-shims"},
+			{name: "__install-lock", summary: "Take the install lock on the inherited descriptor.", hidden: true, run: runInstallLock, example: "acm __install-lock"},
 		},
 	}
 	indexCommands(root, nil)

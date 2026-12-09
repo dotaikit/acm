@@ -16,6 +16,52 @@ import (
 	"testing"
 )
 
+func TestStableReleaseRequiresBooleanFlags(t *testing.T) {
+	for _, flags := range []string{
+		`"draft":false`,
+		`"prerelease":false`,
+		`"draft":null,"prerelease":false`,
+		`"draft":false,"prerelease":null`,
+	} {
+		t.Run(flags, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != "/repos/example/acm/releases/latest" {
+					t.Errorf("unexpected request %s", r.URL.Path)
+				}
+				fmt.Fprintf(w, `{"tag_name":"v1.0.0",%s}`, flags)
+			}))
+			defer server.Close()
+			_, err := CheckUpgrade(context.Background(), UpgradeOptions{
+				APIBaseURL: server.URL, Owner: "example", Repo: "acm", Current: "1.0.0", Client: server.Client(),
+			})
+			if !errors.Is(err, ErrNoStableRelease) {
+				t.Fatalf("malformed release was not rejected: %v", err)
+			}
+		})
+	}
+}
+
+func TestDetectPackageManagerInstallScoopRoots(t *testing.T) {
+	t.Setenv("SCOOP", `C:\Apps\Current User\`)
+	t.Setenv("SCOOP_GLOBAL", `D:\Common\Packages`)
+	for _, test := range []struct {
+		path, upgrade string
+	}{
+		{`C:\apps\current user\apps\acm\0.1.0\acm.exe`, "scoop update acm"},
+		{`D:\Common\Packages\shims\acm.exe`, "scoop update acm"},
+		{`D:\Common\Packages\apps\acm-rollback\current\acm.exe`, "follow Scoop rollback in README to return to the standard acm installation"},
+		{`C:\ProgramData\scoop\shims\acm-rollback.exe`, "follow Scoop rollback in README to return to the standard acm installation"},
+		{`D:\Common\Packages-other\shims\acm.exe`, ""},
+	} {
+		t.Run(test.path, func(t *testing.T) {
+			got := DetectPackageManagerInstall(test.path)
+			if got.UpgradeCommand != test.upgrade || (got.Manager == "scoop") != (test.upgrade != "") {
+				t.Fatalf("unexpected package manager: %+v", got)
+			}
+		})
+	}
+}
+
 func TestCheckUpgradeFindsLatestAsset(t *testing.T) {
 	server := newUpgradeTestServer(t, "0.2.0", []byte("binary"))
 	defer server.Close()
@@ -171,6 +217,12 @@ func TestDetectPackageManagerInstall(t *testing.T) {
 			command: "brew update && brew upgrade acm",
 		},
 		{
+			name:    "homebrew extracted formula",
+			path:    "/opt/homebrew/Cellar/acm@0.1.0/0.1.0/bin/acm",
+			manager: "homebrew",
+			command: "follow Homebrew rollback in README to unlink the versioned keg and link acm",
+		},
+		{
 			name:    "homebrew linux",
 			path:    "/home/linuxbrew/.linuxbrew/Cellar/acm/0.2.0/bin/acm",
 			manager: "homebrew",
@@ -187,6 +239,18 @@ func TestDetectPackageManagerInstall(t *testing.T) {
 			path:    `C:\Users\me\scoop\shims\acm.exe`,
 			manager: "scoop",
 			command: "scoop update acm",
+		},
+		{
+			name:    "scoop rollback app",
+			path:    `C:\Users\me\scoop\apps\acm-rollback\current\acm.exe`,
+			manager: "scoop",
+			command: "follow Scoop rollback in README to return to the standard acm installation",
+		},
+		{
+			name:    "scoop rollback shim",
+			path:    `C:\Users\me\scoop\shims\acm-rollback.exe`,
+			manager: "scoop",
+			command: "follow Scoop rollback in README to return to the standard acm installation",
 		},
 		{
 			name: "manual local bin",
@@ -206,11 +270,11 @@ func TestDetectPackageManagerInstall(t *testing.T) {
 
 func TestPreChannelSelectsHighestPublishedRelease(t *testing.T) {
 	server := newChannelReleaseServer(t, `[
-		{"tag_name":"v0.1.20","prerelease":false,"published_at":"2026-07-10T06:24:10Z","assets":[{"name":"acm_0.1.20_linux_amd64.tar.gz","browser_download_url":"https://example.test/old"},{"name":"checksums.txt","browser_download_url":"https://example.test/checksums.txt"}]},
-		{"tag_name":"v0.1.0-pre.3","prerelease":true,"published_at":"2026-12-05T11:03:29Z","assets":[{"name":"acm_0.1.0-pre.3_linux_amd64.tar.gz","browser_download_url":"https://example.test/pre3"},{"name":"checksums.txt","browser_download_url":"https://example.test/checksums.txt"}]},
-		{"tag_name":"v0.1.0-pre.10","prerelease":true,"published_at":"2026-12-05T12:00:00Z","assets":[{"name":"acm_0.1.0-pre.10_linux_amd64.tar.gz","browser_download_url":"https://example.test/pre10"},{"name":"checksums.txt","browser_download_url":"https://example.test/checksums.txt"}]},
-		{"tag_name":"v0.2.0","prerelease":false,"published_at":"2026-12-06T00:00:00Z","assets":[{"name":"acm_0.2.0_linux_amd64.tar.gz","browser_download_url":"https://example.test/formal"},{"name":"checksums.txt","browser_download_url":"https://example.test/checksums.txt"}]}
-	]`, `{"tag_name":"v0.1.20","prerelease":false,"published_at":"2026-07-10T06:24:10Z","assets":[{"name":"acm_0.1.20_linux_amd64.tar.gz","browser_download_url":"https://example.test/old"},{"name":"checksums.txt","browser_download_url":"https://example.test/checksums.txt"}]}`)
+		{"draft":false,"tag_name":"v0.1.20","prerelease":false,"published_at":"2026-07-10T06:24:10Z","assets":[{"name":"acm_0.1.20_linux_amd64.tar.gz","browser_download_url":"https://example.test/old"},{"name":"checksums.txt","browser_download_url":"https://example.test/checksums.txt"}]},
+		{"draft":false,"tag_name":"v0.1.0-pre.3","prerelease":true,"published_at":"2026-12-05T11:03:29Z","assets":[{"name":"acm_0.1.0-pre.3_linux_amd64.tar.gz","browser_download_url":"https://example.test/pre3"},{"name":"checksums.txt","browser_download_url":"https://example.test/checksums.txt"}]},
+		{"draft":false,"tag_name":"v0.1.0-pre.10","prerelease":true,"published_at":"2026-12-05T12:00:00Z","assets":[{"name":"acm_0.1.0-pre.10_linux_amd64.tar.gz","browser_download_url":"https://example.test/pre10"},{"name":"checksums.txt","browser_download_url":"https://example.test/checksums.txt"}]},
+		{"draft":false,"tag_name":"v0.2.0","prerelease":false,"published_at":"2026-12-06T00:00:00Z","assets":[{"name":"acm_0.2.0_linux_amd64.tar.gz","browser_download_url":"https://example.test/formal"},{"name":"checksums.txt","browser_download_url":"https://example.test/checksums.txt"}]}
+	]`, `{"draft":false,"tag_name":"v0.1.20","prerelease":false,"published_at":"2026-07-10T06:24:10Z","assets":[{"name":"acm_0.1.20_linux_amd64.tar.gz","browser_download_url":"https://example.test/old"},{"name":"checksums.txt","browser_download_url":"https://example.test/checksums.txt"}]}`)
 	defer server.Close()
 
 	pre, err := CheckUpgrade(context.Background(), UpgradeOptions{
@@ -230,9 +294,9 @@ func TestPreChannelSelectsHighestPublishedRelease(t *testing.T) {
 
 	onlyPre := newChannelReleaseServer(t, `[
 		{"tag_name":"v9.0.0","draft":true,"prerelease":false,"assets":[]},
-		{"tag_name":"v0.1.0-pre.10","prerelease":true,"published_at":"2026-12-05T12:00:00Z","assets":[{"name":"acm_0.1.0-pre.10_linux_amd64.tar.gz","browser_download_url":"https://example.test/pre10"},{"name":"checksums.txt","browser_download_url":"https://example.test/checksums.txt"}]},
-		{"tag_name":"v0.1.0-pre.3","prerelease":true,"published_at":"2026-12-05T11:03:29Z","assets":[{"name":"acm_0.1.0-pre.3_linux_amd64.tar.gz","browser_download_url":"https://example.test/pre3"},{"name":"checksums.txt","browser_download_url":"https://example.test/checksums.txt"}]}
-	]`, `{"tag_name":"v0.1.20","prerelease":false,"published_at":"2026-07-10T06:24:10Z"}`)
+		{"draft":false,"tag_name":"v0.1.0-pre.10","prerelease":true,"published_at":"2026-12-05T12:00:00Z","assets":[{"name":"acm_0.1.0-pre.10_linux_amd64.tar.gz","browser_download_url":"https://example.test/pre10"},{"name":"checksums.txt","browser_download_url":"https://example.test/checksums.txt"}]},
+		{"draft":false,"tag_name":"v0.1.0-pre.3","prerelease":true,"published_at":"2026-12-05T11:03:29Z","assets":[{"name":"acm_0.1.0-pre.3_linux_amd64.tar.gz","browser_download_url":"https://example.test/pre3"},{"name":"checksums.txt","browser_download_url":"https://example.test/checksums.txt"}]}
+	]`, `{"draft":false,"tag_name":"v0.1.20","prerelease":false,"published_at":"2026-07-10T06:24:10Z"}`)
 	defer onlyPre.Close()
 	selected, err := CheckUpgrade(context.Background(), UpgradeOptions{
 		APIBaseURL: onlyPre.URL,
@@ -267,9 +331,9 @@ func TestPreChannelSelectsHighestPublishedRelease(t *testing.T) {
 
 func TestChannelsAcceptFormalReleasePublishedBeforePreview(t *testing.T) {
 	server := newChannelReleaseServer(t, `[
-		{"tag_name":"v0.1.0-pre.4","prerelease":true,"published_at":"2026-12-05T12:03:14Z","assets":[]},
-		{"tag_name":"v0.1.20","prerelease":false,"published_at":"2026-07-10T06:24:10Z","assets":[{"name":"acm_0.1.20_linux_amd64.tar.gz","browser_download_url":"https://example.test/old"},{"name":"checksums.txt","browser_download_url":"https://example.test/checksums.txt"}]}
-	]`, `{"tag_name":"v0.1.20","prerelease":false,"published_at":"2026-07-10T06:24:10Z","assets":[{"name":"acm_0.1.20_linux_amd64.tar.gz","browser_download_url":"https://example.test/old"},{"name":"checksums.txt","browser_download_url":"https://example.test/checksums.txt"}]}`)
+		{"draft":false,"tag_name":"v0.1.0-pre.4","prerelease":true,"published_at":"2026-12-05T12:03:14Z","assets":[]},
+		{"draft":false,"tag_name":"v0.1.20","prerelease":false,"published_at":"2026-07-10T06:24:10Z","assets":[{"name":"acm_0.1.20_linux_amd64.tar.gz","browser_download_url":"https://example.test/old"},{"name":"checksums.txt","browser_download_url":"https://example.test/checksums.txt"}]}
+	]`, `{"draft":false,"tag_name":"v0.1.20","prerelease":false,"published_at":"2026-07-10T06:24:10Z","assets":[{"name":"acm_0.1.20_linux_amd64.tar.gz","browser_download_url":"https://example.test/old"},{"name":"checksums.txt","browser_download_url":"https://example.test/checksums.txt"}]}`)
 	defer server.Close()
 
 	for _, channel := range []string{"stable", "pre"} {
@@ -361,10 +425,10 @@ func newUpgradeTestServerWithChecksum(t *testing.T, version string, binary []byt
 	server = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/repos/dotaikit/acm/releases/latest":
-			fmt.Fprintf(w, `{"tag_name":"v%s","prerelease":false,"assets":[{"name":"%s","browser_download_url":"%s/%s"},{"name":"%s","browser_download_url":"%s/%s"},{"name":"checksums.txt","browser_download_url":"%s/checksums.txt"}]}`,
+			fmt.Fprintf(w, `{"draft":false,"tag_name":"v%s","prerelease":false,"assets":[{"name":"%s","browser_download_url":"%s/%s"},{"name":"%s","browser_download_url":"%s/%s"},{"name":"checksums.txt","browser_download_url":"%s/checksums.txt"}]}`,
 				version, assetName, server.URL, assetName, windowsAsset, server.URL, windowsAsset, server.URL)
 		case "/repos/dotaikit/acm/releases":
-			fmt.Fprintf(w, `[{"tag_name":"v%s","prerelease":false}]`, version)
+			fmt.Fprintf(w, `[{"draft":false,"tag_name":"v%s","prerelease":false}]`, version)
 		case "/" + assetName:
 			_, _ = w.Write(archive)
 		case "/" + windowsAsset:
