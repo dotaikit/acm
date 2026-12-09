@@ -48,7 +48,7 @@ func SwitchCreate(home, client, name, description, endpoint, model, apiKey strin
 		return "", err
 	}
 	files[switchMetaFile] = append(meta, '\n')
-	if err := writeSwitchFiles(destDir, files); err != nil {
+	if err := writeSwitchFiles(home, destDir, files); err != nil {
 		return "", err
 	}
 	return fmt.Sprintf("created %s/%s\nRun 'acm config use %s %s' to use it.", spec.id, name, spec.id, name), nil
@@ -254,9 +254,9 @@ func tomlBareKey(value string) bool {
 	return true
 }
 
-func writeSwitchFiles(destDir string, files map[string][]byte) error {
+func writeSwitchFiles(home, destDir string, files map[string][]byte) error {
 	parent := filepath.Dir(destDir)
-	if err := os.MkdirAll(parent, 0o700); err != nil {
+	if err := makeAcmDir(home, parent); err != nil {
 		return err
 	}
 	tmp, err := os.MkdirTemp(parent, ".create-")

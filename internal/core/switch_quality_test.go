@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -115,6 +116,69 @@ func TestExportTabAssignmentIsRemovedWhenAbsent(t *testing.T) {
 	env := mustRead(t, filepath.Join(home, ".gemini", ".env"))
 	if bytes.Contains(env, []byte("GEMINI_API_KEY")) || bytes.Contains(env, []byte("secret-token")) || !bytes.Contains(env, []byte("KEEP=1")) {
 		t.Fatal("baseline key stayed after the account dropped it")
+	}
+}
+
+func TestLineBasedAccountFilesRoundTrip(t *testing.T) {
+	for _, tc := range []struct {
+		name, client, file, original, alternate, changed, added string
+	}{
+		{"two dotenv keys", "gemini", ".env",
+			"GEMINI_API_KEY=work\nGOOGLE_GEMINI_BASE_URL=https://work.example\n",
+			"GEMINI_API_KEY=relay\nGOOGLE_CLOUD_PROJECT=fixture\n", "GEMINI_API_KEY=relay", "GOOGLE_CLOUD_PROJECT=fixture"},
+		{"dotenv comments and blanks", "gemini", ".env",
+			"# credentials\r\nexport GEMINI_API_KEY=work\r\n\r\nKEEP=local\r\n# endpoint\r\nGOOGLE_GEMINI_BASE_URL=https://work.example\r\n\r\n",
+			"GEMINI_API_KEY=relay\nGOOGLE_CLOUD_PROJECT=fixture\n", "GEMINI_API_KEY=relay", "GOOGLE_CLOUD_PROJECT=fixture"},
+		{"dotenv without final newline", "gemini", ".env",
+			"# credentials\nGEMINI_API_KEY=work\n\nKEEP=local",
+			"GEMINI_API_KEY=relay\nGOOGLE_CLOUD_PROJECT=fixture\n", "GEMINI_API_KEY=relay", "GOOGLE_CLOUD_PROJECT=fixture"},
+		{"codex TOML", "codex", "config.toml",
+			"# configuration\nmodel = 'work' # keep this comment\n\nsandbox_mode = 'read-only'\n\n[features]\nfixture = true\n\n# local note\n",
+			"model = 'relay'\n\n[model_providers.relay]\nname = 'fixture'\n", "model = 'relay'", "[model_providers.relay]"},
+		{"grok TOML", "grok", "config.toml",
+			"# configuration\ntheme = 'dark'\n\n[models]\n# model\ndefault = 'work' # keep this comment\n\n[ui]\ncompact_mode = false\n\n# local note\n",
+			"[models]\ndefault = 'relay'\n\n[endpoints]\nmodels_base_url = 'https://relay.example'\n", "default = 'relay'", "[endpoints]"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home, source := t.TempDir(), t.TempDir()
+			liveDir := filepath.Join(home, "."+tc.client)
+			live := filepath.Join(liveDir, tc.file)
+			mustWrite(t, live, tc.original)
+			mustWrite(t, filepath.Join(source, tc.file), tc.alternate)
+			if tc.client == "codex" || tc.client == "grok" {
+				mustWrite(t, filepath.Join(liveDir, "auth.json"), "{}\n")
+				mustWrite(t, filepath.Join(source, "auth.json"), "{}\n")
+			}
+			if _, err := SwitchAdd(home, tc.client, "work", "", ""); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := SwitchAdd(home, tc.client, "relay", "", source); err != nil {
+				t.Fatal(err)
+			}
+			sequence := []string{"work", "relay", "work"}
+			if tc.name == "two dotenv keys" {
+				// With an adopted config the original endpoint is removed on
+				// the switch away, then reinserted when switching back.
+				mustWrite(t, filepath.Join(home, ".acm", "active.json"), `{"gemini":"work"}`)
+				sequence = []string{"relay", "work"}
+			}
+			for _, name := range sequence {
+				if _, err := ApplySwitch(home, tc.client, name); err != nil {
+					t.Fatal(err)
+				}
+				got := string(mustRead(t, live))
+				if name == "relay" {
+					if !strings.Contains(got, tc.changed) || !strings.Contains(got, tc.added) {
+						t.Fatalf("alternate values missing from %q", got)
+					}
+				} else if got != tc.original {
+					t.Fatalf("live bytes = %q, want %q", got, tc.original)
+				}
+				if tc.client == "codex" && string(mustRead(t, filepath.Join(liveDir, ".mode"))) != name+"\n" {
+					t.Fatalf(".mode does not match %q", name)
+				}
+			}
+		})
 	}
 }
 

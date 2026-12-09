@@ -29,12 +29,27 @@ import (
 
 const releaseHost = "api.github.com"
 
-func measureUpgrade(acm cli, root string) {
-	asset := fmt.Sprintf("acm_0.2.0_%s_%s.tar.gz", runtime.GOOS, runtime.GOARCH)
+func fixtureReleaseVersion(versionText string) string {
+	fields := strings.Fields(versionText)
+	if len(fields) < 2 || fields[0] != "acm" {
+		panic("--binary did not report an acm version")
+	}
+	major, _, _ := strings.Cut(strings.TrimPrefix(fields[1], "v"), ".")
+	number, ok := new(big.Int).SetString(major, 10)
+	if !ok || number.Sign() < 0 {
+		panic("--binary did not report a numeric major version")
+	}
+	// A higher major version makes the upgrade and download probes work
+	// against stable, preview, and development versions of the binary.
+	return number.Add(number, big.NewInt(1)).String() + ".0.0"
+}
+
+func measureUpgrade(acm cli, root, versionText, version string) {
+	asset := fmt.Sprintf("acm_%s_%s_%s.tar.gz", version, runtime.GOOS, runtime.GOARCH)
 	releasePath := "/repos/" + core.DefaultReleaseOwner + "/" + core.DefaultReleaseRepo + "/releases"
 	canary := "redaction-canary"
-	release := fmt.Sprintf(`{"draft":false,"tag_name":"v0.2.0","prerelease":false,"assets":[{"name":%q,"browser_download_url":%q},{"name":"checksums.txt","browser_download_url":%q}]}`,
-		asset, "https://"+releaseHost+"/artifact?fixture="+canary, "https://"+releaseHost+"/checksums.txt?fixture="+canary)
+	release := fmt.Sprintf(`{"draft":false,"tag_name":%q,"prerelease":false,"assets":[{"name":%q,"browser_download_url":%q},{"name":"checksums.txt","browser_download_url":%q}]}`,
+		"v"+version, asset, "https://"+releaseHost+"/artifact?fixture="+canary, "https://"+releaseHost+"/checksums.txt?fixture="+canary)
 	var stall atomic.Value
 	stall.Store("")
 	env, closeServer := localHTTPSFixture(root, releaseHost, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -80,7 +95,7 @@ func measureUpgrade(acm cli, root string) {
 	defer closeServer()
 
 	measure("upgrade check", budget{p95: time.Second}, func() time.Duration {
-		return acm.run("upgrade check", "", env, 0, []string{"latest: 0.2.0", "status: update available"}, "upgrade", "--check")
+		return acm.run("upgrade check", "", env, 0, []string{"latest: " + version, "status: update available"}, "upgrade", "--check")
 	})
 	before := treeDigest(root)
 	assertFailure := func(result commandResult, label string, want ...string) {
@@ -92,7 +107,7 @@ func measureUpgrade(acm cli, root string) {
 		if treeDigest(root) != before {
 			panic(label + ": failed upgrade changed the executable or fixtures")
 		}
-		acm.run(label+" preserved binary", "", nil, 0, []string{"acm 0.1.0"}, "version")
+		acm.run(label+" preserved binary", "", nil, 0, []string{versionText}, "version")
 	}
 	measure("upgrade checksum mismatch", writeBudget, func() time.Duration {
 		result := acm.execute("", env, "upgrade", "--yes")

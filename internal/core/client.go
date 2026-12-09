@@ -61,6 +61,13 @@ func InstallManagedClient(home, id, version string, runtime ClientRuntime) (stri
 		return "", unknownClient(id)
 	}
 	if version == "" {
+		var err error
+		version, err = pinnedVersion(home, id)
+		if err != nil {
+			return "", err
+		}
+	}
+	if version == "" {
 		if runtime.Latest == nil {
 			return "", errors.New("latest version lookup is unavailable")
 		}
@@ -70,8 +77,12 @@ func InstallManagedClient(home, id, version string, runtime ClientRuntime) (stri
 		}
 		version = latest
 	}
-	if err := installManagedVersion(home, spec, version, runtime, "", ""); err != nil {
+	alreadyInstalled, err := installManagedVersion(home, spec, version, runtime, "", "")
+	if err != nil {
 		return "", err
+	}
+	if alreadyInstalled {
+		return fmt.Sprintf("%s %s is already installed", spec.ID, version), nil
 	}
 	return fmt.Sprintf("installed %s %s", spec.ID, version), nil
 }
@@ -181,7 +192,7 @@ func UpdateClients(home, id string, checkOnly bool, runtime ClientRuntime) ([]Cl
 			out = append(out, ClientUpdate{Client: spec.ID, State: "update", Current: current, Target: target})
 			continue
 		}
-		if err := installManagedVersion(home, spec, target, runtime, current, pinned); err != nil {
+		if _, err := installManagedVersion(home, spec, target, runtime, current, pinned); err != nil {
 			if active, readErr := currentManagedVersion(home, spec.ID); readErr == nil {
 				current = active
 			}
@@ -327,24 +338,24 @@ func safeManagedVersionDir(version string) bool {
 		!strings.HasSuffix(version, ".") && name != "current" && name != "current.tmp" && name != "pin"
 }
 
-func installManagedVersion(home string, spec ManagedClient, version string, runtime ClientRuntime, expectedCurrent, expectedPin string) error {
+func installManagedVersion(home string, spec ManagedClient, version string, runtime ClientRuntime, expectedCurrent, expectedPin string) (bool, error) {
 	if err := validateManagedVersion(version); err != nil {
-		return err
-	}
-	if runtime.Fetch == nil {
-		return fmt.Errorf("%s: no release package can be written into the acm prefix", spec.ID)
+		return false, err
 	}
 	dest := versionDir(home, spec.ID, version)
 	parent := filepath.Dir(dest)
-	if err := os.MkdirAll(parent, 0o700); err != nil {
-		return err
+	if err := makeAcmDir(home, parent); err != nil {
+		return false, err
 	}
 	var candidate string
 	keepStage := false
 	if _, err := managedLauncher(dest, spec.Binary); errors.Is(err, os.ErrNotExist) {
+		if runtime.Fetch == nil {
+			return false, fmt.Errorf("%s: no release package can be written into the acm prefix", spec.ID)
+		}
 		stage, err := os.MkdirTemp(parent, ".install-")
 		if err != nil {
-			return err
+			return false, err
 		}
 		defer func() {
 			if !keepStage {
@@ -353,46 +364,55 @@ func installManagedVersion(home string, spec ManagedClient, version string, runt
 		}()
 		candidate = filepath.Join(stage, "version")
 		if err := os.Mkdir(candidate, 0o700); err != nil {
-			return err
+			return false, err
 		}
 		if err := runtime.Fetch(spec.ID, version, candidate); err != nil {
-			return err
+			return false, err
 		}
 		if _, err := managedLauncher(candidate, spec.Binary); err != nil {
-			return fmt.Errorf("%s: invalid staged launcher: %w", spec.ID, err)
+			return false, fmt.Errorf("%s: invalid staged launcher: %w", spec.ID, err)
+		}
+		if err := filepath.WalkDir(candidate, func(path string, entry os.DirEntry, err error) error {
+			if err != nil || !entry.IsDir() {
+				return err
+			}
+			return tightenManagedDir(path)
+		}); err != nil {
+			return false, err
 		}
 	} else if err != nil {
-		return err
+		return false, err
 	}
 
 	lock, err := lockClientVersion(home, spec.ID)
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer lock.Close()
+	current, err := currentManagedVersion(home, spec.ID)
+	if err != nil {
+		return false, err
+	}
 	if expectedCurrent != "" {
-		current, err := currentManagedVersion(home, spec.ID)
-		if err != nil {
-			return err
-		}
 		if current != expectedCurrent && current != version {
-			return fmt.Errorf("%w: %s version changed", ErrClientUpdateChanged, spec.ID)
+			return false, fmt.Errorf("%w: %s version changed", ErrClientUpdateChanged, spec.ID)
 		}
 		pin, err := pinnedVersion(home, spec.ID)
 		if err != nil {
-			return err
+			return false, err
 		}
 		if pin != expectedPin {
-			return fmt.Errorf("%w: %s pin changed during update", ErrClientUpdateChanged, spec.ID)
+			return false, fmt.Errorf("%w: %s pin changed during update", ErrClientUpdateChanged, spec.ID)
 		}
 	}
 	binary, err := managedLauncher(dest, spec.Binary)
+	alreadyInstalled := err == nil && current == version
 	if errors.Is(err, os.ErrNotExist) && candidate != "" {
 		// Move an incomplete directory made by an older acm aside so it can
 		// be restored if publication fails.
 		previous := filepath.Join(filepath.Dir(candidate), "incomplete")
 		if err := os.Rename(dest, previous); err != nil && !errors.Is(err, os.ErrNotExist) {
-			return err
+			return false, err
 		}
 		publishErr := os.Rename(candidate, dest)
 		if publishErr == nil {
@@ -400,24 +420,33 @@ func installManagedVersion(home string, spec ManagedClient, version string, runt
 			if publishErr != nil {
 				if moveErr := os.Rename(dest, candidate); moveErr != nil {
 					keepStage = true
-					return fmt.Errorf("could not move the invalid publication aside; inspect %q: %w", previous, errors.Join(publishErr, moveErr))
+					return false, fmt.Errorf("could not move the invalid publication aside; inspect %q: %w", previous, errors.Join(publishErr, moveErr))
 				}
 			}
 		}
 		if publishErr != nil {
 			if restoreErr := os.Rename(previous, dest); restoreErr != nil && !errors.Is(restoreErr, os.ErrNotExist) {
 				keepStage = true
-				return fmt.Errorf("could not publish staged version or restore the incomplete version saved in %q: %w", previous, errors.Join(publishErr, restoreErr))
+				return false, fmt.Errorf("could not publish staged version or restore the incomplete version saved in %q: %w", previous, errors.Join(publishErr, restoreErr))
 			}
-			return publishErr
+			return false, publishErr
 		}
 	} else if err != nil {
-		return err
+		return false, err
+	}
+	// The launcher may resolve a symlink through a differently rooted HOME.
+	// Anchor its parent in the resolved version directory before chmod.
+	root, err := filepath.EvalSymlinks(dest)
+	if err != nil {
+		return false, err
+	}
+	if err := makeManagedDir(root, filepath.Dir(binary)); err != nil {
+		return false, err
 	}
 	if err := os.Chmod(binary, 0o755); err != nil {
-		return err
+		return false, err
 	}
-	return activateManagedVersion(home, spec, version)
+	return alreadyInstalled, activateManagedVersion(home, spec, version)
 }
 
 func managedLauncher(dir, name string) (string, error) {
@@ -451,7 +480,7 @@ func managedLauncher(dir, name string) (string, error) {
 
 func lockClientVersion(home, id string) (io.Closer, error) {
 	dir := filepath.Dir(currentLink(home, id))
-	if err := os.MkdirAll(dir, 0o700); err != nil {
+	if err := makeAcmDir(home, dir); err != nil {
 		return nil, err
 	}
 	deadline := time.Now().Add(switchLockWait)
@@ -471,7 +500,7 @@ func activateManagedVersion(home string, spec ManagedClient, version string) err
 	if err := writeNpmWrapper(home); err != nil {
 		return err
 	}
-	if err := writeGeneratedFile(shimPath(home, spec.ID), clientShim(spec)); err != nil {
+	if err := writeGeneratedFile(home, shimPath(home, spec.ID), clientShim(spec)); err != nil {
 		return err
 	}
 	link := currentLink(home, spec.ID)
@@ -498,11 +527,8 @@ func generatedLine() string {
 
 // writeGeneratedFile replaces path atomically, so a shell running the old
 // script keeps reading the old file.
-func writeGeneratedFile(path, body string) error {
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return err
-	}
-	return writeFileAtomic(path, []byte(body), 0o755)
+func writeGeneratedFile(home, path, body string) error {
+	return writeAcmFile(home, path, []byte(body), 0o755)
 }
 
 // RefreshShims rewrites each managed shim, and the npm wrapper, whose
@@ -521,7 +547,7 @@ func RefreshShims(home string) ([]string, error) {
 		}
 		installed = true
 		path := shimPath(home, spec.ID)
-		changed, err := refreshGeneratedFile(path, clientShim(spec))
+		changed, err := refreshGeneratedFile(home, path, clientShim(spec))
 		if err != nil {
 			return wrote, err
 		}
@@ -533,7 +559,7 @@ func RefreshShims(home string) ([]string, error) {
 		return wrote, nil
 	}
 	path := npmWrapperPath(home)
-	changed, err := refreshGeneratedFile(path, npmWrapper())
+	changed, err := refreshGeneratedFile(home, path, npmWrapper())
 	if err != nil {
 		return wrote, err
 	}
@@ -543,7 +569,7 @@ func RefreshShims(home string) ([]string, error) {
 	return wrote, nil
 }
 
-func refreshGeneratedFile(path, body string) (bool, error) {
+func refreshGeneratedFile(home, path, body string) (bool, error) {
 	data, err := os.ReadFile(path)
 	if err == nil && string(data) == body {
 		return false, nil
@@ -551,7 +577,7 @@ func refreshGeneratedFile(path, body string) (bool, error) {
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return false, err
 	}
-	return true, writeGeneratedFile(path, body)
+	return true, writeGeneratedFile(home, path, body)
 }
 
 // clientShim is the launcher in ~/.acm/bin. When acm is on PATH it always
@@ -674,7 +700,7 @@ func npmWrapperPath(home string) string {
 }
 
 func writeNpmWrapper(home string) error {
-	return writeGeneratedFile(npmWrapperPath(home), npmWrapper())
+	return writeGeneratedFile(home, npmWrapperPath(home), npmWrapper())
 }
 
 // npmWrapper is ~/.acm/libexec/npm. It asks 'acm __npm-guard' whether npm

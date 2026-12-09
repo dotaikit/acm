@@ -85,7 +85,7 @@ func refreshLockedClientNotice(home, id string, client *http.Client, timeout tim
 	}
 	payload, err := json.Marshal(updateNotice{Until: time.Now().Add(ttl), Current: current, Latest: latest})
 	if err == nil {
-		_ = writeFileAtomic(updateNoticePath(home, id), append(payload, '\n'), 0o600)
+		_ = writeAcmFile(home, updateNoticePath(home, id), append(payload, '\n'), 0o600)
 	}
 }
 

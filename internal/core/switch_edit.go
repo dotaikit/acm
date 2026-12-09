@@ -49,6 +49,9 @@ func ApplySwitchEdit(home, client, name string, edit SwitchEdit) (string, error)
 	if edit.changesAccount() && descriptionOnlyLogin(detail.Login) {
 		return "", fail(1, "a provider login can only change its description", nothingChanged, "To use an API key, run 'acm config create "+spec.id+"'")
 	}
+	if err := makeAcmDir(home, config.Dir); err != nil {
+		return "", err
+	}
 	if !edit.changesAccount() {
 		if err := writeSwitchDescription(config, strings.TrimSpace(*edit.Description)); err != nil {
 			return "", err
@@ -114,6 +117,9 @@ func ApplySwitchEditAdopt(home, client, name string, edit SwitchEdit) (string, e
 	}
 	before, err := stackConfigFields(config.Dir, spec, state.customSet())
 	if err != nil {
+		return "", err
+	}
+	if err := makeAcmDir(home, config.Dir); err != nil {
 		return "", err
 	}
 	if edit.Description != nil {

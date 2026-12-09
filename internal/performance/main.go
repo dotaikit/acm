@@ -1,12 +1,13 @@
 //go:build linux
 
-// Command performance measures the acm CLI in the offline Dockerfile.test image.
+// Command performance measures the acm CLI using local fixtures.
 package main
 
 import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"io"
 	"io/fs"
 	"net"
 	"os"
@@ -61,25 +62,32 @@ func main() {
 func (c cli) binaryDir() string { return filepath.Dir(c.binary) }
 
 func run() {
-	interfaces, err := net.Interfaces()
-	must(err)
-	for _, iface := range interfaces {
-		if iface.Flags&net.FlagLoopback == 0 {
-			panic("run in the Dockerfile.test image with --network=none")
+	var binary string
+	if len(os.Args) == 3 && os.Args[1] == "--binary" && os.Args[2] != "" {
+		binary = os.Args[2]
+	} else {
+		interfaces, err := net.Interfaces()
+		must(err)
+		for _, iface := range interfaces {
+			if iface.Flags&net.FlagLoopback == 0 {
+				panic("run in the Dockerfile.test image with --network=none")
+			}
 		}
 	}
 	enableChildReaping()
 	defer finishChildren()
 
 	fmt.Println("summary_ms\tcase\tn\tmin\tmedian\tp95\tp99\tmax\tmedian_target\tp95_target\tfixture_p95_target\tverdict")
-	if len(os.Args) > 1 {
+	if binary == "" && len(os.Args) > 1 {
 		if len(os.Args) != 2 || !runHarnessProbe(os.Args[1]) {
-			panic("usage: performance [--probe-delay|--probe-pipe]")
+			panic("usage: performance [--binary <path>|--probe-delay|--probe-pipe]")
 		}
 		return
 	}
 
 	root, err := os.MkdirTemp("", "acm-performance-")
+	must(err)
+	root, err = filepath.Abs(root)
 	must(err)
 	defer os.RemoveAll(root)
 	acm := cli{home: filepath.Join(root, "home"), binary: filepath.Join(root, "acm")}
@@ -89,13 +97,22 @@ func run() {
 	must(os.Mkdir(missing.home, 0o700))
 	must(os.Mkdir(populated.home, 0o700))
 
-	build := exec.Command("go", "build", "-trimpath", "-ldflags=-s -w -X acm/internal/core.Version=0.1.0", "-o", acm.binary, "./cmd/acm")
-	build.Env = append(os.Environ(), "HOME="+acm.home, "CGO_ENABLED=0", "GOTOOLCHAIN=local", "GOPROXY=off")
-	buildResult := captureCommand(build, "", 2*time.Minute)
-	buildResult.expect("build fixture acm", 0, "")
+	versionText, release := "acm 0.1.0", "0.2.0"
+	if binary != "" {
+		stageBinary(binary, acm.binary)
+		result := acm.execute("", nil, "version")
+		result.expect("read binary version", 0, result.stdout, "acm ")
+		versionText = strings.TrimSpace(result.stdout)
+		release = fixtureReleaseVersion(versionText)
+	} else {
+		build := exec.Command("go", "build", "-trimpath", "-ldflags=-s -w -X acm/internal/core.Version=0.1.0", "-o", acm.binary, "./cmd/acm")
+		build.Env = append(os.Environ(), "HOME="+acm.home, "CGO_ENABLED=0", "GOTOOLCHAIN=local", "GOPROXY=off")
+		buildResult := captureCommand(build, "", 2*time.Minute)
+		buildResult.expect("build fixture acm", 0, "")
+	}
 
 	measure("version", readBudget, func() time.Duration {
-		return acm.run("version", "", nil, 0, []string{"acm 0.1.0"}, "version")
+		return acm.run("version", "", nil, 0, []string{versionText}, "version")
 	})
 
 	// With only Codex active, the argument-free diff has an unambiguous target.
@@ -120,7 +137,26 @@ func run() {
 	// it would after 'acm upgrade', before the launches are timed.
 	acm.run("refresh shims", "", nil, 0, nil, "__refresh-shims")
 	measureShims(acm, root)
-	measureUpgrade(acm, root)
+	measureUpgrade(acm, root, versionText, release)
+}
+
+// The shims find acm on PATH, and the upgrade probes must run against a
+// disposable executable. A copy gives both modes the same fixture layout.
+func stageBinary(source, dest string) {
+	in, err := os.Open(source)
+	must(err)
+	defer in.Close()
+	info, err := in.Stat()
+	must(err)
+	if !info.Mode().IsRegular() || info.Mode().Perm()&0o111 == 0 {
+		panic("--binary must point to a regular executable")
+	}
+	out, err := os.OpenFile(dest, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o700)
+	must(err)
+	_, copyErr := io.Copy(out, in)
+	closeErr := out.Close()
+	must(copyErr)
+	must(closeErr)
 }
 
 func installFixture(acm cli, c client, count int) {

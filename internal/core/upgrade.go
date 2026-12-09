@@ -530,15 +530,20 @@ func WriteUpdateChannel(home, channel string) error {
 	}
 	path := filepath.Join(home, ".acm", "update.json")
 	if channel == "" || channel == "stable" {
+		if _, err := os.Lstat(path); os.IsNotExist(err) {
+			return nil
+		} else if err != nil {
+			return err
+		}
+		if err := makeAcmDir(home, filepath.Dir(path)); err != nil {
+			return err
+		}
 		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
 			return err
 		}
 		return nil
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return err
-	}
-	return writeFileAtomic(path, []byte("{\"channel\":\"pre\"}\n"), 0o600)
+	return writeAcmFile(home, path, []byte("{\"channel\":\"pre\"}\n"), 0o600)
 }
 
 func buildUpgradeResult(options UpgradeOptions, release releaseInfo, checkOnly bool) (UpgradeResult, error) {

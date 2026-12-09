@@ -80,16 +80,6 @@ func restoreSwitchFiles(files []switchFileSnapshot) error {
 	return first
 }
 
-func prepareSwitchReplacement(home string, spec switchClientSpec, liveFiles []string, backup bool) (string, error) {
-	if err := writeBackRefreshedAccount(home, spec); err != nil {
-		return "", err
-	}
-	if !backup {
-		return "", nil
-	}
-	return backupLiveSwitchFiles(home, spec.id, liveFiles)
-}
-
 func noteBackup(message, backup string) string {
 	if backup == "" {
 		return message
@@ -113,7 +103,7 @@ func backupLiveSwitchFiles(home, client string, files []string) (string, error) 
 			return "", err
 		}
 		if !wrote {
-			if err := os.MkdirAll(dir, 0o700); err != nil {
+			if err := makeAcmDir(home, dir); err != nil {
 				return "", err
 			}
 			wrote = true
@@ -209,7 +199,7 @@ func stackAbsorbRefresh(home string, spec switchClientSpec) error {
 				if _, err := backupConfigFile(home, spec.id, config.Name, draftPath); err != nil {
 					return err
 				}
-				if err := writeFileAtomic(draftPath, live, 0o600); err != nil {
+				if err := writeAcmFile(home, draftPath, live, 0o600); err != nil {
 					return err
 				}
 			}
@@ -289,11 +279,11 @@ func writeBackRefreshedAccount(home string, spec switchClientSpec) error {
 	}
 	switch spec.id {
 	case "codex":
-		return writeBackIfSameIdentity(filepath.Join(liveDir, "auth.json"), filepath.Join(config.Dir, "auth.json"), sameCodexIdentity, backup)
+		return writeBackIfSameIdentity(home, filepath.Join(liveDir, "auth.json"), filepath.Join(config.Dir, "auth.json"), sameCodexIdentity, backup)
 	case "gemini":
-		return writeBackIfSameIdentity(filepath.Join(liveDir, "oauth_creds.json"), filepath.Join(config.Dir, "oauth_creds.json"), sameAccountIdentity, backup)
+		return writeBackIfSameIdentity(home, filepath.Join(liveDir, "oauth_creds.json"), filepath.Join(config.Dir, "oauth_creds.json"), sameAccountIdentity, backup)
 	case "grok":
-		return writeBackIfSameIdentity(filepath.Join(liveDir, "auth.json"), filepath.Join(config.Dir, "auth.json"), sameAccountIdentity, backup)
+		return writeBackIfSameIdentity(home, filepath.Join(liveDir, "auth.json"), filepath.Join(config.Dir, "auth.json"), sameAccountIdentity, backup)
 	default:
 		return nil
 	}
@@ -310,13 +300,13 @@ func backupConfigFile(home, client, name, path string) (string, error) {
 		return "", err
 	}
 	dir := filepath.Join(home, ".acm", "backups", "configs", client, name, time.Now().UTC().Format("20060102T150405.000000000Z"))
-	if err := writePrivateFile(filepath.Join(dir, filepath.Base(path)), data); err != nil {
+	if err := writeAcmFile(home, filepath.Join(dir, filepath.Base(path)), data, 0o600); err != nil {
 		return "", err
 	}
 	return dir, nil
 }
 
-func writeBackIfSameIdentity(livePath, savedPath string, same func([]byte, []byte) bool, backup func(string) error) error {
+func writeBackIfSameIdentity(home, livePath, savedPath string, same func([]byte, []byte) bool, backup func(string) error) error {
 	live, err := os.ReadFile(livePath)
 	if err != nil {
 		return nil
@@ -336,7 +326,7 @@ func writeBackIfSameIdentity(livePath, savedPath string, same func([]byte, []byt
 	if err := backup(savedPath); err != nil {
 		return err
 	}
-	return writeFileAtomic(savedPath, live, 0o600)
+	return writeAcmFile(home, savedPath, live, 0o600)
 }
 
 // sameCodexIdentity decides whether a rewritten auth.json is the same

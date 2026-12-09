@@ -165,38 +165,47 @@ func renderEnvDoc(live []byte, writes map[string]string, deletes []string) []byt
 		drop[key] = true
 	}
 	seen := map[string]bool{}
-	var kept []string
-	for _, line := range strings.Split(string(live), "\n") {
-		line = strings.TrimRight(line, "\r")
+	var kept strings.Builder
+	for _, line := range strings.SplitAfter(string(live), "\n") {
 		name, ok := envAssignmentName(line)
 		if ok && drop[name] {
 			continue
 		}
 		if ok {
 			if raw, ok := writes[name]; ok {
-				kept = append(kept, raw)
+				kept.WriteString(raw)
+				if strings.HasSuffix(line, "\r\n") {
+					kept.WriteString("\r\n")
+				} else if strings.HasSuffix(line, "\n") {
+					kept.WriteByte('\n')
+				}
 				seen[name] = true
 				continue
 			}
 		}
-		kept = append(kept, line)
+		kept.WriteString(line)
 	}
-	for len(kept) > 0 && kept[len(kept)-1] == "" {
-		kept = kept[:len(kept)-1]
+	ending := "\n"
+	if first, _, found := strings.Cut(string(live), "\n"); found && strings.HasSuffix(first, "\r") {
+		ending = "\r\n"
 	}
+	var added strings.Builder
 	for _, name := range sortedKeys(writes) {
-		if seen[name] || name == opaqueKey {
+		if seen[name] || drop[name] || name == opaqueKey {
 			continue
 		}
-		if len(kept) > 0 && kept[len(kept)-1] != "" {
-			kept = append(kept, "")
-		}
-		kept = append(kept, writes[name])
+		added.WriteString(writes[name])
+		added.WriteString(ending)
 	}
-	if len(kept) == 0 {
+	if kept.Len()+added.Len() == 0 {
 		return nil
 	}
-	return append([]byte(strings.Join(kept, "\n")), '\n')
+	// Insert before an unterminated file so deleting the new assignments
+	// later also removes every byte that was inserted.
+	if kept.Len() > 0 && !strings.HasSuffix(kept.String(), "\n") {
+		return []byte(added.String() + kept.String())
+	}
+	return []byte(kept.String() + added.String())
 }
 
 func sortedKeys[V any](values map[string]V) []string {

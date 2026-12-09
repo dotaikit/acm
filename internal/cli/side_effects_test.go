@@ -97,6 +97,74 @@ func TestSwitchBacksUpOnlyWhatTheRecordCannotRebuild(t *testing.T) {
 	}
 }
 
+func TestFirstSwitchToImportedLiveConfigWritesNoBackup(t *testing.T) {
+	for _, tc := range []struct{ client, file, original string }{
+		{"gemini", ".env", "GEMINI_API_KEY=fixture\nGOOGLE_GEMINI_BASE_URL=https://relay.example\n"},
+		{"claude", "settings.json", `{"model":"\u0066ixture"}` + "\n"},
+	} {
+		t.Run(tc.client, func(t *testing.T) {
+			home := t.TempDir()
+			markInstalled(t, home, tc.client)
+			live := filepath.Join(home, "."+tc.client, tc.file)
+			mustWriteFile(t, live, tc.original, 0o600)
+			if code, _, stderr := run3(t, home, false, "", "config", "import", tc.client, "work"); code != 0 {
+				t.Fatalf("import = %d %q", code, stderr)
+			}
+			code, stdout, stderr := run3(t, home, false, "", "config", "use", tc.client, "work")
+			if code != 0 || stderr != "" || !strings.Contains(stdout, "Switched to work") {
+				t.Fatalf("switch = %d %q %q", code, stdout, stderr)
+			}
+			if backups := switchBackups(t, home, tc.client); len(backups) != 0 {
+				t.Fatalf("matching first switch wrote backups: %v", backups)
+			}
+			if got := string(mustReadCLI(t, live)); got != tc.original {
+				t.Fatalf("live bytes = %q, want %q", got, tc.original)
+			}
+			if code, stdout, stderr := run3(t, home, false, "", "config", "status", tc.client); code != 0 || stdout != "current config: work\n" {
+				t.Fatalf("status = %d %q %q", code, stdout, stderr)
+			}
+		})
+	}
+}
+
+func TestClientInstallReportsAlreadyInstalled(t *testing.T) {
+	for _, pinned := range []bool{false, true} {
+		name := "latest"
+		if pinned {
+			name = "pinned"
+		}
+		t.Run(name, func(t *testing.T) {
+			home := t.TempDir()
+			fixture := core.ClientRuntime{Fetch: func(id, version, dest string) error {
+				return os.WriteFile(filepath.Join(dest, id), []byte("#!/bin/sh\n"), 0o755)
+			}}
+			if _, err := core.InstallManagedClient(home, "gemini", "1.2.3", fixture); err != nil {
+				t.Fatal(err)
+			}
+			if pinned {
+				if err := core.PinManagedClient(home, "gemini", "1.2.3"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			fixture.Latest = func(string) (string, error) {
+				if pinned {
+					t.Fatal("pinned install looked up the latest version")
+				}
+				return "1.2.3", nil
+			}
+			fixture.Fetch = func(string, string, string) error {
+				t.Fatal("install fetched an already installed version")
+				return nil
+			}
+			var stdout, stderr bytes.Buffer
+			code := RunWithOptions([]string{"client", "install", "gemini"}, &stdout, &stderr, Options{Home: home, Client: fixture})
+			if code != 0 || stdout.String() != "gemini 1.2.3 is already installed\n" || stderr.Len() != 0 {
+				t.Fatalf("install = %d %q %q", code, stdout.String(), stderr.String())
+			}
+		})
+	}
+}
+
 func mustReadCLI(t *testing.T, path string) []byte {
 	t.Helper()
 	data, err := os.ReadFile(path)

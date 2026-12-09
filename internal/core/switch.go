@@ -212,7 +212,7 @@ func SwitchAdd(home, client, name, description, fromDir string) (string, error) 
 	if found == 0 {
 		return "", fail(1, "no "+spec.id+" config files were found in "+sourceDir, nothingChanged, "Check the directory, or import from another one with --from <dir>")
 	}
-	if err := os.MkdirAll(filepath.Dir(destDir), 0o700); err != nil {
+	if err := makeAcmDir(home, filepath.Dir(destDir)); err != nil {
 		return "", err
 	}
 	tmp, err := os.MkdirTemp(filepath.Dir(destDir), ".add-"+name+"-")
@@ -300,7 +300,7 @@ func SwitchRemoveAt(home, client, name string, at time.Time) (string, error) {
 	if (err != nil || state.Name == "") && (readBaselineName(home, spec.id) == name || readActiveName(home, spec.id) == name) {
 		return "", noStackRecord()
 	}
-	if err := keepRemovedConfig(destDir, backup); err != nil {
+	if err := keepRemovedConfig(home, destDir, backup); err != nil {
 		return "", err
 	}
 	return removed, nil
@@ -359,6 +359,9 @@ func SwitchMove(home, client, oldName, newName string) (string, error) {
 	}
 	state, err := loadStackState(home, spec.id)
 	current := err == nil && state.Name == oldName
+	if err := makeAcmDir(home, config.Dir); err != nil {
+		return "", err
+	}
 	journal := stackJournal{RenameFrom: oldName, RenameTo: newName, Current: current}
 	if err := writeStackJournal(home, spec.id, journal); err != nil {
 		return "", err
@@ -447,6 +450,9 @@ func claudePatchFromSettings(home, dir string, settings []byte) (AccountPatch, e
 	}
 	fresh.SchemaVersion = stored.SchemaVersion
 	if claudePatchConflicts(stored, fresh) {
+		if err := makeAcmDir(home, dir); err != nil {
+			return AccountPatch{}, err
+		}
 		if err := writePatch(dir, fresh); err != nil {
 			return AccountPatch{}, err
 		}
@@ -637,7 +643,7 @@ func retireActiveFile(home, client string) error {
 	if _, err := os.Stat(path); err == nil {
 		return nil
 	}
-	return writePrivateFile(path, nil)
+	return writeAcmFile(home, path, nil, 0o600)
 }
 
 func writePrivateFile(path string, data []byte) error {

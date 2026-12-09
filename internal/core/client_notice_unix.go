@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"syscall"
 )
 
@@ -44,7 +45,11 @@ func startClientNoticeRefresh(home, id string, command *exec.Cmd) bool {
 	if err != nil || current == "" {
 		return false
 	}
-	lock := lockNoticeRefresh(updateNoticePath(home, id) + ".lock")
+	path := updateNoticePath(home, id)
+	if err := makeAcmDir(home, filepath.Dir(path)); err != nil {
+		return false
+	}
+	lock := lockNoticeRefresh(path + ".lock")
 	if lock == nil {
 		return false
 	}

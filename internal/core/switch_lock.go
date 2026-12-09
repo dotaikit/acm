@@ -3,7 +3,6 @@ package core
 import (
 	"errors"
 	"io"
-	"os"
 	"path/filepath"
 	"strconv"
 	"sync"
@@ -71,7 +70,7 @@ func lockSwitchClientWait(home, client string, wait time.Duration) (func(), erro
 		held.count++
 		return func() { releaseSwitchLock(path) }, nil
 	}
-	if err := os.MkdirAll(dir, 0o700); err != nil {
+	if err := makeAcmDir(home, dir); err != nil {
 		return nil, err
 	}
 	deadline := time.Now().Add(wait)

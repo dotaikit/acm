@@ -445,6 +445,8 @@ fi
 
 if [ "${ACM_CHANNEL:-}" = "pre" ] && [ -n "${HOME:-}" ]; then
 	(umask 077; mkdir -p "${HOME}/.acm")
+	[ ! -L "${HOME}/.acm" ] || fail "the acm state path must be a directory"
+	chmod go-w "${HOME}/.acm"
 	tmp_channel=$(mktemp "${HOME}/.acm/.update.XXXXXXXX")
 	printf '%s\n' '{"channel":"pre"}' > "$tmp_channel"
 	chmod 600 "$tmp_channel"

@@ -174,7 +174,7 @@ func linkNPMBin(dest, id string) error {
 		if _, err := managedLauncher(dest, nested); err != nil {
 			return fmt.Errorf("%s: %s is not a valid launcher in the npm prefix: %w", id, spec.Binary, err)
 		}
-		if err := os.MkdirAll(bin, 0o755); err != nil {
+		if err := makeManagedDir(dest, bin); err != nil {
 			return err
 		}
 		if err := os.Symlink(filepath.Join("..", nested), filepath.Join(dest, source)); err != nil {

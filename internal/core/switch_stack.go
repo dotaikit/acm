@@ -1,6 +1,7 @@
 package core
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -307,7 +308,7 @@ func writeStackState(home, client string, state stackState) error {
 		state.Seen = map[string]string{}
 	}
 	dir := switchAppliedDir(home, client)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
+	if err := makeAcmDir(home, dir); err != nil {
 		return err
 	}
 	data, err := json.MarshalIndent(state, "", "  ")
@@ -649,12 +650,7 @@ func stackPush(home string, spec switchClientSpec, config SwitchConfig, state st
 	if spec.id == "codex" {
 		paths = append(paths, filepath.Join(liveDir, ".mode"))
 	}
-	// The live files are copied aside only when the record cannot rebuild
-	// them: there is no record yet (the first switch after an import), or
-	// the record was adopted from an older version. Otherwise the pending
-	// check above has shown that the live files match the record.
-	backup, err := prepareSwitchReplacement(home, spec, paths, state.Name == "" || state.Adopted)
-	if err != nil {
+	if err := writeBackRefreshedAccount(home, spec); err != nil {
 		return "", err
 	}
 	preimage := map[string]string{}
@@ -673,6 +669,14 @@ func stackPush(home string, spec switchClientSpec, config SwitchConfig, state st
 		if len(writes[file]) == 0 {
 			continue
 		}
+		if stackFileValuesMatch(live, file, writes[file]) {
+			// Equal values can have different spellings in the saved config.
+			// Preserve the live spelling while establishing the applied record.
+			if before[path] != "" {
+				projected[path] = []byte(before[path])
+			}
+			continue
+		}
 		data, err := projectStackFile(path, file, writes[file])
 		if err != nil {
 			return "", err
@@ -689,6 +693,16 @@ func stackPush(home string, spec switchClientSpec, config SwitchConfig, state st
 	}
 	if spec.id == "codex" {
 		journal.Files[filepath.Join(liveDir, ".mode")] = config.Name + "\n"
+	}
+	// A first or adopted switch needs a backup only if it would overwrite
+	// something that has no prior applied record. An exact match can
+	// establish a record without saving another copy of the live files.
+	var backup string
+	if (state.Name == "" || state.Adopted) && switchOverwritesLive(snap, journal.Files) {
+		backup, err = backupLiveSwitchFiles(home, spec.id, paths)
+		if err != nil {
+			return "", err
+		}
 	}
 	if err := writeStackJournal(home, spec.id, journal); err != nil {
 		return "", err
@@ -721,6 +735,29 @@ func stackPush(home string, spec switchClientSpec, config SwitchConfig, state st
 		return "", err
 	}
 	return noteBackup(switchedLine(spec, config), backup), nil
+}
+
+func stackFileValuesMatch(live map[string]string, file string, writes map[string]string) bool {
+	for key, next := range writes {
+		current, exists := live[accountKeyID(file, key)]
+		if !exists {
+			current = deletedAccountKey
+		}
+		if current != next {
+			return false
+		}
+	}
+	return true
+}
+
+func switchOverwritesLive(snap []switchFileSnapshot, files map[string]string) bool {
+	for _, file := range snap {
+		if next, written := files[file.path]; written && file.existed &&
+			(file.symlink != "" || next == "" || !bytes.Equal(file.data, []byte(next))) {
+			return true
+		}
+	}
+	return false
 }
 
 // writeStackLiveFiles writes the projected client files, and Codex .mode,
@@ -814,14 +851,11 @@ func stackBytesHash(data []byte) string {
 
 func writeStackJournal(home, client string, journal stackJournal) error {
 	dir := filepath.Join(switchAppliedDir(home, client), stackJournalDir)
-	if err := os.MkdirAll(filepath.Dir(dir), 0o700); err != nil {
-		return err
-	}
 	data, err := json.MarshalIndent(journal, "", "  ")
 	if err != nil {
 		return err
 	}
-	return writeFileAtomic(dir+".json", append(data, '\n'), 0o600)
+	return writeAcmFile(home, dir+".json", append(data, '\n'), 0o600)
 }
 
 func removeStackJournal(home, client string) error {
@@ -1299,6 +1333,12 @@ func stagedStackConfig(dir string) string {
 }
 
 func applyStackRemoval(home string, spec switchClientSpec, journal stackJournal) (moved bool, err error) {
+	dir := switchConfigDir(home, spec.id, journal.Remove)
+	if pathIsDir(dir) {
+		if err := makeAcmDir(home, dir); err != nil {
+			return false, err
+		}
+	}
 	for _, path := range sortedKeys(journal.Files) {
 		data := []byte(journal.Files[path])
 		if err := writeStackBytes(path, data); err != nil {
@@ -1311,7 +1351,6 @@ func applyStackRemoval(home string, spec switchClientSpec, journal stackJournal)
 			return false, err
 		}
 	}
-	dir := switchConfigDir(home, spec.id, journal.Remove)
 	err = os.Rename(dir, stagedStackConfig(dir))
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return false, err
@@ -1322,7 +1361,7 @@ func applyStackRemoval(home string, spec switchClientSpec, journal stackJournal)
 const stackDetachedFile = "detached"
 
 func markStackDetached(home, client string) error {
-	return writePrivateFile(filepath.Join(switchAppliedDir(home, client), stackDetachedFile), []byte("1\n"))
+	return writeAcmFile(home, filepath.Join(switchAppliedDir(home, client), stackDetachedFile), []byte("1\n"), 0o600)
 }
 
 func stackIsDetached(home, client string) bool {
@@ -1373,7 +1412,7 @@ func finishStackRemoval(home, client, staged string, journal stackJournal, keepL
 	if backup == "" {
 		backup = RemovedConfigDir(home, client, journal.Remove, time.Now())
 	}
-	if err := keepRemovedConfig(staged, backup); err != nil {
+	if err := keepRemovedConfig(home, staged, backup); err != nil {
 		return err
 	}
 	if keepLive {
@@ -1391,13 +1430,16 @@ func RemovedConfigDir(home, client, name string, at time.Time) string {
 
 // keepRemovedConfig moves a config directory to its backup path. A missing
 // source means an earlier run already moved it.
-func keepRemovedConfig(dir, backup string) error {
+func keepRemovedConfig(home, dir, backup string) error {
 	if _, err := os.Lstat(dir); errors.Is(err, os.ErrNotExist) {
 		return nil
 	} else if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(filepath.Dir(backup), 0o700); err != nil {
+	if err := makeAcmDir(home, dir); err != nil {
+		return err
+	}
+	if err := makeAcmDir(home, filepath.Dir(backup)); err != nil {
 		return err
 	}
 	return os.Rename(dir, backup)
@@ -1491,6 +1533,9 @@ func recoverStackRename(home string, spec switchClientSpec, journal stackJournal
 	newExists := pathIsDir(newDir)
 	switch {
 	case oldExists && !newExists:
+		if err := makeAcmDir(home, oldDir); err != nil {
+			return err
+		}
 		if err := os.Rename(oldDir, newDir); err != nil {
 			return err
 		}
@@ -1634,6 +1679,11 @@ func missingJSONKeys(saved, live map[string]any) bool {
 }
 
 func stackCommitConfig(home string, spec switchClientSpec, config SwitchConfig, state stackState, changes []accountChange) error {
+	if len(changes) > 0 {
+		if err := makeAcmDir(home, config.Dir); err != nil {
+			return err
+		}
+	}
 	var items []stackValueWrite
 	for _, change := range changes {
 		id := change.id()

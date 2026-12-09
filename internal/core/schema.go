@@ -236,7 +236,7 @@ func schemaVersion(data []byte) string {
 }
 
 func writeSchemaFile(home, id, version string, data []byte) error {
-	return writePrivateFile(filepath.Join(home, ".acm", "schema", id, version+".json"), append(bytesTrim(data), '\n'))
+	return writeAcmFile(home, filepath.Join(home, ".acm", "schema", id, version+".json"), append(bytesTrim(data), '\n'), 0o600)
 }
 
 func writeSchemaSource(home, id string, source SchemaSource) error {
@@ -244,7 +244,7 @@ func writeSchemaSource(home, id string, source SchemaSource) error {
 	if err != nil {
 		return err
 	}
-	return writePrivateFile(filepath.Join(home, ".acm", "schema", id, "source.json"), append(data, '\n'))
+	return writeAcmFile(home, filepath.Join(home, ".acm", "schema", id, "source.json"), append(data, '\n'), 0o600)
 }
 
 func readSchemaSource(home, id string) (SchemaSource, error) {
