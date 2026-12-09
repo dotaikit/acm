@@ -15,6 +15,9 @@ func TestCommandTableMeetsGrammar(t *testing.T) {
 	var walk func(*cmdNode)
 	walk = func(node *cmdNode) {
 		t.Helper()
+		if node.rawArgs {
+			return
+		}
 		if node.name != "" {
 			if forbidden[node.name] {
 				t.Errorf("abbreviation %q is not an allowed command word", node.name)

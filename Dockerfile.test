@@ -14,6 +14,7 @@ COPY vendor ./vendor
 COPY cmd ./cmd
 COPY internal ./internal
 COPY deploy ./deploy
+COPY README.md install.sh install.ps1 ./
 
 RUN chown -R acm:acm /src
 USER acm

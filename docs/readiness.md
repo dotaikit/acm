@@ -330,7 +330,7 @@ The solo `go run ./internal/performance` run started after the other checks fini
 ## Web boundaries recorded and not implemented this round
 
 - The command is `acm ui`. It listens only on `127.0.0.1`, and the service disappears when the command exits.
-- There is no background resident process, and shell startup files are not changed.
+- There is no background resident process. The installers add a shell completion block to the selected startup file only on an explicit yes.
 - Pages only do what existing commands already do: status, switch, import, and create. Keys are entered only at create time, are not echoed, and do not enter the address bar.
 - Permissions, hooks, and sandbox are not edited. Upgrade only prompts, and installs only after confirmation.
 

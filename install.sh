@@ -493,3 +493,92 @@ case ":$PATH:" in
 	echo "  export PATH=\"${install_dir}:\$PATH\""
 	;;
 esac
+
+write_completion_block() (
+	rc="$1"
+	load="$2"
+	begin='# >>> acm completion >>>'
+	end='# <<< acm completion <<<'
+	links=0
+	while [ -L "$rc" ]; do
+		links=$((links + 1))
+		[ "$links" -le 40 ] || exit 1
+		link=$(readlink "$rc") || exit 1
+		case "$link" in
+			/*) rc="$link" ;;
+			*) rc="${rc%/*}/$link" ;;
+		esac
+	done
+	if [ -e "$rc" ]; then
+		[ -f "$rc" ] && [ -r "$rc" ] || exit 1
+		if grep -Fqx "$begin" "$rc"; then exit 0; fi
+		mode=$(stat -c '%a' "$rc" 2>/dev/null) || mode=$(stat -f '%Lp' "$rc") || exit 1
+	else
+		mode=600
+		(umask 077; mkdir -p "${rc%/*}") || exit 1
+	fi
+	rc_temp=$(mktemp "${rc%/*}/.acm-completion.XXXXXXXX") || exit 1
+	trap 'rm -f "$rc_temp"' EXIT
+	trap 'exit 1' INT TERM
+	suffix='\n'
+	if [ -f "$rc" ]; then
+		cat "$rc" > "$rc_temp" || exit 1
+		if [ -s "$rc_temp" ]; then
+			last_byte=$(tail -c 1 "$rc_temp" | od -An -tu1 | tr -d '[:space:]')
+			if [ "$last_byte" != 10 ]; then
+				# Keep the startup file unterminated after appending the block.
+				printf '\n' >> "$rc_temp" || exit 1
+				suffix=''
+			fi
+		fi
+	fi
+	printf '%s\n%s\n%s%b' "$begin" "$load" "$end" "$suffix" >> "$rc_temp" &&
+		chmod "$mode" "$rc_temp" && mv -f "$rc_temp" "$rc"
+)
+
+offer_completion() {
+	shell="${SHELL:-}"
+	shell="${shell##*/}"
+	case "$shell" in
+		bash) rc="$HOME/.bashrc" ;;
+		zsh) rc="$HOME/.zshrc" ;;
+		fish) rc="$HOME/.config/fish/config.fish" ;;
+		*) return 0 ;;
+	esac
+	case "$target" in
+		/*) completion_binary="$target" ;;
+		*) completion_binary="$PWD/$target" ;;
+	esac
+	if [ "$shell" = fish ]; then
+		quoted=$(printf '%s' "$completion_binary" | sed "s/[\\\\']/\\\\&/g")
+		load="'$quoted' completion fish | source"
+	else
+		quoted=$(printf '%s' "$completion_binary" | sed "s/'/'\\\\''/g")
+		load="source <('$quoted' completion $shell)"
+	fi
+
+	case "${ACM_COMPLETION:-}" in
+		yes|no) answer="$ACM_COMPLETION" ;;
+		*)
+			if ! answer=$(
+				exec 8<>/dev/tty
+				printf 'Add tab completion to %s? [y/N] ' "$rc" >&8
+				answer=
+				IFS= read -r answer <&8 || :
+				printf '%s' "$answer"
+			) 2>/dev/null; then
+				printf 'To enable tab completion, add this to %s:\n  %s\n' "$rc" "$load"
+				return 0
+			fi
+			;;
+	esac
+	case "$answer" in
+		y|Y|[yY][eE][sS])
+			if ! write_completion_block "$rc" "$load" 2>/dev/null; then
+				printf 'acm install: warning: could not update %s. Add this line manually:\n  %s\n' "$rc" "$load" >&2
+			fi
+			;;
+	esac
+}
+
+offer_completion

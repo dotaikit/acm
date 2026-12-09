@@ -23,6 +23,8 @@ type flagSpec struct {
 	conflicts []string
 }
 
+const helpDescription = "Show this help."
+
 type cmdNode struct {
 	name    string
 	summary string
@@ -31,6 +33,7 @@ type cmdNode struct {
 	// note is a paragraph verb help prints under the summary.
 	note        string
 	hidden      bool
+	rawArgs     bool
 	clients     bool
 	passthrough bool
 	path        []string
@@ -199,10 +202,11 @@ func (n *cmdNode) conflicts() [][]string {
 
 var commandTree *cmdNode
 
+func init() {
+	commandTree = buildCommands()
+}
+
 func commands() *cmdNode {
-	if commandTree == nil {
-		commandTree = buildCommands()
-	}
 	return commandTree
 }
 
@@ -235,6 +239,14 @@ func buildCommands() *cmdNode {
 				name: "version", summary: "Print the acm version.",
 				flags: []flagSpec{jsonFlag}, run: runVersionCommand,
 				example: "acm version",
+			},
+			{
+				name: "completion", summary: "Print a shell completion script.",
+				positionals: []posSpec{{name: "shell", required: true}},
+				usage:       "acm completion bash|zsh|fish|powershell",
+				note:        completionHelp,
+				run:         runCompletion,
+				example:     "acm completion bash",
 			},
 			{
 				name: "doctor", summary: "Check acm paths, client config directories, and shell aliases.",
@@ -325,6 +337,7 @@ func buildCommands() *cmdNode {
 			{name: "__refresh-notice", summary: "Refresh a client update notice.", hidden: true, positionals: []posSpec{clientPos}, run: runClientRefreshNotice, example: "acm __refresh-notice codex"},
 			{name: "__refresh-shims", summary: "Rewrite the client shims.", hidden: true, run: runRefreshShims, example: "acm __refresh-shims"},
 			{name: "__install-lock", summary: "Take the install lock on the inherited descriptor.", hidden: true, run: runInstallLock, example: "acm __install-lock"},
+			{name: "__complete", summary: "Print suggestions for the shell.", hidden: true, rawArgs: true, run: runComplete},
 		},
 	}
 	indexCommands(root, nil)
@@ -437,22 +450,9 @@ func isFlagToken(arg string) bool {
 
 func takeFlag(node *cmdNode, args []string, index int) (name, value string, extra int, err error) {
 	raw := args[index]
-	inline := ""
-	hasInline := false
-	switch {
-	case raw == "-y":
-		name = "yes"
-	case strings.HasPrefix(raw, "--"):
-		name = strings.TrimPrefix(raw, "--")
-		if cut, val, ok := strings.Cut(name, "="); ok {
-			name, inline, hasInline = cut, val, true
-		}
-	default:
-		return "", "", 0, &parseError{node: node, what: fmt.Sprintf("unknown flag %q", raw)}
-	}
-	spec := node.flagSpec(name)
+	spec, inline, hasInline := splitFlag(node, raw)
 	if spec == nil {
-		return "", "", 0, &parseError{node: node, what: fmt.Sprintf("unknown flag %q", displayFlag(raw, name))}
+		return "", "", 0, &parseError{node: node, what: fmt.Sprintf("unknown flag %q", displayFlag(raw))}
 	}
 	name = spec.name
 	if spec.value == "" {
@@ -470,14 +470,25 @@ func takeFlag(node *cmdNode, args []string, index int) (name, value string, extr
 	return name, args[index+1], 1, nil
 }
 
-func displayFlag(raw, name string) string {
-	if strings.HasPrefix(raw, "--") || raw == "-y" {
-		if name != "" && !strings.HasPrefix(raw, "--") {
-			return "--" + name
+func splitFlag(node *cmdNode, raw string) (*flagSpec, string, bool) {
+	if long, ok := strings.CutPrefix(raw, "--"); ok {
+		name, value, hasValue := strings.Cut(long, "=")
+		return node.flagSpec(name), value, hasValue
+	}
+	if len(raw) == 2 && raw[0] == '-' {
+		if flag := node.flagSpec(raw[1:]); flag != nil && flag.alias == raw[1:] {
+			return flag, "", false
 		}
-		if cut, _, ok := strings.Cut(strings.TrimPrefix(raw, "--"), "="); ok {
-			return "--" + cut
-		}
+	}
+	return nil, "", false
+}
+
+func displayFlag(raw string) string {
+	if raw == "-y" {
+		return "--yes"
+	}
+	if strings.HasPrefix(raw, "--") {
+		raw, _, _ = strings.Cut(raw, "=")
 	}
 	return raw
 }
@@ -647,7 +658,7 @@ func verbHelp(node *cmdNode) string {
 		}
 		rows = append(rows, row{name, flag.help})
 	}
-	rows = append(rows, row{"-h, --help", "Show this help."})
+	rows = append(rows, row{"-h, --help", helpDescription})
 	width := 0
 	for _, r := range rows {
 		if len(r.name) > width {

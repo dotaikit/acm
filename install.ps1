@@ -190,6 +190,85 @@ function Replace-File($Candidate, $Target) {
     Remove-Item -LiteralPath $Rescue, $SwapBackup -Force -ErrorAction SilentlyContinue
 }
 
+function Write-CompletionBlock([string]$Path, [string]$Load, [string]$Binary) {
+    $Begin = '# >>> acm completion >>>'
+    $End = '# <<< acm completion <<<'
+    $Links = 0
+    while ($true) {
+        $Item = Get-Item -LiteralPath $Path -Force -ErrorAction SilentlyContinue
+        if (!$Item -or $Item.LinkType -ne 'SymbolicLink') { break }
+        if (++$Links -gt 40) { throw 'Too many symbolic links' }
+        $Link = [string]$Item.Target
+        if ([IO.Path]::IsPathRooted($Link)) { $Path = $Link }
+        else { $Path = Join-Path $Item.DirectoryName $Link }
+    }
+    if ($Item -and $Item.PSIsContainer) { throw 'The profile is a directory' }
+    $Directory = [IO.Path]::GetDirectoryName($Path)
+    [void][IO.Directory]::CreateDirectory($Directory)
+    $Bytes = [byte[]]@()
+    $Encoding = [Text.Encoding]::Default
+    $Prefix = ''
+    $Suffix = "`r`n"
+    if ($Item) {
+        $Bytes = [IO.File]::ReadAllBytes($Path)
+        $Reader = [IO.StreamReader]::new([IO.MemoryStream]::new($Bytes), $Encoding, $true)
+        try {
+            $Text = $Reader.ReadToEnd()
+            $Encoding = $Reader.CurrentEncoding
+        } finally { $Reader.Dispose() }
+        if ($Text -cmatch '(?m)^# >>> acm completion >>>\r?$') { return }
+        if ($Text.Length -gt 0 -and !$Text.EndsWith("`n")) {
+            $Prefix = "`r`n"
+            $Suffix = '' # Keep the profile unterminated after appending the block.
+        }
+    }
+    if ($Encoding.GetString($Encoding.GetBytes($Load)) -cne $Load) {
+        $Encoded = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($Binary))
+        $Load = "& ([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('$Encoded'))) completion powershell | Out-String | Invoke-Expression"
+    }
+    $Temp = Join-Path $Directory ('.acm-completion-' + [guid]::NewGuid().ToString('N'))
+    try {
+        $Block = $Encoding.GetBytes("$Prefix$Begin`r`n$Load`r`n$End$Suffix")
+        $Stream = [IO.File]::Open($Temp, [IO.FileMode]::CreateNew)
+        try {
+            $Stream.Write($Bytes, 0, $Bytes.Length)
+            $Stream.Write($Block, 0, $Block.Length)
+        } finally { $Stream.Dispose() }
+        Replace-File $Temp $Path
+    } finally {
+        Remove-Item -LiteralPath $Temp -Force -ErrorAction SilentlyContinue
+    }
+}
+
+function Offer-Completion([string]$Path, [string]$Binary) {
+    $Path = [IO.Path]::GetFullPath($Path)
+    $Binary = [IO.Path]::GetFullPath($Binary)
+    $Quoted = $Binary.Replace("'", "''")
+    $Load = "& '$Quoted' completion powershell | Out-String | Invoke-Expression"
+    $Manual = "Add this line to ${Path}: `n  $Load"
+    $Answer = $env:ACM_COMPLETION
+    if ($Answer -cnotin @('yes', 'no')) {
+        try {
+            if ($Host.Name -eq 'ConsoleHost' -and ![Console]::IsInputRedirected) {
+                $Answer = Read-Host "Add tab completion to $Path? [y/N]"
+            } else {
+                Write-Host $Manual
+                return
+            }
+        } catch {
+            Write-Host $Manual
+            return
+        }
+    }
+    if ($Answer -in @('y', 'yes')) {
+        try {
+            Write-CompletionBlock $Path $Load $Binary
+        } catch {
+            Write-Warning "Could not update $Path. $Manual"
+        }
+    }
+}
+
 function New-PrivateStateDirectory($Path) {
     if (Test-Path -LiteralPath $Path -PathType Container) { return }
     $Private = "$Path.install-$([guid]::NewGuid().ToString('N'))"
@@ -456,6 +535,7 @@ try {
         Write-Host "add this directory to PATH if acm is not found:"
         Write-Host "  $InstallDir"
     }
+    Offer-Completion $PROFILE.CurrentUserCurrentHost $Target
 } finally {
     if ($InstallLock) { $InstallLock.Dispose() }
     if ($Stage) { Remove-Item -LiteralPath $Stage -Recurse -Force -ErrorAction SilentlyContinue }

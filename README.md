@@ -349,6 +349,21 @@ acm version
 acm doctor
 ```
 
+## Tab completion
+
+After installing, the shell installers ask `Add tab completion to <rc file>? [y/N]`. Set `ACM_COMPLETION=yes` to opt in or `ACM_COMPLETION=no` to decline without a prompt. In PowerShell, set `$env:ACM_COMPLETION = 'yes'` or `'no'`. Without a terminal or a preset answer, the installer prints the line to add manually.
+
+Add the line for your shell if you enable completion manually. Use the full path to the installed executable if acm is outside PATH.
+
+| Shell | Startup file | Load line |
+| --- | --- | --- |
+| Bash | `~/.bashrc` | `source <(acm completion bash)` |
+| Zsh | `~/.zshrc` | `source <(acm completion zsh)` |
+| Fish | `~/.config/fish/config.fish` | `acm completion fish \| source` |
+| PowerShell | `$PROFILE` (CurrentUserCurrentHost) | `acm completion powershell \| Out-String \| Invoke-Expression` |
+
+Each new shell generates the script from the installed binary, so `acm upgrade` keeps the completion current.
+
 ## Uninstall
 
 If you installed with Homebrew or Scoop, remove the binary with the same package manager.
@@ -444,6 +459,40 @@ Set `acm_dir` to the directory you installed into if you used a custom path. For
 If you added a line to your shell startup file for `~/.acm/bin`, remove that line. Remove the install directory from your shell or Windows user PATH if you added it solely for acm. Open a new terminal to pick up the PATH change. The client config directories `~/.codex`, `~/.claude`, `~/.gemini`, and `~/.grok` belong to the clients.
 
 On macOS or Linux, run `command -v acm` in the new terminal. It should print nothing. Run `command -v codex claude gemini grok npm` and confirm any results come from outside `~/.acm` and the former shim directory. On Windows, use `Get-Command acm -All` to check for remaining installations.
+
+### Remove installer-managed tab completion
+
+Run the command for your shell. A startup file that originally lacked a final newline may gain one.
+
+#### Bash
+
+```sh
+sh -c '[ -f "$1" ] || exit 0; t=$(mktemp) || exit; trap "rm -f \"\$t\"" 0; LC_ALL=C sed "/^# >>> acm completion >>>[[:space:]]*$/,/^# <<< acm completion <<<[[:space:]]*$/d" "$1" >"$t" && cat "$t" >"$1"' sh "$HOME/.bashrc"
+```
+
+#### Zsh
+
+```sh
+sh -c '[ -f "$1" ] || exit 0; t=$(mktemp) || exit; trap "rm -f \"\$t\"" 0; LC_ALL=C sed "/^# >>> acm completion >>>[[:space:]]*$/,/^# <<< acm completion <<<[[:space:]]*$/d" "$1" >"$t" && cat "$t" >"$1"' sh "$HOME/.zshrc"
+```
+
+#### Fish
+
+```sh
+sh -c '[ -f "$1" ] || exit 0; t=$(mktemp) || exit; trap "rm -f \"\$t\"" 0; LC_ALL=C sed "/^# >>> acm completion >>>[[:space:]]*$/,/^# <<< acm completion <<<[[:space:]]*$/d" "$1" >"$t" && cat "$t" >"$1"' sh "$HOME/.config/fish/config.fish"
+```
+
+#### PowerShell
+
+Run this in the host where you enabled completion. It preserves UTF-8 and BOM-marked UTF-16 profiles.
+
+```powershell
+$p = $PROFILE.CurrentUserCurrentHost; if ([IO.File]::Exists($p)) {
+    $r = [IO.StreamReader]::new($p, [Text.Encoding]::GetEncoding('iso-8859-1')); try { $text = $r.ReadToEnd(); $encoding = $r.CurrentEncoding } finally { $r.Dispose() }
+    $clean = $text -creplace '(?ms)^# >>> acm completion >>>\r?\n.*?^# <<< acm completion <<<(?:\r?\n|\z)', ''
+    if ($clean -cne $text) { [IO.File]::WriteAllText($p, $clean, $encoding) }
+}
+```
 
 ## Rollback
 

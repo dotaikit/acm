@@ -30,10 +30,11 @@ type Options struct {
 	Upgrade        UpgradeOptions
 	// ShellAliases finds shell aliases named like the client binaries for
 	// 'acm doctor'. Tests set it; nil means run '$SHELL -ic alias' once.
-	ShellAliases  func(names []string) (map[string]string, error)
-	Client        core.ClientRuntime
-	clientContext context.Context
-	Schema        core.SchemaRuntime
+	ShellAliases   func(names []string) (map[string]string, error)
+	Client         core.ClientRuntime
+	clientContext  context.Context
+	Schema         core.SchemaRuntime
+	completionRead func() // Test hook for simulating slow local storage.
 }
 
 type UpgradeOptions struct {
@@ -55,6 +56,11 @@ func Run(args []string, stdout, stderr io.Writer) int {
 }
 
 func RunWithOptions(args []string, stdout, stderr io.Writer, options Options) int {
+	if len(args) > 0 {
+		if node := commands().child(args[0]); node != nil && node.rawArgs {
+			return node.run(stdout, stderr, options, &parsed{node: node, rest: args[1:]})
+		}
+	}
 	options = options.withDefaults()
 	if line, ok := removedForm(args); ok {
 		fmt.Fprintln(stderr, line)
