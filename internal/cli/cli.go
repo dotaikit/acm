@@ -8,7 +8,9 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"runtime"
 	"strings"
+	"sync"
 	"time"
 
 	"acm/internal/core"
@@ -41,7 +43,9 @@ type UpgradeOptions struct {
 	Client     *http.Client
 	// RefreshShims runs the new binary after an upgrade so it rewrites the
 	// shims it generates. Tests set it; nil runs '<executable> __refresh-shims'.
-	RefreshShims func(executable string) error
+	RefreshShims     func(executable string) error
+	downloadTimeout  time.Duration
+	progressInterval time.Duration
 }
 
 func Run(args []string, stdout, stderr io.Writer) int {
@@ -95,7 +99,8 @@ func runUpgradeCommand(stdout, stderr io.Writer, options Options, call *parsed) 
 
 	diagnostics, finishDiagnostics := upgradeDiagnostics(stderr)
 	defer finishDiagnostics()
-	report := func(line string) { fmt.Fprintln(diagnostics, line) }
+	report := diagnostics.report
+	queryReport := report
 
 	channel := ""
 	if pre {
@@ -103,27 +108,40 @@ func runUpgradeCommand(stdout, stderr io.Writer, options Options, call *parsed) 
 	} else {
 		saved, err := core.ReadUpdateChannel(homeDir(options))
 		if err != nil {
-			return upgradeFailed(report, err, false)
+			return upgradeFailed(report, err, checkOnly, false)
 		}
 		channel = saved
 	}
 	upgradeOptions := core.UpgradeOptions{
-		APIBaseURL:   options.Upgrade.APIBaseURL,
-		Channel:      channel,
-		GOOS:         options.Upgrade.GOOS,
-		GOARCH:       options.Upgrade.GOARCH,
-		Executable:   options.Upgrade.Executable,
-		Client:       options.Upgrade.Client,
-		QueryPending: func() { report("acm: checking the published version…") },
+		APIBaseURL:       options.Upgrade.APIBaseURL,
+		Channel:          channel,
+		GOOS:             options.Upgrade.GOOS,
+		GOARCH:           options.Upgrade.GOARCH,
+		Executable:       options.Upgrade.Executable,
+		Client:           options.Upgrade.Client,
+		DownloadTimeout:  options.Upgrade.downloadTimeout,
+		ProgressInterval: options.Upgrade.progressInterval,
+		QueryPending:     func() { queryReport("acm: checking the published version…") },
 	}
 	if file, ok := stderr.(*os.File); ok && isTerminalFile(file) {
 		upgradeOptions.DownloadPending = func(name string) {
 			report("acm: downloading " + name + "…")
 		}
+		upgradeOptions.DownloadProgress = func(name string, received int64) {
+			report(fmt.Sprintf("acm: downloading %s… %d bytes received", name, received))
+		}
 	}
 	check, err := core.CheckUpgrade(context.Background(), upgradeOptions)
 	if err != nil {
-		return upgradeFailed(report, err, pre)
+		return upgradeFailed(report, err, checkOnly, pre)
+	}
+	goos := upgradeOptions.GOOS
+	if goos == "" {
+		goos = runtime.GOOS
+	}
+	if !checkOnly && !check.AlreadyLatest && check.PackageManager == "" && goos == "windows" {
+		report(formatErrorLine("self-update is not supported on Windows. Current version kept. Run 'acm upgrade --check', then follow the pinned Windows installer instructions in the README"))
+		return 1
 	}
 	status := "update available"
 	if check.AlreadyLatest {
@@ -139,10 +157,15 @@ func runUpgradeCommand(stdout, stderr io.Writer, options Options, call *parsed) 
 		}
 		return 0
 	}
+	statusOutput, finishOutput := upgradeDiagnostics(stdout)
+	defer finishOutput()
 	if !asJSON {
-		printUpgradeCheck(stdout, check)
+		var text strings.Builder
+		printUpgradeCheck(&text, check)
+		io.WriteString(statusOutput, text.String())
 	}
 	if !assumeYes {
+		finishOutput()
 		if !interactive {
 			finishDiagnostics()
 			return needAnswer(stderr, "replacing the acm binary needs confirmation", "--yes")
@@ -154,10 +177,13 @@ func runUpgradeCommand(stdout, stderr io.Writer, options Options, call *parsed) 
 		}
 		diagnostics, finishDiagnostics = upgradeDiagnostics(stderr)
 		defer finishDiagnostics()
+		report = diagnostics.report
+		statusOutput, finishOutput = upgradeDiagnostics(stdout)
+		defer finishOutput()
 	}
 
 	result, err := core.InstallUpgrade(context.Background(), upgradeOptions, check)
-	if err != nil {
+	if err != nil && !result.Updated {
 		if err == core.ErrPackageManagedInstall {
 			if asJSON {
 				return writeJSON(stdout, upgradeToJSON(result, "update available"))
@@ -166,44 +192,57 @@ func runUpgradeCommand(stdout, stderr io.Writer, options Options, call *parsed) 
 			fmt.Fprintln(stderr, "acm: hint: this acm is installed by a package manager; run the upgrade command above.")
 			return 0
 		}
-		if err == core.ErrSelfUpdateUnsupported {
-			report(formatErrorLine("self-update is not supported on Windows yet. Current version kept. Run 'acm upgrade --check', then install the release asset manually"))
-			return 1
+		return upgradeFailed(report, err, false, pre)
+	}
+	exitCode := 0
+	if err != nil {
+		exitCode = upgradeFailed(report, err, false, pre)
+	}
+	shims := ""
+	if result.Updated {
+		shims = "refreshed"
+		if !refreshShimsAfterUpgrade(result.Executable, diagnostics, options) {
+			shims = "failed"
+			exitCode = 1
 		}
-		return upgradeFailed(report, err, pre)
 	}
 	if asJSON {
 		state := "up-to-date"
 		if result.Updated {
 			state = "updated"
 		}
-		return writeJSON(stdout, upgradeToJSON(result, state))
+		output := upgradeToJSON(result, state)
+		output.Shims = shims
+		return max(exitCode, writeJSON(stdout, output))
 	}
 	if result.Updated {
-		fmt.Fprintf(stdout, "updated acm to %s\n", result.LatestVersion)
-		fmt.Fprintf(stdout, "executable: %s\n", result.Executable)
-		refreshShimsAfterUpgrade(result.Executable, stderr, options)
+		fmt.Fprintf(statusOutput, "updated acm to %s\nexecutable: %s\nshims: %s\n", result.LatestVersion, result.Executable, shims)
 	}
-	return 0
+	return exitCode
 }
 
 // refreshShimsAfterUpgrade asks the new binary to rewrite the shims, so they
 // match what it generates rather than what this binary generated.
-func refreshShimsAfterUpgrade(executable string, stderr io.Writer, options Options) {
+func refreshShimsAfterUpgrade(executable string, stderr io.Writer, options Options) bool {
 	refresh := options.Upgrade.RefreshShims
 	if refresh == nil {
 		refresh = func(executable string) error {
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 			defer cancel()
 			command := exec.CommandContext(ctx, executable, "__refresh-shims")
+			if options.Home != "" {
+				command.Env = append(os.Environ(), "HOME="+options.Home)
+			}
 			command.Stdout = io.Discard
 			command.Stderr = io.Discard
 			return command.Run()
 		}
 	}
 	if err := refresh(executable); err != nil {
-		fmt.Fprintln(stderr, "acm: warning: the new acm could not rewrite the client shims ("+err.Error()+"). Run 'acm client list' to rewrite them.")
+		fmt.Fprintln(stderr, "acm: warning: the new acm could not rewrite the client shims. Run 'acm client list' to rewrite them.")
+		return false
 	}
+	return true
 }
 
 // runRefreshShims is 'acm __refresh-shims', run by 'acm upgrade' with the new
@@ -250,53 +289,63 @@ func runUpgradeChannelCommand(stdout, stderr io.Writer, options Options, call *p
 	return 0
 }
 
-// Serialize progress and failure output, allowing the command to return even
-// when stderr is blocked. A run can emit one query, two assets and one failure.
+// Diagnostics are best effort so a blocked stderr cannot stall the updater.
 type upgradeOutput chan string
 
+func (out upgradeOutput) report(line string) { fmt.Fprintln(out, line) }
+
 func (out upgradeOutput) Write(data []byte) (int, error) {
-	out <- string(data)
+	select {
+	case out <- string(data):
+	default:
+	}
 	return len(data), nil
 }
 
 func upgradeDiagnostics(stderr io.Writer) (upgradeOutput, func()) {
 	lines := make(upgradeOutput, 5)
+	stop := make(chan struct{})
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
 		for {
-			line := <-lines
-			if line == "" {
+			select {
+			case line := <-lines:
+				io.WriteString(stderr, line)
+			case <-stop:
+				for len(lines) > 0 {
+					io.WriteString(stderr, <-lines)
+				}
 				return
 			}
-			io.WriteString(stderr, line)
 		}
 	}()
-	finished := false
-	return lines, func() {
-		if finished {
-			return
-		}
-		finished = true
-		lines <- ""
+	return lines, sync.OnceFunc(func() {
+		close(stop)
 		timer := time.NewTimer(100 * time.Millisecond)
 		defer timer.Stop()
 		select {
 		case <-done:
 		case <-timer.C:
 		}
-	}
+	})
 }
 
-func upgradeFailed(report func(string), err error, pre bool) int {
+func upgradeFailed(report func(string), err error, checkOnly, pre bool) int {
 	if errors.Is(err, core.ErrUpgradeInstall) {
-		report(formatErrorLine(fmt.Sprintf("%s. The current binary was kept. If it is missing, copy its .old backup back, then run 'acm upgrade --check'", err)))
+		report(formatErrorLine(err.Error()))
 		return 1
 	}
-	command, check := "acm upgrade", "acm upgrade --check"
+	check := "acm upgrade --check"
+	if pre {
+		check += " --pre"
+	}
+	command := "acm upgrade"
 	if pre {
 		command += " --pre"
-		check += " --pre"
+	}
+	if checkOnly {
+		command = check
 	}
 	var next string
 	switch {
@@ -306,7 +355,9 @@ func upgradeFailed(report func(string), err error, pre bool) int {
 		next = "The release files may be invalid. Report the failure before attempting another installation."
 	case errors.Is(err, core.ErrNoStableRelease):
 		next = "Check the pre-release channel with 'acm upgrade --pre --check'."
-	case errors.Is(err, core.ErrUpgradeDownload), errors.Is(err, core.ErrUpgradeNetwork), errors.Is(err, core.ErrUpgradeQueryDeadline):
+	case errors.Is(err, core.ErrUpgradeDownload):
+		next = "Check the network connection, then retry '" + command + "'. For a verified manual install, see 'GitHub CLI' in the README."
+	case errors.Is(err, core.ErrUpgradeNetwork), errors.Is(err, core.ErrUpgradeQueryDeadline):
 		next = "Check the network connection, then retry '" + command + "'."
 	default:
 		next = "Check for an available release with '" + check + "'."

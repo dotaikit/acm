@@ -61,7 +61,8 @@ func TestCheckUpgradeDetectsAlreadyLatest(t *testing.T) {
 }
 
 func TestUpgradeInstallsVerifiedArchive(t *testing.T) {
-	server := newUpgradeTestServer(t, "0.2.0", []byte("new-binary"))
+	const binary = "#!/bin/sh\nprintf 'acm 0.2.0\\n'\n"
+	server := newUpgradeTestServer(t, "0.2.0", []byte(binary))
 	defer server.Close()
 
 	executable := filepath.Join(t.TempDir(), "acm")
@@ -87,7 +88,7 @@ func TestUpgradeInstallsVerifiedArchive(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read executable: %v", err)
 	}
-	if string(got) != "new-binary" {
+	if string(got) != binary {
 		t.Fatalf("executable = %q", string(got))
 	}
 	old, err := os.ReadFile(executable + ".old")
@@ -113,6 +114,30 @@ func TestUpgradeRejectsChecksumMismatch(t *testing.T) {
 	})
 	if err == nil {
 		t.Fatalf("expected checksum error")
+	}
+}
+
+func TestUpgradeRejectsUnrunnableVerifiedExecutable(t *testing.T) {
+	server := newUpgradeTestServer(t, "0.2.0", []byte("not an executable"))
+	defer server.Close()
+	path := filepath.Join(t.TempDir(), "acm")
+	for file, content := range map[string]string{path: "current", path + ".old": "previous"} {
+		if err := os.WriteFile(file, []byte(content), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_, err := Upgrade(context.Background(), UpgradeOptions{
+		APIBaseURL: server.URL, Current: "0.1.0", GOOS: "linux",
+		GOARCH: "amd64", Executable: path, Client: server.Client(),
+	})
+	if !errors.Is(err, ErrUpgradeInstall) {
+		t.Fatalf("upgrade error = %v", err)
+	}
+	for file, want := range map[string]string{path: "current", path + ".old": "previous"} {
+		data, err := os.ReadFile(file)
+		if err != nil || string(data) != want {
+			t.Fatalf("%s = %q, %v", filepath.Base(file), data, err)
+		}
 	}
 }
 
@@ -179,7 +204,7 @@ func TestDetectPackageManagerInstall(t *testing.T) {
 	}
 }
 
-func TestPreChannelSelectsHighestReleaseAfterEpoch(t *testing.T) {
+func TestPreChannelSelectsHighestPublishedRelease(t *testing.T) {
 	server := newChannelReleaseServer(t, `[
 		{"tag_name":"v0.1.20","prerelease":false,"published_at":"2026-07-10T06:24:10Z","assets":[{"name":"acm_0.1.20_linux_amd64.tar.gz","browser_download_url":"https://example.test/old"},{"name":"checksums.txt","browser_download_url":"https://example.test/checksums.txt"}]},
 		{"tag_name":"v0.1.0-pre.3","prerelease":true,"published_at":"2026-12-05T11:03:29Z","assets":[{"name":"acm_0.1.0-pre.3_linux_amd64.tar.gz","browser_download_url":"https://example.test/pre3"},{"name":"checksums.txt","browser_download_url":"https://example.test/checksums.txt"}]},
@@ -204,7 +229,7 @@ func TestPreChannelSelectsHighestReleaseAfterEpoch(t *testing.T) {
 	}
 
 	onlyPre := newChannelReleaseServer(t, `[
-		{"tag_name":"v0.1.20","prerelease":false,"published_at":"2026-07-10T06:24:10Z","assets":[{"name":"acm_0.1.20_linux_amd64.tar.gz","browser_download_url":"https://example.test/old"},{"name":"checksums.txt","browser_download_url":"https://example.test/checksums.txt"}]},
+		{"tag_name":"v9.0.0","draft":true,"prerelease":false,"assets":[]},
 		{"tag_name":"v0.1.0-pre.10","prerelease":true,"published_at":"2026-12-05T12:00:00Z","assets":[{"name":"acm_0.1.0-pre.10_linux_amd64.tar.gz","browser_download_url":"https://example.test/pre10"},{"name":"checksums.txt","browser_download_url":"https://example.test/checksums.txt"}]},
 		{"tag_name":"v0.1.0-pre.3","prerelease":true,"published_at":"2026-12-05T11:03:29Z","assets":[{"name":"acm_0.1.0-pre.3_linux_amd64.tar.gz","browser_download_url":"https://example.test/pre3"},{"name":"checksums.txt","browser_download_url":"https://example.test/checksums.txt"}]}
 	]`, `{"tag_name":"v0.1.20","prerelease":false,"published_at":"2026-07-10T06:24:10Z"}`)
@@ -240,22 +265,25 @@ func TestPreChannelSelectsHighestReleaseAfterEpoch(t *testing.T) {
 	}
 }
 
-func TestFormalChannelRejectsVoidStableRelease(t *testing.T) {
+func TestChannelsAcceptFormalReleasePublishedBeforePreview(t *testing.T) {
 	server := newChannelReleaseServer(t, `[
 		{"tag_name":"v0.1.0-pre.4","prerelease":true,"published_at":"2026-12-05T12:03:14Z","assets":[]},
-		{"tag_name":"v0.1.20","prerelease":false,"published_at":"2026-07-10T06:24:10Z","assets":[]}
+		{"tag_name":"v0.1.20","prerelease":false,"published_at":"2026-07-10T06:24:10Z","assets":[{"name":"acm_0.1.20_linux_amd64.tar.gz","browser_download_url":"https://example.test/old"},{"name":"checksums.txt","browser_download_url":"https://example.test/checksums.txt"}]}
 	]`, `{"tag_name":"v0.1.20","prerelease":false,"published_at":"2026-07-10T06:24:10Z","assets":[{"name":"acm_0.1.20_linux_amd64.tar.gz","browser_download_url":"https://example.test/old"},{"name":"checksums.txt","browser_download_url":"https://example.test/checksums.txt"}]}`)
 	defer server.Close()
 
-	_, err := CheckUpgrade(context.Background(), UpgradeOptions{
-		APIBaseURL: server.URL,
-		Current:    "v0.1.0-pre.4",
-		GOOS:       "linux",
-		GOARCH:     "amd64",
-		Client:     server.Client(),
-	})
-	if !errors.Is(err, ErrNoStableRelease) {
-		t.Fatalf("error = %v", err)
+	for _, channel := range []string{"stable", "pre"} {
+		result, err := CheckUpgrade(context.Background(), UpgradeOptions{
+			APIBaseURL: server.URL,
+			Current:    "v0.1.0-pre.4",
+			Channel:    channel,
+			GOOS:       "linux",
+			GOARCH:     "amd64",
+			Client:     server.Client(),
+		})
+		if err != nil || result.LatestVersion != "0.1.20" {
+			t.Fatalf("%s result = %#v, error = %v", channel, result, err)
+		}
 	}
 }
 
@@ -330,7 +358,7 @@ func newUpgradeTestServerWithChecksum(t *testing.T, version string, binary []byt
 	windowsAsset := fmt.Sprintf("acm_%s_windows_amd64.zip", version)
 
 	var server *httptest.Server
-	server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/repos/dotaikit/acm/releases/latest":
 			fmt.Fprintf(w, `{"tag_name":"v%s","prerelease":false,"assets":[{"name":"%s","browser_download_url":"%s/%s"},{"name":"%s","browser_download_url":"%s/%s"},{"name":"checksums.txt","browser_download_url":"%s/checksums.txt"}]}`,

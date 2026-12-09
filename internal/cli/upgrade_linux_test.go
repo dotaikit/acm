@@ -18,7 +18,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strconv"
-	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -27,7 +26,6 @@ import (
 
 const fixtureUpgradeAsset = "acm_0.2.0_linux_amd64.tar.gz"
 const fixtureOldExecutable = "#!/bin/sh\nprintf 'fixture old\\n'\n"
-const fixtureNewExecutable = "#!/bin/sh\nprintf 'fixture new\\n'\n"
 
 func TestUpgradeDownloadBounds(t *testing.T) {
 	t.Parallel()
@@ -35,7 +33,7 @@ func TestUpgradeDownloadBounds(t *testing.T) {
 		name, message string
 		min, max      time.Duration
 	}{
-		{"trickle", "download failed (archive): download deadline exceeded (30s)", 30 * time.Second, 32 * time.Second},
+		{"archive stall", "download failed (archive): no download progress for 5s", 5 * time.Second, 7 * time.Second},
 		{"checksum oversize", "download failed (checksum): response exceeds 1 MiB limit", 0, 3 * time.Second},
 		{"archive oversize", "download failed (archive): response exceeds 64 MiB limit", 0, 3 * time.Second},
 		{"binary oversize", "verification failed: expanded binary exceeds 64 MiB limit", 0, 3 * time.Second},
@@ -47,8 +45,6 @@ func TestUpgradeDownloadBounds(t *testing.T) {
 				archive = oversizeUpgradeBinary(t)
 			}
 			requestClosed := make(chan struct{})
-			var archiveStart atomic.Int64
-			start := time.Now()
 			server := upgradeDownloadFixture(t, func(w http.ResponseWriter, r *http.Request, checksum bool) {
 				if checksum {
 					if test.name == "checksum oversize" {
@@ -59,29 +55,15 @@ func TestUpgradeDownloadBounds(t *testing.T) {
 						close(requestClosed)
 						return
 					}
-					if test.name == "trickle" {
-						time.Sleep(2 * time.Second)
-					}
 					fmt.Fprintf(w, "%x  %s\n", sha256.Sum256(archive), fixtureUpgradeAsset)
 					return
 				}
 				switch test.name {
-				case "trickle":
+				case "archive stall":
 					defer close(requestClosed)
-					archiveStart.Store(time.Since(start).Nanoseconds())
-					ticks := time.NewTicker(200 * time.Millisecond)
-					defer ticks.Stop()
-					for {
-						fmt.Fprint(w, "progress")
-						if http.NewResponseController(w).Flush() != nil {
-							return
-						}
-						select {
-						case <-r.Context().Done():
-							return
-						case <-ticks.C:
-						}
-					}
+					fmt.Fprint(w, "first byte")
+					w.(http.Flusher).Flush()
+					<-r.Context().Done()
 				case "archive oversize":
 					// Flush headers first so the limit must count the body.
 					w.(http.Flusher).Flush()
@@ -95,9 +77,9 @@ func TestUpgradeDownloadBounds(t *testing.T) {
 			mustWriteFile(t, path, fixtureOldExecutable, 0o755)
 			var stdout, stderr bytes.Buffer
 			invoked := time.Now()
-			code := RunWithOptions([]string{"upgrade", "--yes"}, &stdout, &stderr, fixtureUpgradeOptions(home, server.URL))
+			code := RunWithOptions([]string{"upgrade", "--yes"}, &stdout, &stderr, fixtureUpgradeOptions(home, server.URL, server.Client()))
 			elapsed := time.Since(invoked)
-			next := "Check the network connection, then retry 'acm upgrade'."
+			next := "Check the network connection, then retry 'acm upgrade'. For a verified manual install, see 'GitHub CLI' in the README."
 			if test.name == "binary oversize" {
 				next = "The release files may be invalid. Report the failure before attempting another installation."
 			}
@@ -105,17 +87,11 @@ func TestUpgradeDownloadBounds(t *testing.T) {
 			if code != 1 || elapsed < test.min || elapsed > test.max || stderr.String() != want {
 				t.Fatalf("exit %d after %s, stderr %q", code, elapsed, stderr.String())
 			}
-			if test.name == "trickle" || test.name == "checksum oversize" {
+			if test.name == "archive stall" || test.name == "checksum oversize" {
 				select {
 				case <-requestClosed:
 				case <-time.After(time.Second):
 					t.Fatal("download request remained open")
-				}
-			}
-			if test.name == "trickle" {
-				duringArchive := time.Since(start) - time.Duration(archiveStart.Load())
-				if archiveStart.Load() == 0 || duringArchive >= 29*time.Second {
-					t.Fatalf("archive was given a separate deadline, ran for %s", duringArchive)
 				}
 			}
 			verifyFixtureExecutable(t, path, "fixture old\n")
@@ -132,11 +108,29 @@ func TestUpgradeReportsSlowDownloadInTerminalAndInstalls(t *testing.T) {
 	archive := makeCLITarGzip(t, []byte(fixtureNewExecutable))
 	checksum := fmt.Sprintf("%x  %s\n", sha256.Sum256(archive), fixtureUpgradeAsset)
 	server := upgradeDownloadFixture(t, func(w http.ResponseWriter, r *http.Request, isChecksum bool) {
-		time.Sleep(1600 * time.Millisecond)
 		if isChecksum {
+			time.Sleep(1600 * time.Millisecond)
 			fmt.Fprint(w, checksum)
-		} else {
-			_, _ = w.Write(archive)
+			return
+		}
+		// Stream the complete archive over 32 seconds, with data every two seconds.
+		const chunks = 17
+		ticks := time.NewTicker(2 * time.Second)
+		defer ticks.Stop()
+		for i := 0; i < chunks; i++ {
+			if i > 0 {
+				select {
+				case <-r.Context().Done():
+					return
+				case <-ticks.C:
+				}
+			}
+			if _, err := w.Write(archive[i*len(archive)/chunks : (i+1)*len(archive)/chunks]); err != nil {
+				return
+			}
+			if http.NewResponseController(w).Flush() != nil {
+				return
+			}
 		}
 	})
 	home := t.TempDir()
@@ -159,19 +153,147 @@ func TestUpgradeReportsSlowDownloadInTerminalAndInstalls(t *testing.T) {
 		}
 		lines <- output
 	}()
-	code := RunWithOptions([]string{"upgrade", "--yes"}, &stdout, slave, fixtureUpgradeOptions(home, server.URL))
+	code := RunWithOptions([]string{"upgrade", "--yes"}, &stdout, slave, fixtureUpgradeOptions(home, server.URL, server.Client()))
 	elapsed := time.Since(start)
 	_ = slave.Close()
 	got := <-lines
-	if code != 0 || elapsed < 3200*time.Millisecond || elapsed > 5*time.Second || len(got) != 2 ||
+	if code != 0 || elapsed < 32*time.Second || elapsed > 45*time.Second || len(got) < 4 ||
 		got[0].text != "acm: downloading checksums.txt…" || got[1].text != "acm: downloading "+fixtureUpgradeAsset+"…" ||
-		got[0].at < time.Second || got[0].at > 1500*time.Millisecond ||
+		got[0].at < time.Second || got[0].at > 2*time.Second ||
 		got[1].at < 2600*time.Millisecond || got[1].at > elapsed {
 		t.Fatalf("exit %d after %s, terminal progress %v", code, elapsed, got)
 	}
+	var last int
+	for _, progress := range got[2:] {
+		var received int
+		_, err := fmt.Sscanf(progress.text, "acm: downloading "+fixtureUpgradeAsset+"… %d bytes received", &received)
+		if err != nil || received <= last || received > len(archive) {
+			t.Fatalf("invalid progress report %q after %d bytes", progress.text, last)
+		}
+		last = received
+	}
 	verifyFixtureExecutable(t, path, "fixture new\n")
 	verifyFixtureExecutable(t, path+".old", "fixture old\n")
-	t.Logf("reported the checksum at %s and the archive at %s, installed in %s", got[0].at, got[1].at, elapsed)
+	t.Logf("reported %d byte counts and installed in %s", len(got)-2, elapsed)
+}
+
+func TestUpgradeStalledDownloadExitsWithUnreadTerminal(t *testing.T) {
+	t.Parallel()
+	archiveCancelled := make(chan struct{})
+	server := upgradeDownloadFixture(t, func(w http.ResponseWriter, r *http.Request, checksum bool) {
+		if checksum {
+			fmt.Fprintf(w, "%064d  %s\n", 0, fixtureUpgradeAsset)
+			return
+		}
+		defer close(archiveCancelled)
+		ticks := time.NewTicker(50 * time.Millisecond)
+		defer ticks.Stop()
+		for i := 0; i < 16; i++ {
+			fmt.Fprint(w, "progress")
+			if http.NewResponseController(w).Flush() != nil {
+				return
+			}
+			select {
+			case <-r.Context().Done():
+				return
+			case <-ticks.C:
+			}
+		}
+		<-r.Context().Done()
+	})
+	home := t.TempDir()
+	path := filepath.Join(home, "acm")
+	mustWriteFile(t, path, fixtureOldExecutable, 0o755)
+	master, slave := upgradeTestPTY(t)
+	defer slave.Close()
+	defer master.Close()
+	fd, err := syscall.Open("/dev/fd/"+strconv.Itoa(int(slave.Fd())), syscall.O_WRONLY|syscall.O_NONBLOCK|syscall.O_NOCTTY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer syscall.Close(fd)
+	for _, size := range []int{4096, 1} {
+		buffer := bytes.Repeat([]byte{'x'}, size)
+		for {
+			if _, err := syscall.Write(fd, buffer); err == syscall.EAGAIN {
+				break
+			} else if err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+
+	options := fixtureUpgradeOptions(home, server.URL, server.Client())
+	options.Upgrade.progressInterval = 20 * time.Millisecond
+	result := make(chan int, 1)
+	start := time.Now()
+	go func() { result <- RunWithOptions([]string{"upgrade", "--yes"}, slave, slave, options) }()
+	select {
+	case code := <-result:
+		if code != 1 || time.Since(start) < 5*time.Second {
+			t.Fatalf("exit %d after %s", code, time.Since(start))
+		}
+	case <-time.After(7 * time.Second):
+		t.Fatal("a stalled download did not exit with terminal stderr blocked")
+	}
+	select {
+	case <-archiveCancelled:
+	case <-time.After(time.Second):
+		t.Fatal("archive request remained open")
+	}
+	verifyFixtureExecutable(t, path, "fixture old\n")
+}
+
+func TestUpgradeChecksumAndArchiveShareDownloadBudget(t *testing.T) {
+	t.Parallel()
+	archiveStarted := make(chan time.Time, 1)
+	archiveCancelled := make(chan struct{})
+	server := upgradeDownloadFixture(t, func(w http.ResponseWriter, r *http.Request, checksum bool) {
+		if checksum {
+			time.Sleep(600 * time.Millisecond)
+			fmt.Fprintf(w, "%064d  %s\n", 0, fixtureUpgradeAsset)
+			return
+		}
+		archiveStarted <- time.Now()
+		defer close(archiveCancelled)
+		ticks := time.NewTicker(25 * time.Millisecond)
+		defer ticks.Stop()
+		for {
+			fmt.Fprint(w, "progress")
+			if http.NewResponseController(w).Flush() != nil {
+				return
+			}
+			select {
+			case <-r.Context().Done():
+				return
+			case <-ticks.C:
+			}
+		}
+	})
+	home := t.TempDir()
+	path := filepath.Join(home, "acm")
+	mustWriteFile(t, path, fixtureOldExecutable, 0o755)
+	options := fixtureUpgradeOptions(home, server.URL, server.Client())
+	options.Upgrade.downloadTimeout = time.Second
+	var stderr bytes.Buffer
+	code := RunWithOptions([]string{"upgrade", "--yes"}, io.Discard, &stderr, options)
+	if code != 1 || !bytes.Contains(stderr.Bytes(), []byte("download failed (archive): total download time limit exceeded (1s)")) {
+		t.Fatalf("exit %d, diagnostics %q", code, stderr.String())
+	}
+	select {
+	case start := <-archiveStarted:
+		if time.Since(start) >= 850*time.Millisecond {
+			t.Fatal("archive was given its own budget")
+		}
+	default:
+		t.Fatal("archive download did not start")
+	}
+	select {
+	case <-archiveCancelled:
+	case <-time.After(time.Second):
+		t.Fatal("archive request remained open")
+	}
+	verifyFixtureExecutable(t, path, "fixture old\n")
 }
 
 func TestUpgradeQueryExitWithBlockedStderr(t *testing.T) {
@@ -225,7 +347,7 @@ func TestUpgradeQueryExitWithBlockedStderr(t *testing.T) {
 			if !blocked {
 				const want = "acm: checking the published version…\n" +
 					"acm: error: release query failed: fetch releases: request timed out (query deadline exceeded (10s)). " +
-					"Current version kept. Check the network connection, then retry 'acm upgrade'.\n"
+					"Current version kept. Check the network connection, then retry 'acm upgrade --check --pre'.\n"
 				if stderr.String() != want {
 					t.Fatalf("stderr = %q", stderr.String())
 				}
@@ -246,24 +368,24 @@ func TestUpgradeQueryProcess(t *testing.T) {
 		return
 	}
 	home, endpoint := os.Args[len(os.Args)-2], os.Args[len(os.Args)-1]
-	os.Exit(RunWithOptions([]string{"upgrade", "--check"}, io.Discard, os.Stderr, fixtureUpgradeOptions(home, endpoint)))
+	os.Exit(RunWithOptions([]string{"upgrade", "--check", "--pre"}, io.Discard, os.Stderr, fixtureUpgradeOptions(home, endpoint, nil)))
 }
 
-func fixtureUpgradeOptions(home, endpoint string) Options {
+func fixtureUpgradeOptions(home, endpoint string, client *http.Client) Options {
 	return Options{Home: home, Upgrade: UpgradeOptions{
-		APIBaseURL: endpoint, GOOS: "linux", GOARCH: "amd64", Executable: filepath.Join(home, "acm"),
+		APIBaseURL: endpoint, Client: client, GOOS: "linux", GOARCH: "amd64", Executable: filepath.Join(home, "acm"),
 	}}
 }
 
 func upgradeDownloadFixture(t *testing.T, serve func(http.ResponseWriter, *http.Request, bool)) *httptest.Server {
 	t.Helper()
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/repos/dotaikit/acm/releases":
 			fmt.Fprint(w, "[]")
 		case "/repos/dotaikit/acm/releases/latest":
 			fmt.Fprintf(w, `{"tag_name":"v0.2.0","assets":[{"name":%q,"browser_download_url":%q},{"name":"checksums.txt","browser_download_url":%q}]}`,
-				fixtureUpgradeAsset, "http://"+r.Host+"/archive", "http://"+r.Host+"/checksum")
+				fixtureUpgradeAsset, "https://"+r.Host+"/archive", "https://"+r.Host+"/checksum")
 		case "/archive":
 			serve(w, r, false)
 		case "/checksum":

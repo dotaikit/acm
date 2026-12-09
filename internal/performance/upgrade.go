@@ -114,9 +114,18 @@ func measureUpgrade(acm cli, root string) {
 		{"archive body", "--yes", "download failed (archive): no download progress", 6 * time.Second, 7 * time.Second, time.Second},
 	} {
 		stall.Store(probe.fault)
-		result := acm.execute("", env, "upgrade", probe.arg)
 		label := "upgrade stall " + probe.fault
-		assertFailure(result, label, probe.message, retry)
+		command := []string{"upgrade", probe.arg}
+		retryHint := retry
+		if probe.arg == "--check" {
+			retryHint = "Check the network connection, then retry 'acm upgrade --check'."
+		}
+		if probe.fault == "later page" {
+			command = append(command, "--pre")
+			retryHint = "Check the network connection, then retry 'acm upgrade --check --pre'."
+		}
+		result := acm.execute("", env, command...)
+		assertFailure(result, label, probe.message, retryHint)
 		noticeCount := strings.Count(result.stderr, "checking the published version")
 		if result.first <= 0 || probe.arg == "--check" && (noticeCount != 1 || result.first < time.Second) ||
 			probe.arg == "--yes" && (noticeCount != 0 || !strings.Contains(result.stdout, "status: update available")) {

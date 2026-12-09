@@ -8,7 +8,15 @@ This project is not affiliated with ACM, the Association for Computing Machinery
 
 ## Installation
 
+Until the first formal release is published, install on the `pre` channel. Stable selects formal releases. The `pre` channel selects the newest version from both pre-releases and formal releases.
+
 ### macOS and Linux
+
+Install the latest version on the `pre` channel and save that channel for upgrades:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/dotaikit/acm/main/install.sh | env ACM_CHANNEL=pre sh
+```
 
 Install the latest release into `~/.local/bin`:
 
@@ -22,11 +30,10 @@ Install a pinned version:
 curl -fsSL https://raw.githubusercontent.com/dotaikit/acm/main/install.sh | env ACM_VERSION=0.1.0 sh
 ```
 
-`releases/latest` is the stable channel. `ACM_CHANNEL=pre` installs from the pre-release channel and saves that channel for later `acm upgrade` runs:
+To pin a pre-release and stay on the `pre` channel:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/dotaikit/acm/main/install.sh | env ACM_CHANNEL=pre sh
-curl -fsSL https://raw.githubusercontent.com/dotaikit/acm/main/install.sh | env ACM_VERSION=v0.1.0-pre.2 sh
+curl -fsSL https://raw.githubusercontent.com/dotaikit/acm/main/install.sh | env ACM_CHANNEL=pre ACM_VERSION=v0.1.0-pre.2 sh
 ```
 
 Install somewhere else:
@@ -38,6 +45,12 @@ curl -fsSL https://raw.githubusercontent.com/dotaikit/acm/main/install.sh | env 
 The script detects `darwin`/`linux` and `amd64`/`arm64`, downloads the matching GitHub Release artifact, verifies it against `checksums.txt`, and installs the `acm` binary.
 
 ### Windows
+
+Set `ACM_CHANNEL` before running the PowerShell installer to install from the `pre` channel and save it:
+
+```powershell
+$env:ACM_CHANNEL = "pre"; irm https://raw.githubusercontent.com/dotaikit/acm/main/install.ps1 | iex
+```
 
 Install the latest release into `%USERPROFILE%\.local\bin`:
 
@@ -99,21 +112,50 @@ scoop install https://github.com/dotaikit/acm/releases/download/v0.1.0/scoop-acm
 
 ### GitHub CLI
 
-For private repositories or locked-down environments, use `gh` with your authenticated GitHub session:
+For a manual install on macOS or Linux, use a fresh directory for the pinned release assets. For private repositories, authenticate `gh` first. Use the exact tag reported by `acm upgrade --check` or `acm upgrade --check --pre`. The example uses a published pre-release and Linux amd64:
 
 ```sh
-gh release download v0.1.0 -R dotaikit/acm \
-  -p acm_0.1.0_darwin_arm64.tar.gz \
-  -p checksums.txt
+gh release download v0.1.0-pre.2 -R dotaikit/acm \
+  -p acm_0.1.0-pre.2_linux_amd64.tar.gz -p checksums.txt
 ```
 
-Then verify and install manually:
+Run this block from the directory containing both files. It also works with assets retained from an earlier download:
 
 ```sh
-grep 'acm_0.1.0_darwin_arm64.tar.gz$' checksums.txt > checksums.one
-shasum -a 256 -c checksums.one
-tar -xzf acm_0.1.0_darwin_arm64.tar.gz
-install -m 0755 acm_0.1.0_darwin_arm64/acm ~/.local/bin/acm
+(
+  set -eu
+  version=0.1.0-pre.2
+  platform=linux_amd64
+  release="acm_${version}_${platform}"
+  archive="$release.tar.gz"
+  acm_dir=${ACM_INSTALL_DIR:-"$HOME/.local/bin"}
+  awk -v name="$archive" '$2 == name { print; count++ } END { exit(count != 1) }' \
+    checksums.txt > checksums.one
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum -c checksums.one
+  else
+    shasum -a 256 -c checksums.one
+  fi
+  mkdir -p "$acm_dir"
+  stage=$(mktemp -d "$acm_dir/.acm-install.XXXXXXXX")
+  trap 'rm -rf "$stage"' EXIT
+  tar -xOzf "$archive" "$release/acm" > "$stage/acm"
+  chmod 0755 "$stage/acm"
+  staged_version=$("$stage/acm" version)
+  case "$staged_version" in
+    "acm $version"|"acm $version "*) ;;
+    *) printf 'Unexpected executable version: %s\n' "$staged_version" >&2; exit 1 ;;
+  esac
+  if [ -e "$acm_dir/acm" ]; then
+    test -f "$acm_dir/acm"
+    cp -p "$acm_dir/acm" "$stage/acm.old"
+    test ! -d "$acm_dir/acm.old"
+    mv -f "$stage/acm.old" "$acm_dir/acm.old"
+  fi
+  mv -f "$stage/acm" "$acm_dir/acm"
+  test "$("$acm_dir/acm" version)" = "$staged_version"
+  printf '%s\n' "$staged_version"
+)
 ```
 
 Use the matching archive for your platform:
@@ -143,6 +185,162 @@ Verify the installation:
 acm version
 acm doctor
 ```
+
+## Uninstall
+
+If you installed with Homebrew or Scoop, remove the binary with the same package manager.
+
+```sh
+brew uninstall acm
+```
+
+```powershell
+scoop uninstall acm
+```
+
+For a manual install on macOS or Linux, move the binary and any rollback copy out of the install directory. The same commands move acm's data directory for either a manual or package-manager install. That directory holds saved configs, backups, managed clients, and the shims in `~/.acm/bin` and `~/.acm/libexec`. Keep the moved directory private because it can contain credentials.
+
+```sh
+(
+  acm_dir=${ACM_INSTALL_DIR:-"$HOME/.local/bin"}
+  uninstall_backup=$(mktemp -d "$HOME/acm-uninstall.XXXXXXXX") || exit
+  printf 'Moving acm files to %s\n' "$uninstall_backup"
+  for path in "$acm_dir/acm" "$acm_dir/acm.old" "$HOME/.acm"; do
+    if [ -e "$path" ] || [ -L "$path" ]; then
+      mv "$path" "$uninstall_backup/" || exit
+    else
+      printf 'Skipped absent path %s\n' "$path"
+    fi
+  done
+)
+```
+
+Set `acm_dir` to the directory you installed into if you used a custom path. For a Windows manual install, move `acm.exe` from `%USERPROFILE%\.local\bin` or your custom install directory, and move `%USERPROFILE%\.acm` to a private backup location. For a Scoop install, move the data directory after uninstalling the package.
+
+If you added a line to your shell startup file for `~/.acm/bin`, remove that line. Remove the install directory from your shell or Windows user PATH if you added it solely for acm. Open a new terminal to pick up the PATH change. The client config directories `~/.codex`, `~/.claude`, `~/.gemini`, and `~/.grok` belong to the clients.
+
+On macOS or Linux, run `command -v acm` in the new terminal. It should print nothing. Run `command -v codex claude gemini grok npm` and confirm any results come from outside `~/.acm` and the former shim directory. On Windows, use `Get-Command acm -All` to check for remaining installations.
+
+## Rollback
+
+On macOS and Linux, `acm upgrade` leaves the previous executable as `acm.old` beside the new one. Verify its version, save the current executable, and install the older copy:
+
+```sh
+(
+  set -eu
+  acm_dir=${ACM_INSTALL_DIR:-"$HOME/.local/bin"}
+  candidate="$acm_dir/acm.old"
+  rollback_backup=$(mktemp -d "$HOME/acm-rollback.XXXXXXXX")
+  stage=$(mktemp -d "$acm_dir/.acm-rollback.XXXXXXXX")
+  trap 'rm -rf "$stage"' EXIT
+  cp -p "$candidate" "$stage/acm"
+  "$stage/acm" version
+  if [ -e "$acm_dir/acm" ]; then
+    test -f "$acm_dir/acm"
+    cp -p "$acm_dir/acm" "$rollback_backup/acm"
+  fi
+  mv -f "$stage/acm" "$acm_dir/acm"
+  "$acm_dir/acm" version
+  printf 'Saved the replaced executable in %s\n' "$rollback_backup"
+)
+```
+
+If you saved a separate copy, set `candidate` to its path. For a manual Windows install, keep a copy of the current `acm.exe` and put the saved executable in its place.
+
+If an upgrade was interrupted, look beside the installed executable for `.acm.upgrade-recovery`. Its `current` file is the executable that was active before the upgrade, and `previous` is the earlier `.old` when one existed. Inspect them with `version`, then move the recovery directory to a safe location before retrying. For a custom executable filename, replace `acm` in the directory name with that filename.
+
+For Homebrew, extract the older formula from the tap history, then install it from a local tap. Use a version present in that history and create the local tap once:
+
+```sh
+(
+  set -e
+  brew tap-new local/acm-rollback
+  brew extract --version=0.1.0 dotaikit/tap/acm local/acm-rollback
+  brew install --skip-link local/acm-rollback/acm@0.1.0
+  brew unlink acm
+  brew link --force acm@0.1.0 || { brew link acm; exit 1; }
+  acm version
+)
+```
+
+For Scoop, reset to an older version that remains installed:
+
+```powershell
+scoop reset acm@0.1.0
+acm version
+```
+
+If that version was cleaned up, save its published `scoop-acm.json` as `acm.json` first. Keep a state backup and the manifest for your current version, then run these commands from the directory containing the older manifest:
+
+```powershell
+scoop uninstall acm
+if ($LASTEXITCODE -ne 0) { throw "Scoop uninstall failed" }
+scoop install .\acm.json
+if ($LASTEXITCODE -ne 0) { throw "Install failed. Reinstall from the retained manifest to recover." }
+acm version
+```
+
+The Homebrew and Scoop rollback walkthroughs use offline command fixtures. The current round has no native package-manager walkthrough.
+
+Changing the binary leaves the state in `~/.acm` at its current format. An older binary may display different config status, fail to read newer state, or refresh shims to its own format.
+
+### Back up and restore state
+
+Before upgrading, exit acm and all four clients so the config files stay still during the backup. The state and client directories can contain credentials. Store the archive privately. On macOS or Linux:
+
+```sh
+(
+  set -eu
+  backup=$(mktemp -d "$HOME/acm-state.XXXXXXXX")
+  set --
+  for entry in .acm .codex .claude .gemini .grok; do
+    if [ -e "$HOME/$entry" ]; then set -- "$@" "$entry"; fi
+  done
+  test "$#" -gt 0
+  tar -cf "$backup/state.tar" -C "$HOME" "$@"
+  cd "$backup"
+  shasum -a 256 state.tar > state.sha256
+  shasum -a 256 -c state.sha256
+  printf 'Saved state in %s\n' "$backup"
+)
+```
+
+To restore, exit the clients and acm again, restore the matching executable as described above, and run this block from the saved backup directory. It verifies the archive and checks the staged extraction before moving any live directories. The backup and restore blocks assume the listed state directories are real directories. If you use a symlink for one, back up and restore its target separately.
+
+```sh
+(
+  set -eu
+  shasum -a 256 -c state.sha256
+  stage=$(mktemp -d "$HOME/acm-state-staging.XXXXXXXX")
+  swapping=no
+  trap 'if [ "$swapping" = no ]; then rm -rf "$stage"; fi' EXIT
+  tar -tf state.tar > "$stage/members"
+  awk -F / '
+    $1 !~ /^\.(acm|codex|claude|gemini|grok)$/ || /(^|\/)\.\.(\/|$)/ {exit 1}
+    END {if (NR == 0) exit 1}
+  ' "$stage/members"
+  mkdir "$stage/state"
+  tar -xf state.tar -C "$stage/state"
+  for entry in .acm .codex .claude .gemini .grok; do
+    if grep -Eq "^[.]${entry#.}(/|$)" "$stage/members"; then
+      test -d "$stage/state/$entry"
+      test ! -L "$stage/state/$entry"
+    fi
+  done
+  current=$(mktemp -d "$HOME/acm-state-before-restore.XXXXXXXX")
+  printf 'Moving current state to %s\n' "$current"
+  printf 'Restoring staged state from %s\n' "$stage/state"
+  swapping=yes
+  for entry in .acm .codex .claude .gemini .grok; do
+    if [ -e "$HOME/$entry" ]; then mv "$HOME/$entry" "$current/"; fi
+    if [ -d "$stage/state/$entry" ]; then mv "$stage/state/$entry" "$HOME/"; fi
+  done
+  swapping=no
+  acm version
+)
+```
+
+On Windows, with the clients and acm closed, copy `%USERPROFILE%\.acm` and the client config directories you use to a private backup directory. To restore, keep a separate copy of the current directories before copying the saved ones back. Verify the restored executable with `acm version`.
 
 ## Configs
 
@@ -348,7 +546,7 @@ Each read command with `--json` prints one JSON object on stdout, with no color 
 `acm upgrade --json` (`status` is `up-to-date`, `update available`, or `updated`; `asset` is empty when up to date, `executable` is set only when updated, `managed_by` and `upgrade_command` only for a package-managed install)
 
 ```json
-{"current": "0.1.0", "channel": "stable", "latest": "0.2.0", "status": "update available", "asset": "acm_0.2.0_linux_amd64.tar.gz", "managed_by": "", "upgrade_command": "", "executable": ""}
+{"current": "0.1.0", "channel": "stable", "latest": "0.2.0", "status": "update available", "asset": "acm_0.2.0_linux_amd64.tar.gz", "managed_by": "", "upgrade_command": "", "executable": "", "shims": ""}
 ```
 
 `acm client list --json`
@@ -461,13 +659,26 @@ git tag v0.1.0
 git push origin v0.1.0
 ```
 
-The release workflow runs `go test ./...`, builds Linux/macOS/Windows artifacts for amd64 and arm64, uploads archives to the GitHub Release, and generates:
+Use a tag such as `v0.1.0-pre.3` for a pre-release. The pre channel can select pre-releases. Stable installs and package managers receive formal releases.
+
+Before pushing a release tag, use the exact commit to build `Dockerfile.test` and run the local container measurement with `--network=none`:
+
+```sh
+docker build --network=none -f Dockerfile.test -t acm-switch-test .
+docker run --rm --network=none --entrypoint go acm-switch-test run ./internal/performance
+```
+
+Record the commit, host load, and the result. Publication requires a complete run that meets every target with other build, test, and disk-heavy work finished. If a run misses a target, record the miss and its diagnosed cause. A rerun counts after that cause has been addressed and the same release commit and targets are measured again. The workflow also logs an advisory measurement.
+
+The release workflow runs `go test ./...`, builds Linux/macOS/Windows artifacts for amd64 and arm64, and generates:
 
 - `checksums.txt`
 - `install.sh`
 - `install.ps1`
 - `acm.rb`
 - `scoop-acm.json`
+
+It uploads the full set to a draft and downloads it again to compare the inventory and bytes before publishing. A rerun leaves an existing published release alone. If an interrupted draft contains assets that differ from a rebuild, inspect the draft, remove the incomplete draft in GitHub without deleting the tag, and rerun the release job.
 
 For package-manager upgrades, create these repositories:
 
@@ -484,7 +695,7 @@ Optional repository variables can override the target repositories:
 - `HOMEBREW_TAP_REPO`, default `dotaikit/homebrew-tap`
 - `SCOOP_BUCKET_REPO`, default `dotaikit/scoop-bucket`
 
-When a tag is published, the workflow updates the tap and bucket after the GitHub Release is created. If either token is missing, that package-manager update is skipped without failing the release.
+For a formal tag, the workflow updates the tap and bucket after the GitHub release is published. If a token is missing, that package-manager update is skipped. To retry a failed package update, use **Actions → Release → Run workflow**, choose `homebrew` or `scoop` for `package`, and enter the formal `release_tag` currently marked **Latest** on GitHub. The retry downloads the corresponding manifest from that release. Check that the package repository contains the version you published.
 
 ## Updates
 
@@ -510,6 +721,10 @@ acm upgrade --yes
 ```
 
 The updater downloads the platform-specific release artifact from `dotaikit/acm`, verifies it against `checksums.txt`, extracts the `acm` binary, and replaces the currently running executable. macOS and Linux self-update are supported. On Windows, `acm upgrade --check` works, but self-update currently reports that manual download is required.
+
+With a terminal on stderr, a long download reports bytes received about every five seconds while data is arriving. The download stops after five seconds without progress or one hour across both files. The checksum file is limited to 1 MiB and the archive to 64 MiB. If the download fails, acm keeps the current executable.
+
+After installing, both text and JSON modes refresh the managed client shims. If the refresh fails, acm keeps the new executable, reports the failure, and exits 1. In JSON the install still has `"status":"updated"` and `shims` is `"refreshed"` or `"failed"`. On a check or any result without an installation, `shims` is empty. Run `acm client list` to retry the refresh.
 
 If `acm` detects that the running binary is managed by Homebrew or Scoop, it does not replace the binary itself. It prints the package-manager command instead:
 

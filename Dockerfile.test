@@ -13,6 +13,7 @@ COPY go.mod go.sum ./
 COPY vendor ./vendor
 COPY cmd ./cmd
 COPY internal ./internal
+COPY deploy ./deploy
 
 RUN chown -R acm:acm /src
 USER acm

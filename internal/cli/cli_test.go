@@ -125,7 +125,7 @@ func TestRunUpgradeRequiresConfirmation(t *testing.T) {
 
 func TestRunUpgradeYesInstallsUpdate(t *testing.T) {
 	var stdout, stderr bytes.Buffer
-	server := newCLIUpgradeServer(t, "0.2.0", []byte("new-binary"))
+	server := newCLIUpgradeServer(t, "0.2.0", []byte(fixtureNewExecutable))
 	defer server.Close()
 	executable := filepath.Join(t.TempDir(), "acm")
 	mustWriteFile(t, executable, "old-binary", 0o755)
@@ -146,7 +146,7 @@ func TestRunUpgradeYesInstallsUpdate(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read executable: %v", err)
 	}
-	if string(got) != "new-binary" {
+	if string(got) != fixtureNewExecutable {
 		t.Fatalf("executable = %q", string(got))
 	}
 	if !strings.Contains(stdout.String(), "updated acm to 0.2.0") {
@@ -185,9 +185,9 @@ func TestUpgradeChannelFlagDoesNotSave(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/repos/dotaikit/acm/releases":
-			fmt.Fprint(w, `[{"tag_name":"v0.1.0-pre.4","prerelease":true,"published_at":"2026-12-05T12:03:14Z","assets":[{"name":"acm_0.1.0-pre.4_linux_amd64.tar.gz","browser_download_url":"https://example.test/acm"},{"name":"checksums.txt","browser_download_url":"https://example.test/checksums.txt"}]},{"tag_name":"v0.1.20","prerelease":false,"published_at":"2026-07-10T06:24:10Z","assets":[]}]`)
+			fmt.Fprint(w, `[{"tag_name":"v0.1.0-pre.4","prerelease":true,"assets":[{"name":"acm_0.1.0-pre.4_linux_amd64.tar.gz","browser_download_url":"https://example.test/acm"},{"name":"checksums.txt","browser_download_url":"https://example.test/checksums.txt"}]}]`)
 		case "/repos/dotaikit/acm/releases/latest":
-			fmt.Fprint(w, `{"tag_name":"v0.1.20","prerelease":false,"published_at":"2026-07-10T06:24:10Z","assets":[{"name":"acm_0.1.20_linux_amd64.tar.gz","browser_download_url":"https://example.test/old"},{"name":"checksums.txt","browser_download_url":"https://example.test/checksums.txt"}]}`)
+			http.NotFound(w, r)
 		default:
 			http.NotFound(w, r)
 		}
@@ -466,7 +466,7 @@ func newCLIUpgradeServer(t *testing.T, version string, binary []byte) *httptest.
 	assetName := fmt.Sprintf("acm_%s_linux_amd64.tar.gz", version)
 
 	var server *httptest.Server
-	server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/repos/dotaikit/acm/releases/latest":
 			fmt.Fprintf(w, `{"tag_name":"v%s","prerelease":false,"assets":[{"name":"%s","browser_download_url":"%s/%s"},{"name":"checksums.txt","browser_download_url":"%s/checksums.txt"}]}`,

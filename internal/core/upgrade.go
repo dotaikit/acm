@@ -14,7 +14,9 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"runtime"
@@ -30,11 +32,14 @@ const (
 	upgradeQueryTimeout     = 10 * time.Second
 	upgradeQueryNotice      = time.Second
 	upgradeDownloadIdle     = 5 * time.Second
-	upgradeDownloadTimeout  = 30 * time.Second
+	upgradeDownloadNotice   = 5 * time.Second
+	// A full 64 MiB archive and 1 MiB checksum file take under 57 minutes at 20 KB/s.
+	upgradeDownloadTimeout  = time.Hour
 	upgradeChecksumLimit    = 1 << 20
 	upgradeArchiveLimit     = 64 << 20
 	upgradeBinaryLimit      = 64 << 20
 	upgradeExpandedTarLimit = 96 << 20
+	upgradeChannelLimit     = 4 << 10
 )
 
 var ErrSelfUpdateUnsupported = errors.New("self-update unsupported on this platform")
@@ -47,26 +52,29 @@ var ErrUpgradeQueryDeadline = fmt.Errorf("query deadline exceeded (%s)", upgrade
 var ErrUpgradeDownload = errors.New("download failed")
 var ErrUpgradeVerification = errors.New("verification failed")
 
-var errUpgradeDownloadDeadline = fmt.Errorf("download deadline exceeded (%s)", upgradeDownloadTimeout)
+var errUpgradeDownloadDeadline = errors.New("total download time limit exceeded")
 var errUpgradeBinarySize = fmt.Errorf("expanded binary exceeds %d MiB limit", upgradeBinaryLimit>>20)
 
 var releaseVersionPattern = regexp.MustCompile(`^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-pre\.([1-9][0-9]*))?$`)
 
 type UpgradeOptions struct {
-	APIBaseURL      string
-	Owner           string
-	Repo            string
-	Current         string
-	Channel         string
-	GOOS            string
-	GOARCH          string
-	Executable      string
-	TempDir         string
-	Client          *http.Client
-	SkipInstall     bool
-	AllowDowngrade  bool
-	QueryPending    func()
-	DownloadPending func(name string)
+	APIBaseURL       string
+	Owner            string
+	Repo             string
+	Current          string
+	Channel          string
+	GOOS             string
+	GOARCH           string
+	Executable       string
+	TempDir          string
+	Client           *http.Client
+	SkipInstall      bool
+	AllowDowngrade   bool
+	QueryPending     func()
+	DownloadPending  func(name string)
+	DownloadProgress func(name string, received int64)
+	DownloadTimeout  time.Duration
+	ProgressInterval time.Duration
 }
 
 type UpgradeResult struct {
@@ -83,6 +91,7 @@ type UpgradeResult struct {
 	Updated        bool
 	AlreadyLatest  bool
 	CheckOnly      bool
+	original       os.FileInfo
 }
 
 type PackageManagerInstall struct {
@@ -91,11 +100,10 @@ type PackageManagerInstall struct {
 }
 
 type releaseInfo struct {
-	TagName     string         `json:"tag_name"`
-	Draft       bool           `json:"draft"`
-	Prerelease  bool           `json:"prerelease"`
-	PublishedAt string         `json:"published_at"`
-	Assets      []releaseAsset `json:"assets"`
+	TagName    string         `json:"tag_name"`
+	Draft      bool           `json:"draft"`
+	Prerelease bool           `json:"prerelease"`
+	Assets     []releaseAsset `json:"assets"`
 }
 
 type releaseAsset struct {
@@ -117,6 +125,8 @@ func Upgrade(ctx context.Context, options UpgradeOptions) (UpgradeResult, error)
 }
 
 func queryUpgrade(ctx context.Context, options UpgradeOptions, checkOnly bool) (UpgradeResult, error) {
+	options.Executable = resolveExecutablePath(options.Executable)
+	original, _ := os.Stat(options.Executable)
 	ctx, cancel := context.WithTimeoutCause(ctx, upgradeQueryTimeout, ErrUpgradeQueryDeadline)
 	defer cancel()
 	if options.QueryPending != nil {
@@ -140,6 +150,7 @@ func queryUpgrade(ctx context.Context, options UpgradeOptions, checkOnly bool) (
 	if err != nil {
 		return UpgradeResult{}, upgradeQueryError(ctx, err)
 	}
+	result.original = original
 	return result, nil
 }
 
@@ -167,7 +178,8 @@ func InstallUpgrade(ctx context.Context, options UpgradeOptions, result UpgradeR
 		return result, nil
 	}
 
-	downloadCtx, cancelDownload := context.WithTimeoutCause(ctx, upgradeDownloadTimeout, errUpgradeDownloadDeadline)
+	deadline := fmt.Errorf("%w (%s)", errUpgradeDownloadDeadline, options.DownloadTimeout)
+	downloadCtx, cancelDownload := context.WithTimeoutCause(ctx, options.DownloadTimeout, deadline)
 	defer cancelDownload()
 	var checksums bytes.Buffer
 	err := downloadUpgradeAsset(downloadCtx, options, &checksums, result.ChecksumURL, "checksums.txt", upgradeChecksumLimit)
@@ -203,15 +215,15 @@ func InstallUpgrade(ctx context.Context, options UpgradeOptions, result UpgradeR
 		}
 		return UpgradeResult{}, fmt.Errorf("%w: invalid release archive", ErrUpgradeVerification)
 	}
-	executable := resolveExecutablePath(result.Executable)
-	if executable == "" {
-		return UpgradeResult{}, ErrUpgradeInstall
+	if result.original == nil || !result.original.Mode().IsRegular() {
+		return UpgradeResult{}, fmt.Errorf("%w: current executable is unavailable", ErrUpgradeInstall)
 	}
-	result.Executable = executable
-	if err := replaceExecutable(executable, binary); err != nil {
-		return UpgradeResult{}, ErrUpgradeInstall
+	err = replaceExecutable(ctx, result.Executable, binary, result.LatestVersion, result.original)
+	var backupErr *upgradeBackupError
+	result.Updated = err == nil || errors.As(err, &backupErr)
+	if err != nil {
+		return result, fmt.Errorf("%w: %w", ErrUpgradeInstall, err)
 	}
-	result.Updated = true
 	return result, nil
 }
 
@@ -236,6 +248,12 @@ func (options UpgradeOptions) withDefaults() UpgradeOptions {
 	}
 	if options.Client == nil {
 		options.Client = &http.Client{}
+	}
+	if options.DownloadTimeout <= 0 {
+		options.DownloadTimeout = upgradeDownloadTimeout
+	}
+	if options.ProgressInterval <= 0 {
+		options.ProgressInterval = upgradeDownloadNotice
 	}
 	if options.Channel == "stable" {
 		options.Channel = ""
@@ -272,16 +290,17 @@ func resolveUpgradeRelease(ctx context.Context, options UpgradeOptions) (release
 	if err := options.validateChannel(); err != nil {
 		return releaseInfo{}, false, err
 	}
-	releases, err := listReleases(ctx, options)
-	if err != nil {
-		return releaseInfo{}, false, err
-	}
 	var release releaseInfo
+	var err error
 	if options.Channel == "pre" {
+		releases, listErr := listReleases(ctx, options)
+		if listErr != nil {
+			return releaseInfo{}, false, listErr
+		}
 		release, err = selectPreChannelRelease(releases)
 	} else {
 		release, err = fetchLatestRelease(ctx, options)
-		if err == nil && !formalCandidate(release, preEpoch(releases)) {
+		if err == nil && !validStableRelease(release) {
 			err = ErrNoStableRelease
 		}
 	}
@@ -315,10 +334,9 @@ func listReleases(ctx context.Context, options UpgradeOptions) ([]releaseInfo, e
 }
 
 func selectPreChannelRelease(releases []releaseInfo) (releaseInfo, error) {
-	epoch := preEpoch(releases)
 	var best *releaseInfo
 	for i := range releases {
-		if !preChannelCandidate(releases[i], epoch) {
+		if !validPreRelease(releases[i]) && !validStableRelease(releases[i]) {
 			continue
 		}
 		if best == nil {
@@ -337,36 +355,6 @@ func selectPreChannelRelease(releases []releaseInfo) (releaseInfo, error) {
 		return releaseInfo{}, errors.New("no release available in the pre-release channel")
 	}
 	return *best, nil
-}
-
-func preEpoch(releases []releaseInfo) string {
-	epoch := ""
-	for _, release := range releases {
-		if !validPreRelease(release) || release.PublishedAt == "" {
-			continue
-		}
-		if epoch == "" || release.PublishedAt < epoch {
-			epoch = release.PublishedAt
-		}
-	}
-	return epoch
-}
-
-func preChannelCandidate(release releaseInfo, epoch string) bool {
-	if validPreRelease(release) {
-		return true
-	}
-	return formalCandidate(release, epoch)
-}
-
-func formalCandidate(release releaseInfo, epoch string) bool {
-	if !validStableRelease(release) {
-		return false
-	}
-	if epoch == "" {
-		return true
-	}
-	return release.PublishedAt != "" && release.PublishedAt >= epoch
 }
 
 func validPreRelease(release releaseInfo) bool {
@@ -422,6 +410,10 @@ func fetchLatestRelease(ctx context.Context, options UpgradeOptions) (releaseInf
 	url := strings.TrimRight(options.APIBaseURL, "/") + "/repos/" + options.Owner + "/" + options.Repo + "/releases/latest"
 	var release releaseInfo
 	if err := getJSON(ctx, options.Client, url, &release); err != nil {
+		var responseErr *upgradeHTTPError
+		if errors.As(err, &responseErr) && responseErr.status == http.StatusNotFound {
+			return releaseInfo{}, ErrNoStableRelease
+		}
 		return releaseInfo{}, fmt.Errorf("fetch latest release: %w", err)
 	}
 	if release.TagName == "" {
@@ -484,13 +476,18 @@ func ReadUpdateChannel(home string) (string, error) {
 	if home == "" {
 		return "", nil
 	}
-	data, err := os.ReadFile(filepath.Join(home, ".acm", "update.json"))
+	path := filepath.Join(home, ".acm", "update.json")
+	info, err := os.Lstat(path)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return "", nil
 		}
 		return "", ErrUpgradeChannel
 	}
+	if !info.Mode().IsRegular() || info.Size() > upgradeChannelLimit {
+		return "", ErrUpgradeChannel
+	}
+	data := readNoticeFile(path, upgradeChannelLimit)
 	var settings struct {
 		Channel string `json:"channel"`
 	}
@@ -537,7 +534,7 @@ func buildUpgradeResult(options UpgradeOptions, release releaseInfo, checkOnly b
 	if err != nil {
 		return UpgradeResult{}, err
 	}
-	executable := resolveExecutablePath(options.Executable)
+	executable := options.Executable
 	managedInstall := DetectPackageManagerInstall(executable)
 	return UpgradeResult{
 		CurrentVersion: normalizeVersion(options.Current),
@@ -608,6 +605,9 @@ func findAssetURL(release releaseInfo, name string) (string, error) {
 			if asset.BrowserDownloadURL == "" {
 				return "", fmt.Errorf("asset %s has no download URL", name)
 			}
+			if !isHTTPSAssetURL(asset.BrowserDownloadURL) {
+				return "", errUpgradeAssetHTTPS
+			}
 			return asset.BrowserDownloadURL, nil
 		}
 	}
@@ -615,6 +615,12 @@ func findAssetURL(release releaseInfo, name string) (string, error) {
 }
 
 var errUpgradeDownloadIdle = fmt.Errorf("no download progress for %s", upgradeDownloadIdle)
+var errUpgradeAssetHTTPS = errors.New("release asset downloads require HTTPS")
+
+func isHTTPSAssetURL(raw string) bool {
+	parsed, err := url.Parse(raw)
+	return err == nil && parsed.Scheme == "https" && parsed.Hostname() != "" && parsed.User == nil
+}
 
 func downloadUpgradeAsset(ctx context.Context, options UpgradeOptions, dest io.Writer, url, name string, limit int64) error {
 	if options.DownloadPending != nil {
@@ -648,9 +654,17 @@ func downloadUpgradeAsset(ctx context.Context, options UpgradeOptions, dest io.W
 			return sizeError
 		}
 		progress.advance()
-		body := progressReader{Reader: response.Body, progress: progress}
+		report, stopReporting := upgradeProgressReporter(options.DownloadProgress, name)
+		defer stopReporting()
+		body := progressReader{
+			Reader:     response.Body,
+			progress:   progress,
+			report:     report,
+			nextReport: time.Now().Add(options.ProgressInterval),
+			interval:   options.ProgressInterval,
+		}
 		var written int64
-		written, err = io.Copy(dest, io.LimitReader(body, limit+1))
+		written, err = io.Copy(dest, io.LimitReader(&body, limit+1))
 		if written > limit {
 			return sizeError
 		}
@@ -662,22 +676,39 @@ func downloadUpgradeAsset(ctx context.Context, options UpgradeOptions, dest io.W
 		}
 		err = safeUpgradeNetworkError(ctx, err)
 	}
-	switch cause := context.Cause(ctx); cause {
-	case errUpgradeDownloadIdle, errUpgradeDownloadDeadline:
+	if cause := context.Cause(ctx); cause == errUpgradeDownloadIdle || errors.Is(cause, errUpgradeDownloadDeadline) {
 		return cause
-	default:
-		return err
 	}
+	return err
 }
 
-func startUpgradeDownload(ctx context.Context, client *http.Client, url string) (*http.Response, error) {
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+func startUpgradeDownload(ctx context.Context, client *http.Client, assetURL string) (*http.Response, error) {
+	if !isHTTPSAssetURL(assetURL) {
+		return nil, errUpgradeAssetHTTPS
+	}
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, assetURL, nil)
 	if err != nil {
 		return nil, errors.New("invalid request")
 	}
 	request.Header.Set("User-Agent", "acm")
-	response, err := client.Do(request)
+	assetClient := *client
+	assetClient.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		if !isHTTPSAssetURL(req.URL.String()) {
+			return errUpgradeAssetHTTPS
+		}
+		if client.CheckRedirect != nil {
+			return client.CheckRedirect(req, via)
+		}
+		if len(via) >= 10 {
+			return errors.New("too many asset redirects")
+		}
+		return nil
+	}
+	response, err := assetClient.Do(request)
 	if err != nil {
+		if errors.Is(err, errUpgradeAssetHTTPS) {
+			return nil, errUpgradeAssetHTTPS
+		}
 		return nil, safeUpgradeNetworkError(ctx, err)
 	}
 	if response.StatusCode != http.StatusOK {
@@ -708,15 +739,44 @@ func (p *downloadProgress) stop() {
 
 type progressReader struct {
 	io.Reader
-	progress *downloadProgress
+	progress   *downloadProgress
+	report     func(received int64)
+	received   int64
+	nextReport time.Time
+	interval   time.Duration
 }
 
-func (r progressReader) Read(p []byte) (int, error) {
+func (r *progressReader) Read(p []byte) (int, error) {
 	n, err := r.Reader.Read(p)
 	if n > 0 {
 		r.progress.advance()
+		r.received += int64(n)
+		if r.report != nil && !time.Now().Before(r.nextReport) {
+			r.report(r.received)
+			r.nextReport = time.Now().Add(r.interval)
+		}
 	}
 	return n, err
+}
+
+// Keep at most one pending notice. A caller that blocks its callback can
+// delay its own notices, but cannot delay a read, an idle timeout, or exit.
+func upgradeProgressReporter(callback func(string, int64), name string) (func(int64), func()) {
+	if callback == nil {
+		return nil, func() {}
+	}
+	notices := make(chan int64, 1)
+	go func() {
+		for received := range notices {
+			callback(name, received)
+		}
+	}()
+	return func(received int64) {
+		select {
+		case notices <- received:
+		default:
+		}
+	}, func() { close(notices) }
 }
 
 func checksumFor(content []byte, assetName string) (string, error) {
@@ -805,34 +865,120 @@ func readUpgradeBinary(reader io.Reader) ([]byte, error) {
 	return binary, err
 }
 
-func replaceExecutable(path string, content []byte) error {
+type upgradeReplacement struct {
+	stage    func(dir string, content []byte) (string, error)
+	validate func(ctx context.Context, executable, version string) error
+	link     func(oldPath, newPath string) error
+	rename   func(oldPath, newPath string) error
+}
+
+type upgradeBackupError struct{ recoveryDir string }
+
+func (e *upgradeBackupError) Error() string {
+	return fmt.Sprintf("the new executable is installed, but .old could not be updated. The previous executable is saved as 'current' in %q", e.recoveryDir)
+}
+
+func replaceExecutable(ctx context.Context, path string, content []byte, version string, original os.FileInfo) error {
+	ops := upgradeReplacement{stageUpgradeExecutable, validateUpgradeExecutable, os.Link, os.Rename}
+	return ops.replace(ctx, path, content, version, original)
+}
+
+func (ops upgradeReplacement) replace(ctx context.Context, path string, content []byte, version string, original os.FileInfo) error {
 	dir := filepath.Dir(path)
-	temp, err := os.CreateTemp(dir, ".acm-upgrade-*")
+	lock, acquired, err := tryLockFile(filepath.Join(dir, "."+filepath.Base(path)+".upgrade.lock"))
 	if err != nil {
-		return err
+		return errors.New("could not open the upgrade lock")
 	}
-	tempPath := temp.Name()
-	defer os.Remove(tempPath)
-	if _, err := temp.Write(content); err != nil {
-		_ = temp.Close()
-		return err
+	if !acquired {
+		return errors.New("another upgrade holds the install lock; retry after it finishes")
 	}
-	if err := temp.Chmod(0o755); err != nil {
-		_ = temp.Close()
-		return err
-	}
-	if err := temp.Close(); err != nil {
-		return err
+	defer lock.Close()
+	current, err := os.Stat(path)
+	if err != nil || !os.SameFile(current, original) || current.Size() != original.Size() ||
+		!current.ModTime().Equal(original.ModTime()) {
+		return errors.New("the executable changed after the upgrade started; run 'acm upgrade --check' again")
 	}
 
-	backup := path + ".old"
-	_ = os.Remove(backup)
-	if err := os.Rename(path, backup); err != nil {
-		return err
+	staged, err := ops.stage(dir, content)
+	if err != nil {
+		return errors.New("could not stage the new executable; current executable kept")
 	}
-	if err := os.Rename(tempPath, path); err != nil {
-		_ = os.Rename(backup, path)
-		return err
+	defer os.Remove(staged)
+	if err := ops.validate(ctx, staged, version); err != nil {
+		return fmt.Errorf("%w; current executable kept", err)
+	}
+
+	recoveryDir := filepath.Join(dir, "."+filepath.Base(path)+".upgrade-recovery")
+	if err := os.Mkdir(recoveryDir, 0o700); err != nil {
+		if errors.Is(err, os.ErrExist) {
+			return fmt.Errorf("inspect and move the interrupted upgrade's recovery directory %q before retrying; current executable kept", recoveryDir)
+		}
+		return fmt.Errorf("could not create the recovery directory %q; current executable kept", recoveryDir)
+	}
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.RemoveAll(recoveryDir)
+		}
+	}()
+	backup := path + ".old"
+	previous := filepath.Join(recoveryDir, "previous")
+	if info, err := os.Lstat(backup); err == nil {
+		if !info.Mode().IsRegular() || ops.link(backup, previous) != nil {
+			return errors.New("could not preserve the existing rollback copy; current executable kept")
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return errors.New("could not inspect the existing rollback copy; current executable kept")
+	}
+
+	nextBackup := filepath.Join(recoveryDir, "current")
+	if err := ops.link(path, nextBackup); err != nil {
+		return errors.New("could not link the current executable for rollback; current executable kept")
+	}
+	if err := ops.rename(staged, path); err != nil {
+		return errors.New("could not replace the executable; current executable and .old kept")
+	}
+	if err := ops.rename(nextBackup, backup); err != nil {
+		cleanup = false
+		return &upgradeBackupError{recoveryDir: recoveryDir}
+	}
+	return nil
+}
+
+func stageUpgradeExecutable(dir string, content []byte) (string, error) {
+	temp, err := os.CreateTemp(dir, ".acm-upgrade-*")
+	if err != nil {
+		return "", err
+	}
+	_, err = temp.Write(content)
+	if err == nil {
+		err = temp.Chmod(0o755)
+	}
+	if err == nil {
+		err = temp.Sync()
+	}
+	if closeErr := temp.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		_ = os.Remove(temp.Name())
+		return "", err
+	}
+	return temp.Name(), nil
+}
+
+func validateUpgradeExecutable(ctx context.Context, executable, version string) error {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	command := exec.CommandContext(ctx, executable, "version")
+	command.WaitDelay = 100 * time.Millisecond
+	output, err := command.Output()
+	if err != nil {
+		return errors.New("the new executable could not run 'version'")
+	}
+	fields := strings.Fields(string(output))
+	if len(fields) < 2 || fields[0] != "acm" || fields[1] != version {
+		return errors.New("the new executable reported an unexpected version")
 	}
 	return nil
 }

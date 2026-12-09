@@ -48,6 +48,7 @@ type upgradeJSON struct {
 	ManagedBy      string `json:"managed_by"`
 	UpgradeCommand string `json:"upgrade_command"`
 	Executable     string `json:"executable"`
+	Shims          string `json:"shims"`
 }
 
 func upgradeToJSON(result core.UpgradeResult, status string) upgradeJSON {
