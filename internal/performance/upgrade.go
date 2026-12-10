@@ -95,7 +95,7 @@ func measureUpgrade(acm cli, root, versionText, version string) {
 	defer closeServer()
 
 	measure("upgrade check", budget{p95: time.Second}, func() time.Duration {
-		return acm.run("upgrade check", "", env, 0, []string{"latest: " + version, "status: update available"}, "upgrade", "--check")
+		return acm.run("upgrade check", "", env, 0, []string{"latest:   " + version, "status:   update available"}, "upgrade", "--check")
 	})
 	before := treeDigest(root)
 	assertFailure := func(result commandResult, label string, want ...string) {
@@ -143,7 +143,7 @@ func measureUpgrade(acm cli, root, versionText, version string) {
 		assertFailure(result, label, probe.message, retryHint)
 		noticeCount := strings.Count(result.stderr, "checking the published version")
 		if result.first <= 0 || probe.arg == "--check" && (noticeCount != 1 || result.first < time.Second) ||
-			probe.arg == "--yes" && (noticeCount != 0 || !strings.Contains(result.stdout, "status: update available")) {
+			probe.arg == "--yes" && (noticeCount != 0 || !strings.Contains(result.stderr, "acm: installing ") || result.stdout != "") {
 			panic(label + ": unexpected first output")
 		}
 		if result.duration < probe.minTotal {

@@ -186,7 +186,7 @@ func updateOneSchema(home, id string, runtime SchemaRuntime) (string, error) {
 		source = builtinSource(id)
 	}
 	if source.Kind == "file" {
-		return id + "\tfile", nil
+		return fmt.Sprintf("Kept the imported %s schema.", id), nil
 	}
 	if source.Kind == "" {
 		return "", fmt.Errorf("%s: no schema source is set", id)
@@ -214,7 +214,7 @@ func updateOneSchema(home, id string, runtime SchemaRuntime) (string, error) {
 	if err := writeSchemaSource(home, id, source); err != nil {
 		return "", err
 	}
-	return fmt.Sprintf("%s\t%s", id, version), nil
+	return fmt.Sprintf("Updated the %s schema to %s.", id, version), nil
 }
 
 func fetchSchema(source SchemaSource, runtime SchemaRuntime) ([]byte, string, error) {
@@ -257,11 +257,29 @@ func ValidateSchemaSourceURL(location string) error {
 		host := u.Hostname()
 		ip, _ := netip.ParseAddr(host)
 		loopback := strings.EqualFold(strings.TrimSuffix(host, "."), "localhost") || ip.Unmap().IsLoopback()
-		if !loopback || u.User != nil || u.RawQuery != "" || u.ForceQuery || strings.Contains(location, "#") {
-			return errors.New("schema sources require HTTPS except for loopback HTTP without URL credentials")
+		if !loopback || u.User != nil || u.RawQuery != "" || u.ForceQuery || strings.Contains(location, "#") || !publicSchemaPath(u.EscapedPath()) {
+			return errors.New("schema sources require HTTPS except for loopback HTTP with a plain API path or filename and no URL credentials")
 		}
 	}
 	return nil
+}
+
+func publicSchemaPath(path string) bool {
+	segments := strings.Split(path, "/")
+	for i, escaped := range segments {
+		segment, err := url.PathUnescape(escaped)
+		if err == nil && publicAPIPathSegment(segment) {
+			continue
+		}
+		base, extension, hasExtension := strings.Cut(segment, ".")
+		if err != nil || i != len(segments)-1 || !hasExtension || base == "" || extension == "" ||
+			strings.Contains(segment, "..") || strings.IndexFunc(segment, func(r rune) bool {
+			return !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || strings.ContainsRune("._-", r))
+		}) >= 0 {
+			return false
+		}
+	}
+	return true
 }
 
 func builtinSource(id string) SchemaSource {

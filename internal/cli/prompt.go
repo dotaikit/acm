@@ -14,6 +14,7 @@ import (
 // Prompts, menus, and the cancellation line go to stderr.
 
 const cancelledLine = "Cancelled. Nothing was changed."
+const cancelledStatus = -1
 
 // canPrompt reports whether stdin and stderr are both terminals.
 func canPrompt(options Options, stderr io.Writer) bool {
@@ -31,7 +32,7 @@ func canPrompt(options Options, stderr io.Writer) bool {
 // ask prints the question on stderr and returns the answer, lower case and
 // trimmed. A read error or end of input is an empty answer, which cancels.
 func ask(options Options, stderr io.Writer, question, choices string) string {
-	fmt.Fprintf(stderr, "%s [%s] ", question, choices)
+	fmt.Fprintf(stderr, "%s [%s] ", publicText(question), choices)
 	line, err := readPromptLine(options.Stdin)
 	if err != nil {
 		fmt.Fprintln(stderr)
@@ -57,7 +58,7 @@ func needAnswer(stderr io.Writer, what, flags string) int {
 // the exit code is 1 so scripts can tell it did not take effect.
 func cancelled(stderr io.Writer) int {
 	fmt.Fprintln(stderr, cancelledLine)
-	return 1
+	return cancelledStatus
 }
 
 func readPromptLine(r io.Reader) (string, error) {

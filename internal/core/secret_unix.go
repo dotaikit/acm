@@ -5,6 +5,8 @@ package core
 import (
 	"io"
 	"os"
+	"os/signal"
+	"sync"
 	"syscall"
 )
 
@@ -24,9 +26,31 @@ func readHiddenFile(file *os.File) (string, error) {
 	}
 	hidden := *saved
 	hidden.Lflag &^= syscall.ECHO
+	interrupted := make(chan os.Signal, 1)
+	signal.Notify(interrupted, syscall.SIGINT, syscall.SIGTERM)
 	if err := setTermios(fd, &hidden); err != nil {
+		signal.Stop(interrupted)
 		return "", err
 	}
-	defer func() { _ = setTermios(fd, saved) }()
+	restore := sync.OnceFunc(func() { _ = setTermios(fd, saved) })
+	done := make(chan struct{})
+	finished := make(chan struct{})
+	go func() {
+		defer close(finished)
+		select {
+		case <-done:
+			return
+		case sig := <-interrupted:
+			restore()
+			signal.Reset(sig)
+			_ = syscall.Kill(os.Getpid(), sig.(syscall.Signal))
+		}
+	}()
+	defer func() {
+		restore()
+		signal.Stop(interrupted)
+		close(done)
+		<-finished
+	}()
 	return readPlainLine(file)
 }

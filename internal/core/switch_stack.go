@@ -225,6 +225,17 @@ func loadStackState(home, client string) (stackState, error) {
 	return state, nil
 }
 
+func (state *stackState) UnmarshalJSON(data []byte) error {
+	type record stackState
+	var decoded record
+	if err := json.Unmarshal(data, &decoded); err != nil {
+		return err
+	}
+	normalizeEnvPositions(decoded.EnvLines)
+	*state = stackState(decoded)
+	return nil
+}
+
 // Older stacks recorded each TOML table as one entry. If the overlay
 // introduced a key absent from the old covered table, it must still be removed
 // when the stack is popped.
@@ -523,6 +534,9 @@ func stackSwitch(home string, spec switchClientSpec, config SwitchConfig) (strin
 		if err := stackSyncConfig(home, spec, config, &state); err != nil {
 			return "", err
 		}
+		if err := repairSwitchCredentialModes(spec, filepath.Join(home, spec.liveDir)); err != nil {
+			return "", err
+		}
 		return "Already on " + config.Name + ".", nil
 	}
 	if state.Name != "" {
@@ -774,6 +788,9 @@ func stackPush(home string, spec switchClientSpec, config SwitchConfig, state st
 		}
 		return "", err
 	}
+	if err := repairSwitchCredentialModes(spec, liveDir); err != nil {
+		return "", pendingStackRecovery(spec.id, err)
+	}
 	fresh, err := stackLive(home, spec, custom)
 	if err != nil {
 		return "", err
@@ -823,6 +840,23 @@ func writeStackLiveFiles(spec switchClientSpec, liveDir string, projected map[st
 	}
 	err := replaceStackLiveFiles(spec, liveDir, projected, name)
 	return errors.Join(err, syncSwitchParent(filepath.Join(liveDir, spec.files[0])))
+}
+
+func repairSwitchCredentialModes(spec switchClientSpec, liveDir string) error {
+	for _, file := range spec.files {
+		path := filepath.Join(liveDir, file)
+		if !clientFileNeedsModeRepair(path) {
+			continue
+		}
+		data, err := readAccountFile(path, false)
+		if err != nil {
+			return err
+		}
+		if err := writeClientFile(path, data); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func replaceStackLiveFiles(spec switchClientSpec, liveDir string, projected map[string][]byte, name string) error {
@@ -919,12 +953,21 @@ func stackBytesHash(data []byte) string {
 }
 
 func writeStackJournal(home, client string, journal stackJournal) error {
-	dir := filepath.Join(switchAppliedDir(home, client), stackJournalDir)
+	dir := switchAppliedDir(home, client)
 	data, err := json.MarshalIndent(journal, "", "  ")
 	if err != nil {
 		return err
 	}
-	return writeAcmFile(home, dir+".json", append(data, '\n'), 0o600)
+	if err := makeAcmDir(home, dir); err != nil {
+		return err
+	}
+	// A prior attempt may have created these directories without syncing
+	// their entries. Make the hierarchy durable before publishing the
+	// journal that protects the live writes.
+	if err := syncSwitchDirChain(home, filepath.Dir(dir)); err != nil {
+		return err
+	}
+	return writeFileAtomic(filepath.Join(dir, stackJournalDir+".json"), append(data, '\n'), 0o600)
 }
 
 func removeStackJournal(home, client string) error {
@@ -1077,6 +1120,13 @@ func stackAdoptLegacy(home string, spec switchClientSpec) error {
 	if err != nil {
 		return err
 	}
+	dir := switchAppliedDir(home, spec.id)
+	if err := makeAcmDir(home, dir); err != nil {
+		return err
+	}
+	if err := syncSwitchDirChain(home, filepath.Dir(dir)); err != nil {
+		return err
+	}
 	return saveStackState(home, spec.id, state)
 }
 
@@ -1151,6 +1201,9 @@ func settleStackJournal(home string, spec switchClientSpec) error {
 	if err != nil {
 		return err
 	}
+	if err := syncSwitchDirChain(home, switchAppliedDir(home, spec.id)); err != nil {
+		return pendingStackRecovery(spec.id, err)
+	}
 	if journal.Remove != "" {
 		return recoverStackRemoval(home, spec, journal)
 	}
@@ -1194,7 +1247,7 @@ func settleStackJournal(home string, spec switchClientSpec) error {
 			if err != nil {
 				return err
 			}
-			if len(data) != 0 && got == stackBytesHash(data) {
+			if len(data) != 0 && got == stackBytesHash(data) && !clientFileNeedsModeRepair(path) {
 				continue
 			}
 			if err := refuseGrokRunning(home, spec); err != nil {
@@ -1205,6 +1258,9 @@ func settleStackJournal(home string, spec switchClientSpec) error {
 			}
 		}
 		if err := syncStackFileParents(journal.Files); err != nil {
+			return pendingStackRecovery(spec.id, err)
+		}
+		if err := repairSwitchCredentialModes(spec, filepath.Join(home, spec.liveDir)); err != nil {
 			return pendingStackRecovery(spec.id, err)
 		}
 		fresh, err := stackLive(home, spec, journal.Next.customSet())
@@ -1283,8 +1339,13 @@ func stackJournalEnvError(home string, spec switchClientSpec, journal stackJourn
 		}
 		if err := validateProjectedEnv(path, []byte(data), custom); err != nil {
 			journalPath := filepath.Join(switchAppliedDir(home, spec.id), stackJournalDir+".json")
-			return fail(1, "recovery would publish an unsafe .env: "+err.Error(),
-				"The live files and saved config were kept", "Move "+journalPath+" aside to stop this recovery and keep the live files")
+			var detail *SwitchFailure
+			reason := err.Error()
+			if errors.As(err, &detail) {
+				reason, _, _ = strings.Cut(detail.Text, ". Nothing was changed")
+			}
+			return fail(1, "recovery would publish an unsafe .env ("+reason+")",
+				"The live files and saved config were kept", "Move "+journalPath+" aside to stop automatic recovery, then review the live files and saved config before switching again")
 		}
 	}
 	return nil

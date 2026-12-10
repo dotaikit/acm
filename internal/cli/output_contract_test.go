@@ -187,12 +187,12 @@ func TestDoctorExitCodeFollowsErrorRows(t *testing.T) {
 		code := RunWithOptions([]string{"doctor"}, &stdout, &stderr, Options{Home: home})
 		return code, stdout.String()
 	}
-	if code, out := run(); code != 0 || !strings.Contains(out, "missing\tcodex config") {
+	if code, out := run(); code != 0 || !strings.Contains(out, "codex config:   missing") {
 		t.Fatalf("missing paths = %d %q", code, out)
 	}
 	// A file where a directory belongs is an error row.
 	mustWriteFile(t, filepath.Join(home, ".codex"), "not a directory\n", 0o600)
-	if code, out := run(); code != 1 || !strings.Contains(out, "error\tcodex config") {
+	if code, out := run(); code != 1 || !strings.Contains(out, "codex config:   error") {
 		t.Fatalf("error row = %d %q", code, out)
 	}
 	var stdout, stderr bytes.Buffer
@@ -232,7 +232,7 @@ func TestClientMigratePromptsAndFlags(t *testing.T) {
 	t.Run("terminal cancel", func(t *testing.T) {
 		home := setup(t)
 		code, stdout, stderr := run(home, true, "n\n")
-		if code != 1 || stdout != "" || !strings.Contains(stderr, "This saves the live files as claude/live. The live files do not change. Continue? [y/N] ") || !strings.HasSuffix(stderr, cancelledLine+"\n") {
+		if code != 0 || stdout != "" || !strings.Contains(stderr, "This saves the live files as claude/live. The live files do not change. Continue? [y/N] ") || !strings.HasSuffix(stderr, cancelledLine+"\n") {
 			t.Fatalf("cancel = %d %q %q", code, stdout, stderr)
 		}
 		if _, err := os.Stat(livePath(home)); !os.IsNotExist(err) {
@@ -242,7 +242,7 @@ func TestClientMigratePromptsAndFlags(t *testing.T) {
 	t.Run("terminal yes", func(t *testing.T) {
 		home := setup(t)
 		code, stdout, stderr := run(home, true, "y\n")
-		if code != 0 || !strings.Contains(stdout, "claude  saved  live\n") || strings.Contains(stdout, "[y/N]") || !strings.Contains(stderr, "acm: hint: ") {
+		if code != 0 || !strings.Contains(stdout, "claude  saved          live\n") || strings.Contains(stdout, "[y/N]") || !strings.Contains(stderr, "acm: hint: ") {
 			t.Fatalf("yes = %d %q %q", code, stdout, stderr)
 		}
 		assertRegularFile(t, livePath(home), "{\"model\":\"live\"}\n")
@@ -250,7 +250,7 @@ func TestClientMigratePromptsAndFlags(t *testing.T) {
 	t.Run("flag yes", func(t *testing.T) {
 		home := setup(t)
 		code, stdout, stderr := run(home, false, "", "--yes")
-		if code != 0 || !strings.Contains(stdout, "claude  saved  live\n") || strings.Contains(stderr, "[y/N]") {
+		if code != 0 || !strings.Contains(stdout, "claude  saved          live\n") || strings.Contains(stderr, "[y/N]") {
 			t.Fatalf("--yes = %d %q %q", code, stdout, stderr)
 		}
 		assertRegularFile(t, livePath(home), "{\"model\":\"live\"}\n")
@@ -262,7 +262,7 @@ func TestClientMigratePromptsAndFlags(t *testing.T) {
 			t.Fatalf("use = %d %q", code, stderr.String())
 		}
 		code, out, errText := run(home, false, "")
-		if code != 0 || !strings.Contains(out, "claude  saved  a\n") || strings.Contains(errText, "[y/N]") {
+		if code != 0 || !strings.Contains(out, "claude  saved          a\n") || strings.Contains(errText, "[y/N]") {
 			t.Fatalf("clean = %d %q %q", code, out, errText)
 		}
 		if _, err := os.Stat(livePath(home)); !os.IsNotExist(err) {
@@ -302,14 +302,14 @@ func TestRemoveCurrentConfigNamesBackupDirectory(t *testing.T) {
 		return code, stdout.String(), stderr.String()
 	}
 	code, out, errText := run("\n")
-	if code != 1 || out != "" || !strings.Contains(errText, "claude/relay is the current config.") || !strings.Contains(errText, "moves the config to "+removed) || !strings.Contains(errText, "-removed. Continue? [y/N] ") || !strings.HasSuffix(errText, cancelledLine+"\n") {
+	if code != 0 || out != "" || !strings.Contains(errText, "claude/relay is the current config.") || !strings.Contains(errText, "moves the config to "+removed) || !strings.Contains(errText, "-removed. Continue? [y/N] ") || !strings.HasSuffix(errText, cancelledLine+"\n") {
 		t.Fatalf("cancel = %d %q %q", code, out, errText)
 	}
 	if _, err := os.Stat(filepath.Join(home, ".acm", "configs", "claude", "relay")); err != nil {
 		t.Fatal("cancelled remove moved the config")
 	}
 	code, out, errText = run("y\n")
-	if code != 0 || !strings.HasPrefix(out, "removed claude/relay. The config is kept in "+removed) || strings.Contains(out, "[y/N]") {
+	if code != 0 || !strings.HasPrefix(out, "Removed claude/relay. The config is kept in "+removed) || strings.Contains(out, "[y/N]") {
 		t.Fatalf("confirm = %d %q %q", code, out, errText)
 	}
 	assertRegularFile(t, filepath.Join(home, ".claude", "settings.json"), "{\"theme\":\"dark\"}\n")
@@ -319,7 +319,7 @@ func TestRemoveCurrentConfigNamesBackupDirectory(t *testing.T) {
 		t.Fatalf("status = %d %q", code, stdout.String())
 	}
 	stdout.Reset()
-	if code := RunWithOptions([]string{"config", "list", "claude"}, &stdout, &stderr, Options{Home: home}); code != 0 || stdout.String() != "claude  unknown\n     claude\n     work\n" {
+	if code := RunWithOptions([]string{"config", "list", "claude"}, &stdout, &stderr, Options{Home: home}); code != 0 || stdout.String() != "Client  Config  Status   Description\nclaude  claude  unknown  Official Claude account\nclaude  work             example provider\n" {
 		t.Fatalf("list = %d %q", code, stdout.String())
 	}
 }
@@ -333,7 +333,7 @@ func TestCreateKeyPromptIsOnStderrAndNotEchoed(t *testing.T) {
 		Stdin:      strings.NewReader("sk-hidden-key\n"),
 		IsTerminal: func() bool { return true },
 	})
-	if code != 0 || stderr.String() != "API key: " && stderr.String() != "API key: \n" {
+	if code != 0 || !strings.HasPrefix(stderr.String(), "API key: ") || !strings.Contains(stderr.String(), "Run 'acm config use gemini studio'") {
 		t.Fatalf("create = %d stdout %q stderr %q", code, stdout.String(), stderr.String())
 	}
 	if strings.Contains(stdout.String()+stderr.String(), "sk-hidden-key") {
@@ -372,13 +372,13 @@ func TestStatusAndListWords(t *testing.T) {
 		}
 		return stdout.String()
 	}
-	if got := run("config", "status"); got != "codex   not configured\nclaude  unknown\ngemini  not imported\ngrok    not installed\n" {
+	if got := run("config", "status"); got != "Client  Current config\ncodex   not configured\nclaude  unknown\ngemini  not imported\ngrok    not installed\n" {
 		t.Fatalf("status = %q", got)
 	}
 	if got := run("config", "status", "claude"); got != "current config: unknown\n" {
 		t.Fatalf("status claude = %q", got)
 	}
-	want := "codex  not configured\n     work\n\nclaude  unknown\n     work\n\ngemini  not imported\n\ngrok  not installed\n"
+	want := "Client  Config  Status          Description\ncodex   work    not configured\nclaude  work    unknown\ngemini          not imported\ngrok            not installed\n"
 	if got := run("config", "list"); got != want {
 		t.Fatalf("list =\n%q\nwant\n%q", got, want)
 	}
@@ -390,12 +390,12 @@ func TestStatusAndListWords(t *testing.T) {
 	if got := run("config", "status", "gemini"); got != "current config: detached\n" {
 		t.Fatalf("status detached = %q", got)
 	}
-	if got := run("config", "list", "gemini"); got != "gemini  detached\n" {
+	if got := run("config", "list", "gemini"); got != "Client  Config  Status    Description\ngemini          detached\n" {
 		t.Fatalf("list detached = %q", got)
 	}
 	// Once current, the heading carries no word and no repeated name.
 	run("config", "use", "claude", "work", "--take-config")
-	if got := run("config", "list", "claude"); got != "claude\n  -> work\n" {
+	if got := run("config", "list", "claude"); got != "Client  Config  Status   Description\nclaude  work    current\n" {
 		t.Fatalf("current list = %q", got)
 	}
 	if got := run("config", "status", "claude"); got != "current config: work\n" {

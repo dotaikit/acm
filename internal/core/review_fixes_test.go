@@ -343,7 +343,7 @@ func TestSwitchSyncsLiveAndRecordBeforeRetiringJournal(t *testing.T) {
 	if _, err := ApplySwitch(home, spec.id, "relay"); err != nil {
 		t.Fatal(err)
 	}
-	if want := []string{"journal", ".codex", "record", "retire"}; !slices.Equal(events, want) {
+	if want := []string{"applied", ".acm", filepath.Base(home), "journal", ".codex", "record", "retire"}; !slices.Equal(events, want) {
 		t.Fatalf("sync sequence = %v, want %v", events, want)
 	}
 

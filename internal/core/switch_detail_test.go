@@ -44,7 +44,7 @@ func TestSwitchShowHidesSecrets(t *testing.T) {
 			t.Fatalf("show %s/%s: %v", item.client, item.name, err)
 		}
 		for _, want := range item.want {
-			if !strings.Contains(text, want) {
+			if !strings.Contains(strings.Join(strings.Fields(text), " "), want) {
 				t.Fatalf("show %s/%s missing field %s", item.client, item.name, want)
 			}
 		}
@@ -56,7 +56,7 @@ func TestSwitchShowHidesSecrets(t *testing.T) {
 		t.Fatal(err)
 	}
 	saved, err := SwitchShow(home, "codex", "proxy")
-	if err != nil || !strings.Contains(saved, "current: yes") {
+	if err != nil || !strings.Contains(strings.Join(strings.Fields(saved), " "), "current: yes") {
 		t.Fatalf("current show = %q %v", saved, err)
 	}
 }
@@ -123,7 +123,7 @@ func TestSwitchEditUpdatesSavedAndCurrentAccount(t *testing.T) {
 		t.Fatal("description edit changed codex config")
 	}
 	shown, err := SwitchShow(home, "codex", "proxy")
-	if err != nil || !strings.Contains(shown, "description: renamed proxy") || strings.Contains(shown, "sk-codex-secret") {
+	if err != nil || !strings.Contains(strings.Join(strings.Fields(shown), " "), "description: renamed proxy") || strings.Contains(shown, "sk-codex-secret") {
 		t.Fatalf("description show = %q %v", shown, err)
 	}
 

@@ -34,6 +34,62 @@ func (position *envLinePosition) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
+// Pre.7 recorded indices relative to the file at each deletion. Several
+// removed lines could carry the same index; their anchors still describe
+// their order relative to one another.
+func normalizeEnvPositions(positions map[string]envLinePosition) {
+	seen := map[int]bool{}
+	legacy := false
+	for _, position := range positions {
+		legacy = legacy || position.Index < 0 || seen[position.Index]
+		seen[position.Index] = true
+	}
+	if !legacy {
+		return
+	}
+	keys := sortedKeys(positions)
+	sortEnvRestore(keys, positions)
+	predecessors := map[string]map[string]bool{}
+	for _, key := range keys {
+		position := positions[key]
+		for i, anchors := range [][]string{position.Before, position.After} {
+			for _, anchor := range anchors {
+				other, isKey := strings.CutPrefix(anchor, "key:")
+				if _, known := positions[other]; !isKey || !known || other == key {
+					continue
+				}
+				before, after := other, key
+				if i == 1 {
+					before, after = key, other
+				}
+				if predecessors[after] == nil {
+					predecessors[after] = map[string]bool{}
+				}
+				predecessors[after][before] = true
+			}
+		}
+	}
+	next := 0
+	for len(keys) > 0 {
+		index := 0
+		for i, key := range keys {
+			if len(predecessors[key]) == 0 {
+				index = i
+				break
+			}
+		}
+		key := keys[index]
+		keys = append(keys[:index], keys[index+1:]...)
+		position := positions[key]
+		position.Index = max(position.Index, next)
+		positions[key] = position
+		next = position.Index + 1
+		for _, remaining := range keys {
+			delete(predecessors[remaining], key)
+		}
+	}
+}
+
 func envLineEnding(line string) string {
 	if strings.HasSuffix(line, "\r\n") {
 		return "\r\n"

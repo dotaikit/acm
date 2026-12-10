@@ -2225,7 +2225,7 @@ func TestRenameLeavesStoredSuccess(t *testing.T) {
 	}
 	spec := codexSwitchSpec()
 	line := switchedLine(spec, SwitchConfig{Name: "desk", Description: meta.Description})
-	if line != "→ Switched to desk (work log)\nRestart Codex if it is running." {
+	if line != "Switched to desk (work log)\nRestart Codex if it is running." {
 		t.Fatalf("line = %q", line)
 	}
 	if strings.Contains(line, "已切换到") {
@@ -2350,7 +2350,7 @@ func TestSwitchMoveRenamesConfig(t *testing.T) {
 		if err != nil || meta.Success != "" {
 			t.Fatalf("success = %#v %v", meta, err)
 		}
-		if line := switchedLine(claudeSwitchSpec(), SwitchConfig{Name: "desk"}); line != "→ Switched to desk\nRestart Claude Code if it is running." {
+		if line := switchedLine(claudeSwitchSpec(), SwitchConfig{Name: "desk"}); line != "Switched to desk\nRestart Claude Code if it is running." {
 			t.Fatalf("line = %q", line)
 		}
 		if _, err := os.Stat(filepath.Join(home, ".claude", ".mode")); !os.IsNotExist(err) {
@@ -2646,7 +2646,7 @@ func TestRemovalRecoveryMarksDetached(t *testing.T) {
 	}
 }
 
-func TestSwitchKeepsClientFileMode(t *testing.T) {
+func TestSwitchRepairsCredentialFileMode(t *testing.T) {
 	home := t.TempDir()
 	live := filepath.Join(home, ".codex")
 	toml := filepath.Join(live, "config.toml")
@@ -2671,7 +2671,7 @@ func TestSwitchKeepsClientFileMode(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if info.Mode().Perm() != 0o644 {
+		if info.Mode().Perm() != 0o600 {
 			t.Fatalf("after %s config.toml mode = %v", name, info.Mode().Perm())
 		}
 		if info, err := os.Stat(filepath.Join(live, "auth.json")); err != nil || info.Mode().Perm() != 0o600 {

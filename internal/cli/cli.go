@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"acm/internal/cliout"
 	"acm/internal/core"
 )
 
@@ -64,7 +65,7 @@ func RunWithOptions(args []string, stdout, stderr io.Writer, options Options) in
 	}
 	options = options.withDefaults()
 	if line, ok := removedForm(args); ok {
-		fmt.Fprintln(stderr, line)
+		fmt.Fprintln(stderr, publicText(line))
 		return 2
 	}
 	call, err := parseCommand(args)
@@ -73,11 +74,17 @@ func RunWithOptions(args []string, stdout, stderr io.Writer, options Options) in
 		if errorsAs(err, &perr) {
 			writeUsageError(stderr, perr.node, perr.what)
 			writeDiffUsageJSON(stdout, call)
+			if call.boolFlag("json") && call.node.commandPath() == "acm upgrade" {
+				writeJSON(stdout, upgradeJSON{Current: core.Version, Status: "failed", Error: perr.what, Timings: map[string]float64{}})
+			}
 			return 2
 		}
 		return printCLIError(stderr, err)
 	}
 	if call.help || call.node.run == nil {
+		if call.boolFlag("json") && call.node.commandPath() == "acm upgrade" {
+			return writeJSON(stdout, upgradeJSON{Current: core.Version, Status: "help", Help: helpText(call.node), Timings: map[string]float64{}})
+		}
 		fmt.Fprint(stdout, helpText(call.node))
 		return 0
 	}
@@ -93,7 +100,11 @@ func RunWithOptions(args []string, stdout, stderr io.Writer, options Options) in
 			refreshShims(stderr, options, "")
 		}
 	}
-	return call.node.run(stdout, stderr, options, call)
+	code := call.node.run(stdout, stderr, options, call)
+	if code == cancelledStatus && !call.node.passthrough {
+		return 0
+	}
+	return code
 }
 
 func writeDiffUsageJSON(stdout io.Writer, call *parsed) {
@@ -241,13 +252,12 @@ func runUpgradeCommand(stdout, stderr io.Writer, options Options, call *parsed) 
 		goos = runtime.GOOS
 	}
 	if !checkOnly && !check.AlreadyLatest && check.PackageManager == "" && goos == "windows" {
-		report(formatErrorLine("self-update is not supported on Windows. Current version kept. Run 'acm upgrade --check' with the same channel options, then follow the pinned Windows installer instructions in the README"))
-		return 1
+		return failed(fmt.Errorf("%w: self-update is not supported on Windows. Current version kept. Run 'acm upgrade --check' with the same channel options, then follow the pinned Windows installer instructions in the README", core.ErrUpgradeInstall), check)
 	}
 	status := upgradeCheckStatus(check)
 	if !checkOnly {
 		for _, warning := range core.WritableExecutableAncestors(homeDir(options), options.Upgrade.Executable) {
-			report("acm: warning: " + warning)
+			report("acm: warning: " + publicText(warning))
 		}
 	}
 	if checkOnly || check.AlreadyLatest || check.PackageManager != "" {
@@ -275,20 +285,28 @@ func runUpgradeCommand(stdout, stderr io.Writer, options Options, call *parsed) 
 	}
 	statusOutput, finishOutput := upgradeDiagnostics(stdout)
 	defer finishOutput()
-	if !asJSON {
+	if !asJSON && !assumeYes && interactive {
 		var text strings.Builder
 		printUpgradeCheck(&text, check)
-		io.WriteString(statusOutput, text.String())
+		io.WriteString(diagnostics, text.String())
 	}
 	if !assumeYes {
 		finishOutput()
 		if !interactive {
 			finishDiagnostics()
+			if asJSON {
+				output := upgradeToJSON(check, "confirmation required")
+				output.Error = "Run again on a terminal or with --yes."
+				writeUpgradeJSON(output)
+			}
 			return needAnswer(stderr, "replacing the acm binary needs confirmation", "--yes")
 		}
 		finishDiagnostics()
 		question := fmt.Sprintf("This replaces %s (%s) with %s. The current binary is kept as %s.old. Continue?", check.Executable, check.CurrentVersion, check.LatestVersion, check.Executable)
 		if !confirm(options, stderr, question) {
+			if asJSON {
+				writeUpgradeJSON(upgradeToJSON(check, "cancelled"))
+			}
 			return cancelled(stderr)
 		}
 		diagnostics, finishDiagnostics = upgradeDiagnostics(stderr)
@@ -302,6 +320,7 @@ func runUpgradeCommand(stdout, stderr io.Writer, options Options, call *parsed) 
 	if install == nil {
 		install = core.InstallUpgrade
 	}
+	report("acm: installing " + check.AssetName + "…")
 	result, err := install(context.Background(), upgradeOptions, check)
 	if err != nil && !result.Updated {
 		if reportRecovery(err) {
@@ -350,7 +369,8 @@ func runUpgradeCommand(stdout, stderr io.Writer, options Options, call *parsed) 
 		return max(exitCode, writeUpgradeJSON(output))
 	}
 	if result.Updated {
-		fmt.Fprintf(statusOutput, "updated acm to %s\nexecutable: %s\nshims: %s\n", result.LatestVersion, result.Executable, shims)
+		printOutcome(statusOutput, "Updated acm to "+result.LatestVersion)
+		cliout.Record(statusOutput, [2]string{"executable", publicText(result.Executable)}, [2]string{"shims", shims})
 	}
 	return exitCode
 }
@@ -436,7 +456,7 @@ func runAuditClientPackages(_, stderr io.Writer, options Options, _ *parsed) int
 func reportPackageRepairs(ctx context.Context, home string, stderr io.Writer) {
 	warnings, err := core.RepairClientPackages(ctx, home)
 	for _, warning := range warnings {
-		fmt.Fprintln(stderr, "acm: warning: "+core.RedactURLs(warning))
+		fmt.Fprintln(stderr, "acm: warning: "+publicText(warning))
 	}
 	if err != nil {
 		fmt.Fprintln(stderr, "acm: warning: could not finish checking managed packages: "+publicErrorText(err))
@@ -470,7 +490,11 @@ func runUpgradeChannelCommand(stdout, stderr io.Writer, options Options, call *p
 	if channel == "" {
 		channel = "stable"
 	}
-	fmt.Fprintf(stdout, "channel: %s\n", channel)
+	if call.arg(0) != "" {
+		printOutcome(stdout, "Set release channel to "+channel)
+	} else {
+		cliout.Record(stdout, [2]string{"channel", channel})
+	}
 	return 0
 }
 
@@ -552,21 +576,21 @@ func upgradeFailed(report func(string), err error, checkOnly, pre bool) int {
 }
 
 func printUpgradeCheck(stdout io.Writer, result core.UpgradeResult) {
-	fmt.Fprintf(stdout, "current: %s\n", result.CurrentVersion)
-	fmt.Fprintf(stdout, "channel: %s\n", result.Channel)
-	fmt.Fprintf(stdout, "latest: %s\n", result.LatestVersion)
-	fmt.Fprintf(stdout, "status: %s\n", upgradeCheckStatus(result))
-	if result.AlreadyLatest {
-		return
+	fields := [][2]string{{"current", result.CurrentVersion}, {"channel", result.Channel},
+		{"latest", result.LatestVersion}, {"status", upgradeCheckStatus(result)}}
+	if !result.AlreadyLatest {
+		fields = append(fields, [2]string{"asset", result.AssetName})
 	}
-	fmt.Fprintf(stdout, "asset: %s\n", result.AssetName)
 	if result.PackageManager != "" {
-		fmt.Fprintf(stdout, "managed-by: %s\n", result.PackageManager)
-		fmt.Fprintf(stdout, "upgrade-command: %s\n", result.UpgradeCommand)
+		fields = append(fields, [2]string{"managed-by", result.PackageManager}, [2]string{"upgrade-command", result.UpgradeCommand})
 	}
+	cliout.Record(stdout, fields...)
 }
 
 func upgradeCheckStatus(result core.UpgradeResult) string {
+	if result.ReinstallForArchitecture {
+		return "native reinstall available"
+	}
 	if result.CurrentIsNewer {
 		return "installed version is newer"
 	}
@@ -576,38 +600,48 @@ func upgradeCheckStatus(result core.UpgradeResult) string {
 	return "update available"
 }
 
-// formatConfigList prints each client as a heading followed by its configs,
-// with "->" on the current one. The heading carries only what the "->" line
-// cannot show: the edit marks, or the state when no config is current.
-func formatConfigList(home string, statuses []core.SwitchStatus, style outputStyle) string {
-	var sections []string
+func printConfigList(out io.Writer, home string, statuses []core.SwitchStatus, style outputStyle) {
+	rows := [][]string{{"Client", "Config", "Status", "Description"}}
+	current := map[int]bool{}
 	for _, status := range statuses {
-		heading := style.agent(status.Client)
-		switch {
-		case status.State == core.StateCurrent:
-			if marks := status.Marks(); marks != "" {
-				heading += "  (" + marks + ")"
-			}
-		default:
-			heading += "  " + status.Word()
-		}
-		var b strings.Builder
-		b.WriteString(heading + "\n")
 		configs, err := core.SwitchConfigs(home, status.Client)
 		if err != nil {
-			sections = append(sections, fmt.Sprintf("%s  error: %s. Check that client's config directory and retry.", style.agent(status.Client), publicErrorText(err)))
+			rows = append(rows, []string{status.Client, "", "error", publicErrorText(err)})
 			continue
 		}
-		for _, config := range configs {
-			if status.State == core.StateCurrent && config.Name == status.Name {
-				fmt.Fprintf(&b, "  %s %s\n", style.current("->"), style.current(config.Name))
-				continue
-			}
-			fmt.Fprintf(&b, "     %s\n", style.secondary(config.Name))
+		if len(configs) == 0 {
+			rows = append(rows, []string{status.Client, "", publicText(status.Word())})
+			continue
 		}
-		sections = append(sections, strings.TrimRight(b.String(), "\n"))
+		for index, config := range configs {
+			state := ""
+			if status.State != core.StateCurrent && index == 0 {
+				state = publicText(status.Word())
+			}
+			if status.State == core.StateCurrent && config.Name == status.Name {
+				current[len(rows)] = true
+				state = "current"
+				if marks := status.Marks(); marks != "" {
+					state += " (" + marks + ")"
+				}
+			}
+			rows = append(rows, []string{status.Client, config.Name, state, core.RedactURLs(config.Description)})
+		}
 	}
-	return strings.Join(sections, "\n\n")
+	cliout.Rows(out, rows, func(row, column int, cell string) string {
+		switch {
+		case row == 0:
+			return cell
+		case column == 0:
+			return style.agent(cell)
+		case column == 1 && current[row]:
+			return style.current(cell)
+		case column == 3:
+			return style.secondary(cell)
+		default:
+			return cell
+		}
+	})
 }
 
 // runDoctorCommand exits 1 when any check is an error. A missing path is
@@ -638,9 +672,11 @@ func runDoctorCommand(stdout, stderr io.Writer, options Options, call *parsed) i
 		writeJSON(stdout, out)
 		return code
 	}
+	fields := make([][2]string, 0, len(checks))
 	for _, check := range checks {
-		fmt.Fprintf(stdout, "%s\t%s\t%s\n", check.Status, check.Name, check.Message)
+		fields = append(fields, [2]string{check.Name, check.Status + "  " + publicText(check.Message)})
 	}
+	cliout.Record(stdout, fields...)
 	return code
 }
 

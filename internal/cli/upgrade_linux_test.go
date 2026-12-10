@@ -142,7 +142,7 @@ func TestUpgradeDownloadBounds(t *testing.T) {
 				next = "The release files may be invalid. Report the failure before attempting another installation."
 			}
 			want := "acm: error: " + test.message + ". Current version kept. " + next + "\n"
-			if code != 1 || elapsed < test.min || elapsed > test.max || stderr.String() != want {
+			if code != 1 || elapsed < test.min || elapsed > test.max || !strings.HasSuffix(stderr.String(), want) {
 				t.Fatalf("exit %d after %s, stderr %q", code, elapsed, stderr.String())
 			}
 			if test.name == "archive stall" || test.name == "checksum oversize" {
@@ -215,6 +215,9 @@ func TestUpgradeReportsSlowDownloadInTerminalAndInstalls(t *testing.T) {
 	elapsed := time.Since(start)
 	_ = slave.Close()
 	got := <-lines
+	if len(got) > 0 && strings.HasPrefix(got[0].text, "acm: installing ") {
+		got = got[1:]
+	}
 	if code != 0 || elapsed < 32*time.Second || elapsed > 45*time.Second || len(got) < 4 ||
 		got[0].text != "acm: downloading checksums.txt…" || got[1].text != "acm: downloading "+fixtureUpgradeAsset+"…" ||
 		got[0].at < time.Second || got[0].at > 2*time.Second ||
@@ -406,7 +409,7 @@ func TestUpgradeQueryExitWithBlockedStderr(t *testing.T) {
 				const want = "acm: checking the published version…\n" +
 					"acm: error: release query failed: fetch releases: request timed out (query deadline exceeded (10s)). " +
 					"Current version kept. Check the network connection, then retry 'acm upgrade --check --pre'.\n"
-				if stderr.String() != want {
+				if !strings.HasSuffix(stderr.String(), want) {
 					t.Fatalf("stderr = %q", stderr.String())
 				}
 			}

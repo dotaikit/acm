@@ -62,7 +62,7 @@ func TestSwitchBacksUpOnlyWhatTheRecordCannotRebuild(t *testing.T) {
 
 	// The live files match the record: no backup, no line.
 	code, stdout, stderr = run3(t, home, false, "", "config", "use", "claude", "work")
-	if code != 0 || stderr != "" || strings.Contains(stdout, "backed up") {
+	if code != 0 || strings.Contains(stderr, "backed up") || strings.Contains(stdout, "backed up") {
 		t.Fatalf("matching switch = %d %q %q", code, stdout, stderr)
 	}
 	if got := len(switchBackups(t, home, "claude")); got != 1 {
@@ -111,7 +111,7 @@ func TestFirstSwitchToImportedLiveConfigWritesNoBackup(t *testing.T) {
 				t.Fatalf("import = %d %q", code, stderr)
 			}
 			code, stdout, stderr := run3(t, home, false, "", "config", "use", tc.client, "work")
-			if code != 0 || stderr != "" || !strings.Contains(stdout, "Switched to work") {
+			if code != 0 || strings.Contains(stderr, "backed up") || !strings.Contains(stdout, "Switched to work") {
 				t.Fatalf("switch = %d %q %q", code, stdout, stderr)
 			}
 			if backups := switchBackups(t, home, tc.client); len(backups) != 0 {
@@ -158,7 +158,7 @@ func TestClientInstallReportsAlreadyInstalled(t *testing.T) {
 			}
 			var stdout, stderr bytes.Buffer
 			code := RunWithOptions([]string{"client", "install", "gemini"}, &stdout, &stderr, Options{Home: home, Client: fixture})
-			if code != 0 || stdout.String() != "gemini 1.2.3 is already installed\n" || stderr.Len() != 0 {
+			if code != 0 || stdout.String() != "Gemini 1.2.3 is already installed.\n" || stderr.Len() != 0 {
 				t.Fatalf("install = %d %q %q", code, stdout.String(), stderr.String())
 			}
 		})
@@ -204,7 +204,7 @@ func TestSwitchBackupsArePrunedToTwenty(t *testing.T) {
 	}
 	code, stdout, _ := run3(t, home, false, "", "config", "backups", "claude")
 	lines := strings.Split(strings.TrimSpace(stdout), "\n")
-	if code != 0 || len(lines) != 21 || !strings.Contains(lines[0], "  switch  ") || !strings.Contains(stdout, "  removed  "+filepath.Dir(removed)) {
+	if code != 0 || len(lines) != 22 || !strings.Contains(lines[1], "  switch  ") || !strings.Contains(stdout, "  removed  "+filepath.Dir(removed)) {
 		t.Fatalf("backups = %d %q", code, stdout)
 	}
 }
@@ -255,8 +255,8 @@ func TestReadCommandsDoNotWaitOnALock(t *testing.T) {
 		{[]string{"config", "status"}, 0, "claude  busy\n"},
 		{[]string{"config", "status", "claude"}, 1, "current config: busy\n"},
 		{[]string{"config", "status", "claude", "--json"}, 1, `"state": "busy"`},
-		{[]string{"config", "list"}, 0, "claude  busy\n"},
-		{[]string{"config", "list", "claude"}, 1, "claude  busy\n"},
+		{[]string{"config", "list"}, 0, "claude  claude  "},
+		{[]string{"config", "list", "claude"}, 1, "busy"},
 		{[]string{"config", "diff"}, 0, "claude\n  busy\n"},
 		{[]string{"config", "diff", "--json"}, 0, `"busy": true`},
 	}
@@ -298,14 +298,14 @@ func TestMigrateRecordsLiveAsCurrent(t *testing.T) {
 				t.Fatalf("setup status = %d %q", code, stdout)
 			}
 			code, stdout, stderr := run3(t, home, false, "", "client", "migrate", "--yes")
-			if code != 0 || !strings.Contains(stdout, "claude  saved  live\n") {
+			if code != 0 || !strings.Contains(stdout, "claude  saved          live\n") {
 				t.Fatalf("first migrate = %d %q %q", code, stdout, stderr)
 			}
 			if code, stdout, _ := run3(t, home, false, "", "config", "status", "claude"); code != 0 || stdout != "current config: live\n" {
 				t.Fatalf("after migrate = %d %q", code, stdout)
 			}
 			code, stdout, stderr = run3(t, home, false, "", "client", "migrate", "--yes")
-			if code != 0 || !strings.Contains(stdout, "claude  saved  live\n") {
+			if code != 0 || !strings.Contains(stdout, "claude  saved          live\n") {
 				t.Fatalf("second migrate = %d %q %q", code, stdout, stderr)
 			}
 			if _, err := os.Stat(filepath.Join(home, ".acm", "configs", "claude", "live-2")); !os.IsNotExist(err) {
@@ -362,13 +362,13 @@ func TestDoctorChecksAliasesOnce(t *testing.T) {
 	}
 	stdout.Reset()
 	code := RunWithOptions([]string{"doctor"}, &stdout, &stderr, Options{Home: home, ShellAliases: probe})
-	if code != 0 || calls != 1 || !strings.Contains(stdout.String(), "warning\tclaude alias\talias for claude --safe") || !strings.Contains(stdout.String(), "ok\tcodex alias\tnone") {
+	if code != 0 || calls != 1 || !strings.Contains(stdout.String(), "claude alias:   warning  alias for claude --safe") || !strings.Contains(stdout.String(), "codex alias:    ok  none") {
 		t.Fatalf("doctor = %d calls=%d %q", code, calls, stdout.String())
 	}
 	stdout.Reset()
 	failing := func([]string) (map[string]string, error) { return nil, errors.New("zsh did not answer within 3s") }
 	code = RunWithOptions([]string{"doctor"}, &stdout, &stderr, Options{Home: home, ShellAliases: failing})
-	if code != 0 || !strings.Contains(stdout.String(), "skipped\tshell aliases\tzsh did not answer within 3s") || strings.Contains(stdout.String(), "codex alias") {
+	if code != 0 || !strings.Contains(stdout.String(), "shell aliases:  skipped  zsh did not answer within 3s") || strings.Contains(stdout.String(), "codex alias") {
 		t.Fatalf("doctor skipped = %d %q", code, stdout.String())
 	}
 	if _, err := probeShellAliases("/bin/fish", nil); err == nil || err.Error() != "fish is not a supported shell (bash or zsh)" {

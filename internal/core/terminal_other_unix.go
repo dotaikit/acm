@@ -7,6 +7,8 @@ import (
 	"syscall"
 )
 
+const terminalInputRequest = 0
+
 func getTermios(int) (*syscall.Termios, error) {
 	return nil, errors.New("terminal restore is unavailable")
 }

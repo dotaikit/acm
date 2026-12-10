@@ -65,6 +65,7 @@ type UpgradeOptions struct {
 	Channel          string
 	GOOS             string
 	GOARCH           string
+	runningGOARCH    string
 	Executable       string
 	TempDir          string
 	Client           *http.Client
@@ -79,23 +80,24 @@ type UpgradeOptions struct {
 }
 
 type UpgradeResult struct {
-	CurrentVersion string
-	LatestVersion  string
-	Channel        string
-	AssetName      string
-	AssetURL       string
-	ChecksumURL    string
-	Checksum       string
-	Executable     string
-	PackageManager string
-	UpgradeCommand string
-	Updated        bool
-	AlreadyLatest  bool
-	CurrentIsNewer bool
-	CheckOnly      bool
-	Rollback       string
-	Recovery       string
-	original       os.FileInfo
+	CurrentVersion           string
+	LatestVersion            string
+	Channel                  string
+	AssetName                string
+	AssetURL                 string
+	ChecksumURL              string
+	Checksum                 string
+	Executable               string
+	PackageManager           string
+	UpgradeCommand           string
+	Updated                  bool
+	AlreadyLatest            bool
+	ReinstallForArchitecture bool
+	CurrentIsNewer           bool
+	CheckOnly                bool
+	Rollback                 string
+	Recovery                 string
+	original                 os.FileInfo
 }
 
 type PackageManagerInstall struct {
@@ -149,7 +151,8 @@ func queryUpgrade(ctx context.Context, options UpgradeOptions, checkOnly bool) (
 	if err != nil {
 		return UpgradeResult{}, upgradeQueryError(ctx, err)
 	}
-	if comparison <= 0 && (checkOnly || !options.AllowDowngrade) {
+	reinstall := comparison == 0 && options.GOOS == "darwin" && options.runningGOARCH != options.GOARCH
+	if comparison <= 0 && !reinstall && (checkOnly || !options.AllowDowngrade) {
 		return UpgradeResult{
 			CurrentVersion: normalizeVersion(options.Current),
 			LatestVersion:  normalizeVersion(release.TagName),
@@ -167,6 +170,8 @@ func queryUpgrade(ctx context.Context, options UpgradeOptions, checkOnly bool) (
 		original = processExecutable.info
 	}
 	result.original = original
+	result.ReinstallForArchitecture = reinstall
+	result.AlreadyLatest = comparison == 0 && !reinstall
 	return result, nil
 }
 
@@ -299,8 +304,9 @@ func (options UpgradeOptions) withDefaults() UpgradeOptions {
 	if options.GOOS == "" {
 		options.GOOS = runtime.GOOS
 	}
+	options.runningGOARCH = runtime.GOARCH
 	if options.GOARCH == "" {
-		options.GOARCH = upgradeGOARCH(options.GOOS)
+		options.GOARCH, options.runningGOARCH = upgradeArchitectures(options.GOOS)
 	}
 	if options.Client == nil {
 		options.Client = &http.Client{}
@@ -322,13 +328,10 @@ func (options UpgradeOptions) withDefaults() UpgradeOptions {
 // reads sysctl.proc_translated and hw.optional.arm64.
 var hostArchProbe func() (translated bool, arm64 bool)
 
-// upgradeGOARCH is the asset architecture. An explicit GOARCH skips this.
-// On darwin, a translated process or an Apple Silicon machine selects arm64
-// so a Rosetta install moves to the native binary. Other systems use the
-// running architecture.
-func upgradeGOARCH(goos string) string {
+// Darwin selects the native arm64 asset even when acm is running under Rosetta.
+func upgradeArchitectures(goos string) (asset, running string) {
 	if goos != "darwin" {
-		return runtime.GOARCH
+		return runtime.GOARCH, runtime.GOARCH
 	}
 	translated, arm64 := false, false
 	if hostArchProbe != nil {
@@ -336,10 +339,13 @@ func upgradeGOARCH(goos string) string {
 	} else {
 		translated, arm64 = probeDarwinHostArch()
 	}
-	if translated || arm64 {
-		return "arm64"
+	if translated {
+		return "arm64", "amd64"
 	}
-	return runtime.GOARCH
+	if arm64 {
+		return "arm64", runtime.GOARCH
+	}
+	return runtime.GOARCH, runtime.GOARCH
 }
 
 func (options UpgradeOptions) validateChannel() error {
@@ -623,7 +629,6 @@ func buildUpgradeResult(options UpgradeOptions, release releaseInfo, checkOnly b
 		Executable:     executable,
 		PackageManager: managedInstall.Manager,
 		UpgradeCommand: managedInstall.UpgradeCommand,
-		AlreadyLatest:  normalizeVersion(options.Current) == latest,
 		CheckOnly:      checkOnly,
 	}, nil
 }

@@ -7,7 +7,10 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
+	"acm/internal/cliout"
 	"acm/internal/core"
 )
 
@@ -85,7 +88,7 @@ func createConfig(home string, call *parsed, stdout, stderr io.Writer, options O
 	if err != nil {
 		return printCLIError(stderr, err)
 	}
-	fmt.Fprintln(stdout, text)
+	printResult(stdout, stderr, text)
 	return 0
 }
 
@@ -111,23 +114,33 @@ const maxEndpointBytes = 64 << 10
 func readEndpoint(options Options, stderr io.Writer, call *parsed) (string, bool, int) {
 	var endpoint string
 	var err error
+	flag := "endpoint"
 	if path, ok := call.flag("endpoint-file"); ok {
+		flag = "endpoint-file"
 		file, openErr := os.Open(path)
 		if openErr != nil {
-			return "", true, printCLIError(stderr, openErr)
+			return "", true, printCLIError(stderr, fmt.Errorf("--%s: %w", flag, openErr))
 		}
 		defer file.Close()
 		var data []byte
 		data, err = io.ReadAll(io.LimitReader(file, maxEndpointBytes+3))
 		endpoint = strings.TrimSuffix(strings.TrimSuffix(string(data), "\n"), "\r")
 	} else if call.boolFlag("endpoint-stdin") {
+		flag = "endpoint-stdin"
 		endpoint, err = readEndpointLine(options.Stdin, stderr, canPrompt(options, stderr))
 	} else {
-		value, ok := call.flag("endpoint")
-		return value, ok, 0
+		var ok bool
+		endpoint, ok = call.flag(flag)
+		if !ok {
+			return "", false, 0
+		}
 	}
 	if err != nil || len(endpoint) > maxEndpointBytes || strings.ContainsAny(endpoint, "\r\n\x00") {
-		fmt.Fprintln(stderr, formatErrorLine("could not read the endpoint. Nothing was changed. Give the endpoint on one line (up to 64 KiB)"))
+		fmt.Fprintln(stderr, formatErrorLine(fmt.Sprintf("could not read the endpoint from --%s. Nothing was changed. Give the endpoint on one line (up to 64 KiB)", flag)))
+		return "", true, 1
+	}
+	if err := core.ValidateSwitchEndpoint(endpoint, call.node.name == "edit"); err != nil {
+		fmt.Fprintln(stderr, formatErrorLine(fmt.Sprintf("%s. Nothing was changed. Supply a valid URL using --%s", err, flag)))
 		return "", true, 1
 	}
 	return strings.TrimSpace(endpoint), true, 0
@@ -172,7 +185,7 @@ func editConfig(home, client, name string, edit core.SwitchEdit, readKey bool, c
 	if err != nil {
 		return printCLIError(stderr, err)
 	}
-	fmt.Fprintln(stdout, text)
+	printResult(stdout, stderr, text)
 	return 0
 }
 
@@ -283,20 +296,14 @@ func pickConfig(home, client string, stdout, stderr io.Writer, options Options, 
 	if err != nil {
 		return printCLIError(stderr, err)
 	}
-	fmt.Fprintf(stderr, "current config: %s\n\n", status.Word())
+	fmt.Fprintf(stderr, "current config: %s\n\n", publicText(status.Word()))
 	numbers := make([]string, 0, len(configs))
-	width := 0
-	for _, config := range configs {
-		width = max(width, len(config.Name))
-	}
+	var rows [][]string
 	for i, config := range configs {
 		numbers = append(numbers, strconv.Itoa(i+1))
-		label := fmt.Sprintf("  %d) %-*s", i+1, width, config.Name)
-		if config.Description != "" {
-			label += " (" + config.Description + ")"
-		}
-		fmt.Fprintln(stderr, label)
+		rows = append(rows, []string{fmt.Sprintf("  %d)", i+1), config.Name, core.RedactURLs(config.Description)})
 	}
+	cliout.Rows(stderr, rows, nil)
 	fmt.Fprintln(stderr)
 	answer := ask(options, stderr, "Switch to which config? Enter cancels.", strings.Join(numbers, "/"))
 	index, convErr := strconv.Atoi(answer)
@@ -308,12 +315,29 @@ func pickConfig(home, client string, stdout, stderr io.Writer, options Options, 
 }
 
 func showConfigDiff(home, client string, stdout, stderr io.Writer) int {
-	text, err := core.ReadSwitchDiff(home, client)
+	text, err := readConfigDiff(home, client, stderr)
 	if err != nil {
 		return printCLIError(stderr, err)
 	}
 	fmt.Fprintln(stdout, text)
 	return 0
+}
+
+func readConfigDiff(home, client string, stderr io.Writer) (string, error) {
+	text, config, base, err := core.ReadSwitchDiffCounts(home, client)
+	if err != nil {
+		return "", err
+	}
+	if config+base == 0 {
+		return "No unsaved changes.", nil
+	}
+	body, notes, hasNotes := strings.Cut(text, "\nnote: ")
+	if hasNotes {
+		for _, note := range strings.Split(notes, "\nnote: ") {
+			fmt.Fprintln(stderr, "acm: warning: "+publicText(note))
+		}
+	}
+	return body, nil
 }
 
 // saveConfig writes unsaved edits into the config, the base, or both. target
@@ -478,7 +502,7 @@ func finishSwitchCommand(text string, err error, home string, stdout, stderr io.
 		printResult(stdout, stderr, result)
 		return 0
 	}
-	fmt.Fprintln(stderr, result)
+	printResult(stderr, stderr, result)
 	text, err = core.ApplySwitch(home, prompt.Client, prompt.Target)
 	return finishSwitchCommand(text, err, home, stdout, stderr, options, choice)
 }
@@ -536,17 +560,25 @@ func chooseSaveOrDiscard(prompt *core.SwitchAction, home string, stderr io.Write
 // printResult prints a command's result on stdout. A "backed up: <path>"
 // note core puts before the result goes to stderr (R10).
 func printResult(stdout, stderr io.Writer, text string) {
-	var result []string
 	for _, line := range strings.Split(text, "\n") {
-		if strings.HasPrefix(line, "backed up: ") {
-			fmt.Fprintln(stderr, line)
-			continue
+		switch {
+		case strings.HasPrefix(line, "backed up: "), strings.HasPrefix(line, "Run '"),
+			strings.HasPrefix(line, "Note:"), strings.HasPrefix(line, "Restart "):
+			fmt.Fprintln(stderr, publicText(line))
+		case line != "":
+			printOutcome(stdout, line)
 		}
-		result = append(result, line)
 	}
-	if len(result) > 0 {
-		fmt.Fprintln(stdout, strings.Join(result, "\n"))
+}
+
+func printOutcome(out io.Writer, text string) {
+	text = strings.TrimSpace(publicText(text))
+	if text == "" {
+		return
 	}
+	first, size := utf8.DecodeRuneInString(text)
+	line := string(unicode.ToUpper(first)) + text[size:]
+	fmt.Fprintln(out, strings.TrimSuffix(line, ".")+".")
 }
 
 func requireInstalledClient(home, id string, stderr io.Writer) int {

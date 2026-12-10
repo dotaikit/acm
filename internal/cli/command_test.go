@@ -11,7 +11,7 @@ func TestCommandTableMeetsGrammar(t *testing.T) {
 		"cfg": true, "env": true, "new": true, "acct": true, "imp": true,
 		"exp": true, "stat": true,
 	}
-	allowedShort := map[string]bool{"diff": true, "pre": true, "to": true, "h": true, "y": true, "v": true}
+	allowedShort := map[string]bool{"diff": true, "pre": true, "to": true, "h": true, "y": true, "v": true, "j": true}
 	var walk func(*cmdNode)
 	walk = func(node *cmdNode) {
 		t.Helper()

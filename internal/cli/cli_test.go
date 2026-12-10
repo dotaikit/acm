@@ -77,7 +77,7 @@ func TestRunUpgradeCheck(t *testing.T) {
 		t.Fatalf("exit %d field stderr", code)
 	}
 	output := stdout.String()
-	if !strings.Contains(output, "latest: 0.2.0") || !strings.Contains(output, "status: update available") {
+	if !strings.Contains(output, "latest:   0.2.0") || !strings.Contains(output, "status:   update available") {
 		t.Fatal("field stdout")
 	}
 }
@@ -101,7 +101,7 @@ func TestRunUpgradeRequiresConfirmation(t *testing.T) {
 		IsTerminal: func() bool { return true },
 		Upgrade:    upgrade,
 	})
-	if code != 1 || !strings.HasSuffix(stderr.String(), "Continue? [y/N] Cancelled. Nothing was changed.\n") || strings.Contains(stdout.String(), "Continue?") {
+	if code != 0 || stdout.Len() != 0 || !strings.HasSuffix(stderr.String(), "Continue? [y/N] Cancelled. Nothing was changed.\n") || strings.Contains(stdout.String(), "Continue?") {
 		t.Fatalf("cancelled upgrade = %d %q %q", code, stdout.String(), stderr.String())
 	}
 	stdout.Reset()
@@ -149,7 +149,7 @@ func TestRunUpgradeYesInstallsUpdate(t *testing.T) {
 	if string(got) != fixtureNewExecutable {
 		t.Fatalf("executable = %q", string(got))
 	}
-	if !strings.Contains(stdout.String(), "updated acm to 0.2.0") {
+	if !strings.Contains(stdout.String(), "Updated acm to 0.2.0") {
 		t.Fatal("field stdout")
 	}
 }
@@ -172,10 +172,10 @@ func TestRunUpgradePackageManagedInstallPrintsCommand(t *testing.T) {
 		t.Fatalf("exit %d field stderr", code)
 	}
 	output := stdout.String()
-	if !strings.Contains(output, "managed-by: homebrew") || !strings.Contains(output, "upgrade-command: brew update && brew upgrade acm") {
+	if !strings.Contains(output, "managed-by:       homebrew") || !strings.Contains(output, "upgrade-command:  brew update && brew upgrade acm") {
 		t.Fatal("field stdout")
 	}
-	if strings.Contains(output, "Continue? [y/N]") || strings.Contains(output, "updated acm") {
+	if strings.Contains(output, "Continue? [y/N]") || strings.Contains(output, "Updated acm") {
 		t.Fatal("field stdout")
 	}
 }
@@ -211,7 +211,7 @@ func TestUpgradeChannelFlagDoesNotSave(t *testing.T) {
 	stdout.Reset()
 	stderr.Reset()
 	code = RunWithOptions([]string{"upgrade", "--pre", "--check"}, &stdout, &stderr, options)
-	if code != 0 || !strings.Contains(stdout.String(), "channel: pre") || !strings.Contains(stdout.String(), "latest: 0.1.0-pre.4") {
+	if code != 0 || !strings.Contains(stdout.String(), "channel:  pre") || !strings.Contains(stdout.String(), "latest:   0.1.0-pre.4") {
 		t.Fatalf("exit %d field stdout field stderr", code)
 	}
 	if _, err := os.Stat(filepath.Join(home, ".acm", "update.json")); !os.IsNotExist(err) {
@@ -221,13 +221,13 @@ func TestUpgradeChannelFlagDoesNotSave(t *testing.T) {
 	stdout.Reset()
 	stderr.Reset()
 	code = RunWithOptions([]string{"upgrade", "channel", "pre"}, &stdout, &stderr, options)
-	if code != 0 || strings.TrimSpace(stdout.String()) != "channel: pre" {
+	if code != 0 || strings.TrimSpace(stdout.String()) != "Set release channel to pre." {
 		t.Fatalf("exit %d field stdout field stderr", code)
 	}
 	stdout.Reset()
 	stderr.Reset()
 	code = RunWithOptions([]string{"upgrade", "--check"}, &stdout, &stderr, options)
-	if code != 0 || !strings.Contains(stdout.String(), "latest: 0.1.0-pre.4") {
+	if code != 0 || !strings.Contains(stdout.String(), "latest:   0.1.0-pre.4") {
 		t.Fatalf("exit %d field stdout field stderr", code)
 	}
 }
@@ -253,10 +253,10 @@ func TestRunListShowsSavedSwitchAccounts(t *testing.T) {
 	if strings.Contains(output, "no profiles") {
 		t.Fatal("field stdout")
 	}
-	if !strings.Contains(output, "codex  unknown\n") || !strings.Contains(output, "apikey\n") {
+	if !strings.Contains(output, "codex   apikey   unknown\n") || !strings.Contains(output, "Client  Config   Status") {
 		t.Fatal("field stdout")
 	}
-	if !strings.Contains(output, "     chatgpt\n") || !strings.Contains(output, "gemini  not installed\n") {
+	if !strings.Contains(output, "codex   chatgpt\n") || !strings.Contains(output, "gemini           not installed\n") {
 		t.Fatal("field stdout")
 	}
 }
@@ -367,17 +367,17 @@ func TestTemporaryHomeAccountCommands(t *testing.T) {
 		return stdout.String()
 	}
 
-	runOK([]string{"config", "create", "codex", "work", "--description", "Work", "--endpoint", "https://proxy.example/v1", "--model", "gpt-test", "--api-key-stdin"}, "sk-work\n", "created codex/work")
-	runOK([]string{"config", "import", "codex", "other", "--from", source}, "", "imported codex/other")
+	runOK([]string{"config", "create", "codex", "work", "--description", "Work", "--endpoint", "https://proxy.example/v1", "--model", "gpt-test", "--api-key-stdin"}, "sk-work\n", "Created codex/work.")
+	runOK([]string{"config", "import", "codex", "other", "--from", source}, "", "Imported codex/other.")
 	runOK([]string{"config", "use", "codex", "work"}, "", "Switched to work")
 	runOK([]string{"config", "use", "codex", "other"}, "", "Switched to other")
-	runOK([]string{"config", "diff", "codex"}, "", "current config changes")
+	runOK([]string{"config", "diff", "codex"}, "", "No unsaved changes.")
 	mustWriteFile(t, filepath.Join(home, ".codex", "config.toml"), "model = \"live\"\n", 0o600)
 	runOK([]string{"config", "diff", "codex"}, "", "live")
-	runOK([]string{"config", "save", "codex", "--to", "config", "--yes"}, "", "saved codex/other")
+	runOK([]string{"config", "save", "codex", "--to", "config", "--yes"}, "", "Saved codex/other.")
 	mustWriteFile(t, filepath.Join(home, ".codex", "config.toml"), "model = \"dirty\"\n", 0o600)
-	runOK([]string{"config", "discard", "codex", "--yes"}, "", "discarded changes to codex/")
-	runOK([]string{"config", "remove", "codex", "work"}, "", "removed codex/work")
+	runOK([]string{"config", "discard", "codex", "--yes"}, "", "Discarded changes to codex/")
+	runOK([]string{"config", "remove", "codex", "work"}, "", "Removed codex/work.")
 	runOK([]string{"config", "list"}, "", "codex")
 	runOK([]string{"doctor"}, "", "codex config")
 	var stdout, stderr bytes.Buffer

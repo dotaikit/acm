@@ -50,7 +50,7 @@ func TestClientUpdateCheckWithNetworkDisabled(t *testing.T) {
 				result.Clients[1].State != "not installed" {
 				t.Fatalf("result %s, decode error %v", stdout.String(), err)
 			}
-		} else if !strings.Contains(stdout.String(), "codex\t1.0.0\t-\tlatest unreadable\n") {
+		} else if !strings.Contains(stdout.String(), "codex   1.0.0            latest unreadable\n") {
 			t.Fatalf("text result %q", stdout.String())
 		}
 	}
@@ -59,13 +59,13 @@ func TestClientUpdateCheckWithNetworkDisabled(t *testing.T) {
 	}
 	var stdout, stderr bytes.Buffer
 	code := RunWithOptions([]string{"client", "update", "--check"}, &stdout, &stderr, options)
-	if code != 0 || !strings.Contains(stdout.String(), "codex\t1.0.0\tpinned") {
+	if code != 0 || !strings.Contains(stdout.String(), "codex   1.0.0    1.0.0   pinned") {
 		t.Fatalf("pinned check exit %d, stdout %q, stderr %q", code, stdout.String(), stderr.String())
 	}
 	stdout.Reset()
 	stderr.Reset()
 	code = RunWithOptions([]string{"client", "update", "claude", "--check"}, &stdout, &stderr, options)
-	if code != 1 || !strings.Contains(stdout.String(), "claude\tnot installed") ||
+	if code != 1 || !strings.Contains(stdout.String(), "claude                   not installed") ||
 		!strings.Contains(stderr.String(), "no installed clients were available to check") {
 		t.Fatalf("missing client check exit %d, stdout %q, stderr %q", code, stdout.String(), stderr.String())
 	}
@@ -260,6 +260,12 @@ func TestClientUpdateReportsActiveVersionWhenLauncherWritesFail(t *testing.T) {
 			options := Options{Home: home, Client: core.ClientRuntime{
 				Latest: func(string) (string, error) { return "2.0.0", nil },
 				Fetch: func(id, version, dest string) error {
+					if launcher == "libexec/npm" {
+						before = []byte("#!/bin/sh\n# fixture wrapper needing refresh\n")
+						if err := os.WriteFile(path, before, 0o755); err != nil {
+							return err
+						}
+					}
 					if err := os.Chmod(filepath.Dir(path), 0o500); err != nil {
 						return err
 					}
@@ -560,7 +566,7 @@ func TestClientUpdateSelectsStableAfterUnpinningPrerelease(t *testing.T) {
 			t.Fatalf("pin %s: %d, %q", version, code, output)
 		}
 	}
-	if code, output := run("pin", "codex", "1.2.3-rc.1"); code != 0 || !strings.Contains(output, "pinned codex 1.2.3-rc.1") {
+	if code, output := run("pin", "codex", "1.2.3-rc.1"); code != 0 || !strings.Contains(output, "Pinned codex to 1.2.3-rc.1.") {
 		t.Fatalf("pin: %d, %q", code, output)
 	}
 	if code, output := run("update", "codex", "--check", "--json"); code != 0 ||

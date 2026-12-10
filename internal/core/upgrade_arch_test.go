@@ -77,4 +77,14 @@ func TestUpgradeSelectsNativeDarwinArm64(t *testing.T) {
 			}
 		})
 	}
+	t.Run("same-version Rosetta reinstall", func(t *testing.T) {
+		hostArchProbe = func() (bool, bool) { return true, true }
+		result, err := CheckUpgrade(context.Background(), UpgradeOptions{
+			APIBaseURL: server.URL, Current: "0.2.0", GOOS: "darwin", Client: server.Client(),
+		})
+		if err != nil || result.AlreadyLatest || !result.ReinstallForArchitecture ||
+			result.AssetName != "acm_0.2.0_darwin_arm64.tar.gz" {
+			t.Fatalf("same-version translated check = %+v, %v", result, err)
+		}
+	})
 }

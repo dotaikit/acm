@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"io"
 	"regexp"
+	"strings"
 	"time"
+	"unicode"
 
 	"acm/internal/core"
 )
@@ -37,7 +39,14 @@ func writeJSON(stdout io.Writer, value any) int {
 			return encoded
 		})
 	}
-	fmt.Fprintln(stdout, string(data))
+	// JSON encoding escapes ASCII controls. Some terminal controls above
+	// ASCII can still be emitted verbatim in strings.
+	fmt.Fprintln(stdout, strings.Map(func(r rune) rune {
+		if r >= 0x7f && (unicode.IsControl(r) || unicode.Is(unicode.Bidi_Control, r) || unicode.Is(unicode.Zl, r) || unicode.Is(unicode.Zp, r)) {
+			return ' '
+		}
+		return r
+	}, string(data)))
 	return 0
 }
 
@@ -70,6 +79,7 @@ type upgradeJSON struct {
 	Rollback       string             `json:"rollback"`
 	Recovery       string             `json:"recovery"`
 	Error          string             `json:"error,omitempty"`
+	Help           string             `json:"help,omitempty"`
 	Timings        map[string]float64 `json:"timings_ms"`
 }
 

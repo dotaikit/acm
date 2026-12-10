@@ -131,7 +131,8 @@ func TestLegacyGeminiJournalRefusesUnsafeProjection(t *testing.T) {
 			}
 			path := filepath.Join(switchAppliedDir(home, spec.id), stackJournalDir+".json")
 			err := runR18RecoveryProcess(home)
-			if err == nil || !strings.Contains(err.Error(), "unsafe .env") || !strings.Contains(err.Error(), "Move "+path+" aside") {
+			if err == nil || !strings.Contains(err.Error(), "unsafe .env") || !strings.Contains(err.Error(), "Move "+path+" aside to stop automatic recovery") ||
+				!strings.Contains(err.Error(), "review the live files and saved config") || strings.Contains(err.Error(), "Nothing was changed") {
 				t.Fatalf("legacy journal replay: %v", err)
 			}
 			if string(mustRead(t, envFile)) != original || string(mustRead(t, settings)) != current ||

@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 
+	"acm/internal/cliout"
 	"acm/internal/core"
 )
 
@@ -54,11 +55,15 @@ func runClientList(stdout, stderr io.Writer, options Options, call *parsed) int 
 		}
 		return max(exitCode, writeJSON(stdout, out))
 	}
+	rows := [][]string{{"Client", "Status", "Version", "Path", "Problem"}}
 	for _, info := range infos {
-		for _, line := range info.Lines() {
-			fmt.Fprintln(stdout, line)
+		state := "not installed"
+		if info.Installed {
+			state = "managed"
 		}
+		rows = append(rows, []string{info.Client, state, info.Version, core.RedactURLs(info.Path), publicText(info.Problem)})
 	}
+	cliout.Rows(stdout, rows, nil)
 	return exitCode
 }
 
@@ -80,7 +85,7 @@ func runClientInstall(stdout, stderr io.Writer, options Options, call *parsed) i
 	if err != nil {
 		return printCLIError(stderr, explainClientExec(err, "install "+id))
 	}
-	fmt.Fprintln(stdout, text)
+	printOutcome(stdout, text)
 	return 0
 }
 
@@ -93,7 +98,7 @@ func runClientRemove(stdout, stderr io.Writer, options Options, call *parsed) in
 	if err := core.RemoveInactiveClientVersion(home, id, target); err != nil {
 		return printCLIError(stderr, err)
 	}
-	fmt.Fprintf(stdout, "removed inactive package %s %s\n", id, target)
+	printOutcome(stdout, fmt.Sprintf("Removed inactive package %s %s", id, target))
 	return 0
 }
 
@@ -114,8 +119,18 @@ func runClientUpdateCommand(stdout, stderr io.Writer, options Options, call *par
 		}
 		writeJSON(stdout, out)
 	} else {
+		rows := [][]string{{"Client", "Current", "Target", "Status"}}
 		for _, update := range updates {
-			fmt.Fprintln(stdout, update.Line())
+			if update.State == "updated" {
+				printOutcome(stdout, fmt.Sprintf("Updated %s to %s", update.Client, update.Target))
+			} else {
+				rows = append(rows, []string{update.Client, update.Current, update.Target, update.State})
+			}
+		}
+		if len(rows) > 1 {
+			cliout.Rows(stdout, rows, nil)
+		} else if len(updates) == 0 && err == nil {
+			printOutcome(stdout, "No clients to update")
 		}
 	}
 	if err != nil {
@@ -143,7 +158,7 @@ func runClientPin(stdout, stderr io.Writer, options Options, call *parsed) int {
 	if err := core.PinManagedClient(home, id, version); err != nil {
 		return printCLIError(stderr, err)
 	}
-	fmt.Fprintf(stdout, "pinned %s %s\n", id, version)
+	printOutcome(stdout, fmt.Sprintf("Pinned %s to %s", id, version))
 	return 0
 }
 
@@ -156,7 +171,7 @@ func runClientUnpin(stdout, stderr io.Writer, options Options, call *parsed) int
 	if err := core.UnpinManagedClient(home, id); err != nil {
 		return printCLIError(stderr, err)
 	}
-	fmt.Fprintf(stdout, "unpinned %s\n", id)
+	printOutcome(stdout, "Unpinned "+id)
 	return 0
 }
 
@@ -286,10 +301,11 @@ func runClientMigrate(stdout, stderr io.Writer, options Options, call *parsed) i
 	}
 	done, err := core.ApplyMigrate(home, steps)
 	failed := 0
+	rows := [][]string{{"Client", "Status", "Config"}}
 	for _, step := range done {
 		switch step.Action {
 		case core.MigrateSaved, core.MigrateCreate:
-			fmt.Fprintf(stdout, "%s  saved  %s\n", step.Client, step.Name)
+			rows = append(rows, []string{step.Client, "saved", step.Name})
 		case core.MigrateRefuse:
 			failed++
 			fmt.Fprintln(stderr, formatErrorLine(fmt.Sprintf("%s has unsaved changes to %s. Nothing was saved for %s. Run 'acm config save %s' or 'acm config discard %s', then retry", step.Client, step.Name, step.Client, step.Client, step.Client)))
@@ -298,13 +314,16 @@ func runClientMigrate(stdout, stderr io.Writer, options Options, call *parsed) i
 			if step.Status.State == core.StateNotImported {
 				word = "no live files"
 			}
-			fmt.Fprintf(stdout, "%s  %s\n", step.Client, word)
+			rows = append(rows, []string{step.Client, word})
 		}
+	}
+	if len(rows) > 1 {
+		cliout.Rows(stdout, rows, nil)
 	}
 	if err != nil {
 		return printCLIError(stderr, err)
 	}
-	fmt.Fprintln(stdout, core.ClientEnvLine(home))
+	fmt.Fprintln(stderr, "acm: hint: run 'acm client shell' for the PATH statement.")
 	fmt.Fprintln(stderr, "acm: hint: aliases and functions were not changed.")
 	if failed > 0 {
 		return 1
@@ -361,10 +380,7 @@ func runConfigList(stdout, stderr io.Writer, options Options, call *parsed) int 
 		}
 		return max(writeJSON(stdout, out), code)
 	}
-	text := formatConfigList(home, statuses, styleFor(options, stdout))
-	if text != "" {
-		fmt.Fprintln(stdout, text)
-	}
+	printConfigList(stdout, home, statuses, styleFor(options, stdout))
 	return code
 }
 
@@ -420,16 +436,14 @@ func runConfigStatus(stdout, stderr io.Writer, options Options, call *parsed) in
 		return max(writeJSON(stdout, out), code)
 	}
 	if client != "" {
-		fmt.Fprintln(stdout, "current config: "+statuses[0].Word())
+		cliout.Record(stdout, [2]string{"current config", publicText(statuses[0].Word())})
 		return code
 	}
-	width := 0
+	rows := [][]string{{"Client", "Current config"}}
 	for _, status := range statuses {
-		width = max(width, len(status.Client))
+		rows = append(rows, []string{status.Client, publicText(status.Word())})
 	}
-	for _, status := range statuses {
-		fmt.Fprintf(stdout, "%-*s  %s\n", width, status.Client, status.Word())
-	}
+	cliout.Rows(stdout, rows, nil)
 	return 0
 }
 
@@ -497,7 +511,7 @@ func runConfigImport(stdout, stderr io.Writer, options Options, call *parsed) in
 	if _, err := core.SwitchAdd(home, client, name, description, from); err != nil {
 		return printCLIError(stderr, err)
 	}
-	fmt.Fprintf(stdout, "imported %s/%s\n", client, name)
+	printOutcome(stdout, fmt.Sprintf("Imported %s/%s", client, name))
 	return 0
 }
 
@@ -535,7 +549,7 @@ func runConfigRename(stdout, stderr io.Writer, options Options, call *parsed) in
 	if err != nil {
 		return printCLIError(stderr, err)
 	}
-	fmt.Fprintln(stdout, text)
+	printResult(stdout, stderr, text)
 	return 0
 }
 
@@ -589,7 +603,7 @@ func runConfigDiff(stdout, stderr io.Writer, options Options, call *parsed) int 
 	}
 	var sections []string
 	for _, id := range core.SwitchClientIDs() {
-		text, err := core.ReadSwitchDiff(home, id)
+		text, err := readConfigDiff(home, id, stderr)
 		if core.IsBusy(err) {
 			sections = append(sections, id+"\n  busy")
 			continue
@@ -607,6 +621,8 @@ func runConfigDiff(stdout, stderr io.Writer, options Options, call *parsed) int 
 	}
 	if len(sections) > 0 {
 		fmt.Fprintln(stdout, strings.Join(sections, "\n"))
+	} else {
+		printOutcome(stdout, "No current configs to compare")
 	}
 	return 0
 }
@@ -644,9 +660,15 @@ func runConfigBackups(stdout, stderr io.Writer, options Options, call *parsed) i
 		}
 		return writeJSON(stdout, out)
 	}
-	for _, row := range rows {
-		fmt.Fprintf(stdout, "%s  %s  %s  %s\n", row.Client, row.Time, row.Reason, row.Path)
+	if len(rows) == 0 {
+		printOutcome(stdout, "No backups found")
+		return 0
 	}
+	table := [][]string{{"Client", "UTC time", "Reason", "Path"}}
+	for _, row := range rows {
+		table = append(table, []string{row.Client, row.Time, row.Reason, core.RedactURLs(row.Path)})
+	}
+	cliout.Rows(stdout, table, nil)
 	return 0
 }
 
@@ -655,24 +677,30 @@ func runFieldList(stdout, stderr io.Writer, options Options, call *parsed) int {
 	if code != 0 {
 		return code
 	}
+	fields, err := core.SwitchFields(home, call.arg(0))
+	if err != nil {
+		return printCLIError(stderr, err)
+	}
 	if call.boolFlag("json") {
-		fields, err := core.SwitchFields(home, call.arg(0))
-		if err != nil {
-			return printCLIError(stderr, err)
-		}
 		out := fieldListJSON{Client: call.arg(0), Fields: []fieldJSON{}}
 		for _, field := range fields {
 			out.Fields = append(out.Fields, fieldJSON{field.File, field.Key, field.Scope, field.Custom})
 		}
 		return writeJSON(stdout, out)
 	}
-	text, err := core.ListSwitchFields(home, call.arg(0))
-	if err != nil {
-		return printCLIError(stderr, err)
+	if len(fields) == 0 {
+		printOutcome(stdout, "No fields tracked")
+		return 0
 	}
-	if text != "" {
-		fmt.Fprintln(stdout, text)
+	rows := [][]string{{"File", "Key", "Scope", "Source"}}
+	for _, field := range fields {
+		source := "built-in"
+		if field.Custom {
+			source = "custom"
+		}
+		rows = append(rows, []string{field.File, core.RedactURLs(field.Key), field.Scope, source})
 	}
+	cliout.Rows(stdout, rows, nil)
 	return 0
 }
 
@@ -686,9 +714,9 @@ func runFieldAdd(stdout, stderr io.Writer, options Options, call *parsed) int {
 	if err != nil {
 		return printCLIError(stderr, err)
 	}
-	fmt.Fprintf(stdout, "updated %s field %s %s\n", client, file, key)
+	printOutcome(stdout, fmt.Sprintf("Updated %s field %s %s", client, file, key))
 	if notice != "" {
-		fmt.Fprintln(stdout, notice)
+		fmt.Fprintln(stderr, publicText(notice))
 	}
 	return 0
 }
@@ -702,7 +730,7 @@ func runFieldRemove(stdout, stderr io.Writer, options Options, call *parsed) int
 	if err := core.RemoveSwitchField(home, client, file, key); err != nil {
 		return printCLIError(stderr, err)
 	}
-	fmt.Fprintf(stdout, "updated %s field %s %s\n", client, file, key)
+	printOutcome(stdout, fmt.Sprintf("Updated %s field %s %s", client, file, key))
 	return 0
 }
 
@@ -711,18 +739,23 @@ func runSchemaList(stdout, stderr io.Writer, options Options, call *parsed) int 
 	if code != 0 {
 		return code
 	}
+	schemas := core.Schemas(home)
 	if call.boolFlag("json") {
 		out := schemaListJSON{Schemas: []schemaJSON{}}
-		for _, schema := range core.Schemas(home) {
+		for _, schema := range schemas {
 			out.Schemas = append(out.Schemas, schemaToJSON(schema))
 		}
 		return writeJSON(stdout, out)
 	}
-	text, err := core.SchemaList(home)
-	if err != nil {
-		return printCLIError(stderr, err)
+	rows := [][]string{{"Client", "Kind", "Version", "Location", "Last error"}}
+	for _, schema := range schemas {
+		row := schemaToJSON(schema)
+		if row.Kind == "" {
+			row.Kind = "not set"
+		}
+		rows = append(rows, []string{row.Client, row.Kind, row.Version, row.Location, row.Error})
 	}
-	fmt.Fprintln(stdout, text)
+	cliout.Rows(stdout, rows, nil)
 	return 0
 }
 
@@ -731,18 +764,24 @@ func runSchemaShow(stdout, stderr io.Writer, options Options, call *parsed) int 
 	if code != 0 {
 		return code
 	}
-	if call.boolFlag("json") {
-		schema, err := core.SchemaOf(home, call.arg(0))
-		if err != nil {
-			return printCLIError(stderr, err)
-		}
-		return writeJSON(stdout, schemaToJSON(schema))
-	}
-	text, err := core.SchemaShow(home, call.arg(0))
+	schema, err := core.SchemaOf(home, call.arg(0))
 	if err != nil {
 		return printCLIError(stderr, err)
 	}
-	fmt.Fprintln(stdout, text)
+	row := schemaToJSON(schema)
+	if call.boolFlag("json") {
+		return writeJSON(stdout, row)
+	}
+	if row.Kind == "" {
+		row.Kind = "not set"
+	}
+	fields := [][2]string{{"client", row.Client}, {"kind", row.Kind}}
+	for _, field := range [][2]string{{"location", row.Location}, {"version", row.Version}, {"fetched", row.FetchedAt}, {"last error", row.Error}} {
+		if field[1] != "" {
+			fields = append(fields, field)
+		}
+	}
+	cliout.Record(stdout, fields...)
 	return 0
 }
 
@@ -752,9 +791,7 @@ func runSchemaUpdate(stdout, stderr io.Writer, options Options, call *parsed) in
 		return code
 	}
 	text, err := core.SchemaUpdate(home, call.arg(0), schemaRuntime(options, stderr))
-	if text != "" {
-		fmt.Fprintln(stdout, text)
-	}
+	printResult(stdout, stderr, text)
 	if err != nil {
 		var failure *core.SwitchFailure
 		if !errors.As(err, &failure) && networkFailed(err.Error()) {
@@ -808,7 +845,7 @@ func runSchemaSource(stdout, stderr io.Writer, options Options, call *parsed) in
 	if err := core.SchemaSetSource(home, id, kind, location); err != nil {
 		return printCLIError(stderr, err)
 	}
-	fmt.Fprintf(stdout, "source %s %s\n", id, kind)
+	printOutcome(stdout, fmt.Sprintf("Set %s schema source to %s", id, kind))
 	return 0
 }
 
@@ -827,7 +864,7 @@ func runSchemaImport(stdout, stderr io.Writer, options Options, call *parsed) in
 	if err != nil {
 		return printCLIError(stderr, err)
 	}
-	fmt.Fprintln(stdout, text)
+	printOutcome(stdout, text)
 	return 0
 }
 

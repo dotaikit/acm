@@ -6,11 +6,12 @@ import (
 	"io"
 	"strings"
 
+	"acm/internal/cliout"
 	"acm/internal/core"
 )
 
 func formatErrorLine(text string) string {
-	text = strings.TrimSpace(core.RedactURLs(text))
+	text = strings.TrimSpace(publicText(text))
 	text = strings.TrimPrefix(text, "acm: error: ")
 	text = strings.TrimPrefix(text, "acm: ")
 	text = strings.TrimPrefix(text, "error: ")
@@ -23,15 +24,19 @@ func formatErrorLine(text string) string {
 	return "acm: error: " + text
 }
 
+func publicText(text string) string {
+	return cliout.Text(core.RedactURLs(text))
+}
+
 func publicErrorText(err error) string {
 	if err == nil {
 		return ""
 	}
 	var failure *core.SwitchFailure
 	if errors.As(err, &failure) && failure != nil {
-		return core.RedactURLs(failure.Text)
+		return publicText(failure.Text)
 	}
-	text := core.RedactURLs(err.Error())
+	text := publicText(err.Error())
 	if core.HasErrorShape(text) {
 		return text
 	}
@@ -156,7 +161,7 @@ func writeUsageError(stderr io.Writer, node *cmdNode, what string) {
 }
 
 func unknownClientLine(name string) string {
-	return fmt.Sprintf("acm: error: unknown client %q. Nothing was changed. Use codex, claude, gemini, or grok.", name)
+	return publicText(fmt.Sprintf("acm: error: unknown client %q. Nothing was changed. Use codex, claude, gemini, or grok.", name))
 }
 
 func needHome(options Options, stderr io.Writer) (string, int) {

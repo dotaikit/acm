@@ -55,8 +55,8 @@ func SwitchCreate(home, client, name, description, endpoint, model, apiKey strin
 }
 
 func validateCreateOptions(client, endpoint, model string) error {
-	if endpoint != "" && strings.ContainsAny(endpoint, " \t\r\n\"") {
-		return fail(1, "the endpoint is invalid: it contains a space or a quote", nothingChanged, "Run again with an --endpoint URL such as https://relay.example/v1")
+	if err := ValidateSwitchEndpoint(endpoint, false); err != nil {
+		return fail(1, err.Error(), nothingChanged, "Run again with an --endpoint URL such as https://relay.example/v1")
 	}
 	if model != "" && !validModelName(model) {
 		return fail(1, fmt.Sprintf("the model name %q is invalid", model), nothingChanged, "Run again with a --model name without spaces or quotes")
@@ -66,6 +66,16 @@ func validateCreateOptions(client, endpoint, model string) error {
 		if model == "" {
 			return fail(1, "creating a grok config needs a model", nothingChanged, "Run again with --model <name>")
 		}
+	}
+	return nil
+}
+
+func ValidateSwitchEndpoint(endpoint string, required bool) error {
+	if required && strings.TrimSpace(endpoint) == "" {
+		return fmt.Errorf("the endpoint is empty or invalid")
+	}
+	if strings.ContainsAny(strings.Trim(endpoint, " \t"), " \t\r\n\"\x00") {
+		return fmt.Errorf("the endpoint is invalid: it contains whitespace, a quote, or a NUL byte")
 	}
 	return nil
 }

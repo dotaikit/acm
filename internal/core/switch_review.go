@@ -6,6 +6,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"acm/internal/cliout"
 )
 
 const (
@@ -54,8 +56,8 @@ func (e *SwitchAction) ConflictText() string {
 	}
 	labels = qualifyChangeRows(labels)
 	for i, group := range e.Groups {
-		fmt.Fprintf(&b, "%d) %s\n", i+1, labels[i].label)
-		fmt.Fprintf(&b, "   live: %s\n   this config: %s\n", group.displayValue(group.From), group.displayValue(group.To))
+		fmt.Fprintf(&b, "%d) %s\n", i+1, cliout.Text(labels[i].label))
+		fmt.Fprintf(&b, "   live: %s\n   this config: %s\n", cliout.Text(group.displayValue(group.From)), cliout.Text(group.displayValue(group.To)))
 	}
 	return strings.TrimRight(b.String(), "\n")
 }
@@ -123,13 +125,17 @@ func SwitchDiffCounts(home, client, name string) (text string, tracked, untracke
 // ReadSwitchDiff is the diff text for 'acm config diff'. It does not wait
 // for another acm process: a held lock is a busy failure (IsBusy).
 func ReadSwitchDiff(home, client string) (string, error) {
+	text, _, _, err := ReadSwitchDiffCounts(home, client)
+	return text, err
+}
+
+func ReadSwitchDiffCounts(home, client string) (text string, config, base int, err error) {
 	unlock, lockErr := lockSwitchClientNow(home, client)
 	if lockErr != nil {
-		return "", lockErr
+		return "", 0, 0, lockErr
 	}
 	defer unlock()
-	text, _, _, err := switchDiffCounts(home, client, "")
-	return text, err
+	return switchDiffCounts(home, client, "")
 }
 
 func switchDiffCounts(home, client, name string) (text string, tracked, untracked int, err error) {

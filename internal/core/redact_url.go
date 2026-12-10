@@ -11,7 +11,16 @@ const urlScheme = "[A-Za-z][A-Za-z0-9+.-]*://"
 
 var urlInOutput = regexp.MustCompile(urlScheme + "[^\\s\"<>\\\\`]+")
 var adjacentURL = regexp.MustCompile("[,;'()\\[\\]]" + urlScheme)
-var urlCredentialPrefix = regexp.MustCompile(`^(?:(?i:sk[-_]|key[-_]|token[-_=:]|gh[opusr]_|github_pat_|xox[baprs]-|bot[0-9]+:)|(?i:token)[A-Z0-9]).`)
+
+func publicAPIPathSegment(segment string) bool {
+	switch segment {
+	case "", "v1", "v1beta", "v2", "api", "openai", "anthropic", "gemini",
+		"chat", "completions", "messages", "models", "responses":
+		return true
+	default:
+		return false
+	}
+}
 
 // RedactURLs removes URL credentials from public diagnostics and field values.
 func RedactURLs(text string) string {
@@ -86,27 +95,16 @@ func redactURL(text string) string {
 		return "[redacted URL]"
 	}
 	segments := strings.Split(u.EscapedPath(), "/")
-	credentialSlot := false
 	for i, escaped := range segments {
 		segment, _ := url.PathUnescape(escaped)
 		name, _, hasParams := strings.Cut(segment, ";")
-		redact := name == "[redacted]" || looksLikeURLCredential(name)
-		// An escaped slash can also separate a credential slot from its value.
-		for _, part := range strings.Split(name, "/") {
-			redact = redact || credentialSlot
-			switch strings.ToLower(part) {
-			case "token", "key", "api-key", "apikey", "secret", "auth", "password":
-				credentialSlot = true
-			default:
-				if part != "" {
-					credentialSlot = false
-				}
-			}
-		}
-		if redact && name != "" {
+		switch {
+		case !publicAPIPathSegment(name):
 			segments[i] = "[redacted]"
-		} else if hasParams {
-			segments[i] = url.PathEscape(name) + ";[redacted]"
+		case hasParams:
+			segments[i] = name + ";[redacted]"
+		default:
+			segments[i] = name
 		}
 	}
 	public := (&url.URL{Scheme: u.Scheme, Host: u.Host}).String() + strings.Join(segments, "/")
@@ -116,30 +114,9 @@ func redactURL(text string) string {
 	return public
 }
 
-func looksLikeURLCredential(segment string) bool {
-	// A router can interpret an escaped slash as another path separator.
-	for _, part := range strings.Split(segment, "/") {
-		if urlCredentialPrefix.MatchString(part) {
-			return true
-		}
-		if len(part) < 20 {
-			continue
-		}
-		letter, digit := false, false
-		for _, ch := range part {
-			letter = letter || (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z')
-			digit = digit || (ch >= '0' && ch <= '9')
-		}
-		if letter && digit {
-			return true
-		}
-	}
-	return false
-}
-
 func displayEndpoint(endpoint string) string {
 	if strings.Contains(endpoint, "://") {
-		return RedactURLs(endpoint)
+		return redactURL(endpoint)
 	}
 	if strings.ContainsAny(endpoint, "@?#/") {
 		return strings.TrimPrefix(redactURL("//"+endpoint), "//")

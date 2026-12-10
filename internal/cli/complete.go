@@ -5,6 +5,8 @@ import (
 	"io"
 	"strings"
 	"time"
+
+	"acm/internal/cliout"
 	"unicode"
 	"unicode/utf8"
 
@@ -23,6 +25,9 @@ type completionResult struct {
 func runComplete(stdout, _ io.Writer, options Options, call *parsed) int {
 	result := completeWords(call.rest, options)
 	for _, candidate := range result.candidates {
+		if cliout.Text(candidate.name) != candidate.name {
+			continue
+		}
 		if candidate.name == ":0" || candidate.name == ":4" {
 			candidate.description = "Name"
 		}

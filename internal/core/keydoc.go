@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"sort"
 	"strings"
+
+	"acm/internal/cliout"
 )
 
 const opaqueKey = "*"
@@ -514,38 +516,17 @@ func displayAccountValue(value string) string {
 	return value
 }
 
-// maxAlignedLabelWidth caps the alignment column. Longer labels, such as
-// projects."…".trust_level, are followed by two spaces and do not push the
-// other rows to the right.
-const maxAlignedLabelWidth = 20
-
-// formatChangeRows lines the values up after the widest field name of at most
-// maxAlignedLabelWidth columns, counting CJK characters as two columns.
 func formatChangeRows(rows []changeRow) []string {
-	width := 0
+	if len(rows) == 0 {
+		return nil
+	}
+	table := make([][]string, 0, len(rows))
 	for _, row := range rows {
-		if w := displayWidth(row.label); w <= maxAlignedLabelWidth {
-			width = max(width, w)
-		}
+		table = append(table, []string{row.label, row.value})
 	}
-	lines := make([]string, 0, len(rows))
-	for _, row := range rows {
-		pad := max(width-displayWidth(row.label), 0) + 2
-		lines = append(lines, row.label+strings.Repeat(" ", pad)+row.value)
-	}
-	return lines
-}
-
-func displayWidth(text string) int {
-	width := 0
-	for _, r := range text {
-		if r >= 0x1100 && (r <= 0x115f || r >= 0x2e80 && r <= 0xa4cf || r >= 0xac00 && r <= 0xd7a3 || r >= 0xf900 && r <= 0xfaff || r >= 0xfe30 && r <= 0xfe4f || r >= 0xff00 && r <= 0xff60 || r >= 0xffe0 && r <= 0xffe6) {
-			width += 2
-			continue
-		}
-		width++
-	}
-	return width
+	var b strings.Builder
+	cliout.Rows(&b, table, nil)
+	return strings.Split(strings.TrimSuffix(b.String(), "\n"), "\n")
 }
 
 func changeLines(changes []accountChange) []string {

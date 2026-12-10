@@ -3,10 +3,11 @@ package core
 import (
 	"bytes"
 	"encoding/json"
-	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
+
+	"acm/internal/cliout"
 )
 
 type accountDetail struct {
@@ -101,34 +102,35 @@ func FormatConfigDetail(detail ConfigDetail) string {
 
 func formatAccountDetail(header string, detail accountDetail) string {
 	var b strings.Builder
-	fmt.Fprintln(&b, header)
+	fields := [][2]string{{"config", header}}
 	if detail.Description != "" {
-		fmt.Fprintf(&b, "description: %s\n", RedactURLs(detail.Description))
+		fields = append(fields, [2]string{"description", RedactURLs(detail.Description)})
 	}
 	login := detail.Login
 	if login == "" {
 		login = "not set"
 	}
-	fmt.Fprintf(&b, "login: %s\n", RedactURLs(login))
+	fields = append(fields, [2]string{"login", RedactURLs(login)})
 	if detail.Account != "" {
-		fmt.Fprintf(&b, "identity: %s\n", RedactURLs(detail.Account))
+		fields = append(fields, [2]string{"identity", RedactURLs(detail.Account)})
 	}
 	if detail.Endpoint != "" {
-		fmt.Fprintf(&b, "endpoint: %s\n", displayEndpoint(detail.Endpoint))
+		fields = append(fields, [2]string{"endpoint", displayEndpoint(detail.Endpoint)})
 	}
 	if detail.Model != "" {
-		fmt.Fprintf(&b, "model: %s\n", RedactURLs(detail.Model))
+		fields = append(fields, [2]string{"model", RedactURLs(detail.Model)})
 	}
 	state := "not set"
 	if detail.KeySet {
 		state = "set"
 	}
-	fmt.Fprintf(&b, "key: %s\n", state)
+	fields = append(fields, [2]string{"key", state})
 	if detail.Credential {
-		fmt.Fprintln(&b, "credentials: set")
+		fields = append(fields, [2]string{"credentials", "set"})
 	}
-	fmt.Fprintf(&b, "current: %s", detail.Current)
-	return b.String()
+	fields = append(fields, [2]string{"current", detail.Current})
+	cliout.Record(&b, fields...)
+	return strings.TrimSuffix(b.String(), "\n")
 }
 
 func readAccountDetail(client, dir string) (accountDetail, error) {

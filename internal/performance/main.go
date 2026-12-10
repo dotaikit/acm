@@ -222,7 +222,7 @@ func installFixture(acm cli, c client, count int) {
 	must(err)
 	for i := 0; i < count; i++ {
 		account := fixtureAccount(i)
-		acm.run(c.id+" setup", "fixture-input-"+account+"\n", nil, 0, []string{"created " + c.id + "/" + account},
+		acm.run(c.id+" setup", "fixture-input-"+account+"\n", nil, 0, []string{"Created " + c.id + "/" + account},
 			"config", "create", c.id, account, "--model", account+"-model", "--api-key-stdin")
 	}
 	switchTo(acm, c, "a")
@@ -406,7 +406,7 @@ func measureCreate(acm cli, c client, label string) {
 	created := filepath.Join(acm.home, ".acm", "configs", c.id, "created")
 	args := createFixtureArgs(c)
 	measure(label, fixtureWriteBudget, func() time.Duration {
-		duration := acm.run(label, "fixture-input-created\n", nil, 0, []string{"created " + c.id + "/created"}, args...)
+		duration := acm.run(label, "fixture-input-created\n", nil, 0, []string{"Created " + c.id + "/created"}, args...)
 		verifyAccount(acm, c, "created", false)
 		must(os.RemoveAll(created))
 		return duration

@@ -99,14 +99,8 @@ func alternateScreenActive(fd int) bool {
 // terminal to the shell. An unread reply stays in the input buffer and appears
 // as typed text, such as 1049;2$y. The query is skipped when this process
 // cannot read the controlling terminal.
-//
-// The read uses a duplicate of fd. That duplicate shares the caller's file
-// description, which is what opening /dev/fd/N does on macOS. O_NONBLOCK is
-// not used: on a shared description it would change the caller's file status
-// flags, and on macOS it does not take effect. Non-canonical VMIN=0 and
-// VTIME=0 make read return immediately on a blocking descriptor, so a silent
-// terminal cannot hold the call past terminalQueryBudget.
 func queryTerminal(fd int, request []byte, ready func([]byte) bool) ([]byte, bool) {
+	deadline := time.Now().Add(terminalQueryBudget)
 	if !claimTerminal(fd) {
 		return nil, false
 	}
@@ -118,6 +112,15 @@ func queryTerminal(fd int, request []byte, ready func([]byte) bool) ([]byte, boo
 	if err != nil {
 		return nil, false
 	}
+	if pending, err := terminalInputBytes(fd); err != nil || pending != 0 {
+		return nil, false
+	}
+	if err := setFileStatusFlags(fd, flags|syscall.O_NONBLOCK); err != nil {
+		return nil, false
+	}
+	// /dev/fd can share the shell's file description. Restore its flags
+	// before returning. VMIN and VTIME also bound reads on Darwin.
+	defer func() { _ = setFileStatusFlags(fd, flags) }()
 	temp := *saved
 	temp.Lflag &^= syscall.ICANON | syscall.ECHO
 	temp.Cc[syscall.VMIN] = 0
@@ -125,24 +128,23 @@ func queryTerminal(fd int, request []byte, ready func([]byte) bool) ([]byte, boo
 	if err := setTermios(fd, &temp); err != nil {
 		return nil, false
 	}
-	defer func() {
-		_ = setTermios(fd, saved)
-		_ = setFileStatusFlags(fd, flags)
-	}()
-	side, err := syscall.Dup(fd)
-	if err != nil {
+	defer func() { _ = setTermios(fd, saved) }()
+	// Switching off canonical mode can reveal a partial line the user
+	// had already typed. Leave it in the input queue for the client.
+	if pending, err := terminalInputBytes(fd); err != nil || pending != 0 {
 		return nil, false
 	}
-	defer syscall.Close(side)
-	if _, err := syscall.Write(side, request); err != nil {
+	if !time.Now().Before(deadline) {
 		return nil, false
 	}
-	deadline := time.Now().Add(terminalQueryBudget)
+	if n, err := syscall.Write(fd, request); err != nil || n != len(request) {
+		return nil, false
+	}
 	buf := make([]byte, 0, 128)
 	tmp := make([]byte, 128)
 	readChunk := func() bool {
 		for spins := 0; spins < 8; spins++ {
-			n, readErr := syscall.Read(side, tmp)
+			n, readErr := syscall.Read(fd, tmp)
 			if readErr == syscall.EINTR {
 				continue
 			}
@@ -179,6 +181,15 @@ func queryTerminal(fd int, request []byte, ready func([]byte) bool) ([]byte, boo
 		return buf, true
 	}
 	return nil, false
+}
+
+func terminalInputBytes(fd int) (int32, error) {
+	var count int32
+	_, _, errno := syscall.Syscall(syscall.SYS_IOCTL, uintptr(fd), terminalInputRequest, uintptr(unsafe.Pointer(&count)))
+	if errno != 0 {
+		return 0, errno
+	}
+	return count, nil
 }
 
 func fileStatusFlags(fd int) (int, error) {
@@ -255,7 +266,13 @@ func restoreTTY(fd int, saved *syscall.Termios, kitty *int) {
 	}
 	// Leaving the alternate screen restores the previous buffer. Do it only
 	// when that screen is still up, or a one-line command loses its output.
-	if alternateScreenActive(fd) {
+	alternate := alternateScreenActive(fd)
+	flags, err := fileStatusFlags(fd)
+	if err != nil || setFileStatusFlags(fd, flags|syscall.O_NONBLOCK) != nil {
+		return
+	}
+	defer func() { _ = setFileStatusFlags(fd, flags) }()
+	if alternate {
 		_, _ = syscall.Write(fd, []byte(alternateScreenExit))
 	}
 	_, _ = syscall.Write(fd, []byte(terminalPrivateModeReset))

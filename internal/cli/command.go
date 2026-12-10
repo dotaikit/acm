@@ -212,8 +212,8 @@ func commands() *cmdNode {
 }
 
 func buildCommands() *cmdNode {
-	yes := flagSpec{name: "yes", alias: "y", help: "Answer yes to the confirmation."}
-	jsonFlag := flagSpec{name: "json", help: "Print the result as JSON."}
+	yes := flagSpec{name: "yes", alias: "y", help: "Answer yes to the confirmation. Declining exits 0 without changing anything."}
+	jsonFlag := flagSpec{name: "json", alias: "j", help: "Print the result as JSON."}
 	description := flagSpec{name: "description", value: "text", help: "Set the config description."}
 	endpoint := flagSpec{name: "endpoint", value: "url", help: "Set the API endpoint.", conflicts: []string{"endpoint-stdin", "endpoint-file"}}
 	endpointStdin := flagSpec{name: "endpoint-stdin", help: "Read the API endpoint from one line of standard input."}
@@ -294,7 +294,7 @@ func buildCommands() *cmdNode {
 				clients: true,
 				children: []*cmdNode{
 					{name: "list", summary: "List saved configs.", positionals: []posSpec{optionalClient}, flags: []flagSpec{jsonFlag}, run: runConfigList, example: "acm config list codex"},
-					{name: "status", summary: "Show the current config.", note: "Finishes any pending recovery before reporting the state. A named client in the busy or error state exits 1. Listing all clients includes those states and exits 0.", positionals: []posSpec{optionalClient}, flags: []flagSpec{jsonFlag}, run: runConfigStatus, example: "acm config status codex"},
+					{name: "status", summary: "Show the current config.", note: "Finishes any pending recovery before reporting the state. A named client in the busy, missing config, or error state exits 1. Listing all clients includes those states and exits 0.", positionals: []posSpec{optionalClient}, flags: []flagSpec{jsonFlag}, run: runConfigStatus, example: "acm config status codex"},
 					{name: "use", summary: "Overlay a saved config on the live files.", usage: "acm config use <client> [name] [--save | --discard] [--keep-live | --take-config]", positionals: []posSpec{clientPos, {name: "name"}}, flags: []flagSpec{save, discard, keep, take}, run: runConfigUse, example: "acm config use codex work"},
 					{name: "show", summary: "Show a saved config.", positionals: []posSpec{clientPos, namePos}, flags: []flagSpec{jsonFlag}, run: runConfigShow, example: "acm config show codex work"},
 					{name: "create", summary: "Create a config from an API key.", positionals: []posSpec{clientPos, {name: "name"}}, flags: []flagSpec{description, endpoint, endpointStdin, endpointFile, model, apiKey}, run: runConfigCreate, example: "acm config create codex work --model demo"},
@@ -419,7 +419,7 @@ func parseAt(node *cmdNode, args []string) (*parsed, error) {
 		if isFlagToken(arg) {
 			name, value, extra, err := takeFlag(node, args, i)
 			if err != nil {
-				if node.commandPath() != "acm config diff" {
+				if node.commandPath() != "acm config diff" && node.commandPath() != "acm upgrade" {
 					return nil, err
 				}
 				if flagError == nil {
@@ -428,7 +428,10 @@ func parseAt(node *cmdNode, args []string) (*parsed, error) {
 				continue
 			}
 			if _, exists := call.flags[name]; exists {
-				return call, &parseError{node: node, what: fmt.Sprintf("flag --%s was given twice", name)}
+				if flagError == nil {
+					flagError = &parseError{node: node, what: fmt.Sprintf("flag --%s was given twice", name)}
+				}
+				continue
 			}
 			call.flags[name] = value
 			i += extra

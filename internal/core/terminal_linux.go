@@ -4,6 +4,8 @@ package core
 
 import "syscall"
 
+const terminalInputRequest = syscall.TIOCINQ
+
 func getTermios(fd int) (*syscall.Termios, error) {
 	return ioctlGetTermios(fd, syscall.TCGETS)
 }

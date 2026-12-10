@@ -117,7 +117,7 @@ func TestChangeRowsQualifyCollidingLabels(t *testing.T) {
 		{File: "config.toml", Key: "x.base_url", From: `base_url = "c"`, To: `base_url = "d"`},
 	}
 	got = strings.Join(changeLines(codex), "\n")
-	want = "endpoint (base_url)  a -> b\n" +
+	want = "endpoint (base_url)    a -> b\n" +
 		"endpoint (x.base_url)  c -> d"
 	if got != want {
 		t.Fatalf("same-source rows =\n%s\nwant\n%s", got, want)
@@ -317,9 +317,9 @@ func TestChangeRowsModelLabelOnlyForTopLevelKeys(t *testing.T) {
 		{File: "config.toml", Key: "profiles.fast.model", From: `model = "c"`, To: `model = "d"`},
 	}
 	got := strings.Join(changeLines(codex), "\n")
-	want := "model                gpt-a -> gpt-b\n" +
+	want := "model                     gpt-a -> gpt-b\n" +
 		"model_providers.one.name  One -> Uno\n" +
-		"profiles.fast.model  c -> d"
+		"profiles.fast.model       c -> d"
 	if got != want {
 		t.Fatalf("codex rows =\n%s\nwant\n%s", got, want)
 	}
@@ -337,16 +337,16 @@ func TestChangeRowsModelLabelOnlyForTopLevelKeys(t *testing.T) {
 	}
 }
 
-func TestChangeRowsAlignmentIgnoresLongLabels(t *testing.T) {
+func TestChangeRowsAlignLongLabels(t *testing.T) {
 	codex := []accountChange{
 		{File: "config.toml", Key: "model", From: `model = "gpt-a"`, To: `model = "gpt-b"`},
 		{File: "config.toml", Key: `projects."/home/me/work/some/long/path".trust_level`, From: `trust_level = "untrusted"`, To: `trust_level = "trusted"`},
 		{File: "config.toml", Key: "model_reasoning_effort", From: `model_reasoning_effort = "low"`, To: `model_reasoning_effort = "high"`},
 	}
 	got := strings.Join(changeLines(codex), "\n")
-	want := "model             gpt-a -> gpt-b\n" +
+	want := "model                                                gpt-a -> gpt-b\n" +
 		`projects."/home/me/work/some/long/path".trust_level  untrusted -> trusted` + "\n" +
-		"reasoning effort  low -> high"
+		"reasoning effort                                     low -> high"
 	if got != want {
 		t.Fatalf("rows =\n%s\nwant\n%s", got, want)
 	}

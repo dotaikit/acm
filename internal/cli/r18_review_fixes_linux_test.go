@@ -97,12 +97,10 @@ func TestREADMEUsesSameRemovalConflictRecovery(t *testing.T) {
 	readme := string(mustReadCLI(t, filepath.Join("..", "..", "README.md")))
 	const recovery = "`acm config discard <client>`"
 	_, configStatus, _ := strings.Cut(readme, "### Status\n")
-	status, prompts, _ := strings.Cut(configStatus, "### Prompts\n")
-	prompts, _, _ = strings.Cut(prompts, "### Exit codes\n")
-	for title, section := range map[string]string{"Status": status, "Prompts": prompts} {
-		if !strings.Contains(section, "interrupted removal") || !strings.Contains(section, recovery) {
-			t.Fatalf("%s does not document discard for an interrupted removal", title)
-		}
+	status, _, _ := strings.Cut(configStatus, "\n## ")
+	if !strings.Contains(status, "interrupted removal") || !strings.Contains(status, recovery) ||
+		!strings.Contains(status, "(docs/cli.md)") {
+		t.Fatal("README status does not document removal recovery and link the CLI contract")
 	}
 }
 
@@ -202,23 +200,23 @@ func TestConfigEndpointPromptDisablesEcho(t *testing.T) {
 func TestCredentialPathAndQueryMarkersAreRedacted(t *testing.T) {
 	home := t.TempDir()
 	markInstalled(t, home, "claude")
-	const endpoint = "https://relay.example/v1/API-KEY/m1/items;session=m2?template={m3}&key=m4"
+	const endpoint = "https://relay.example/v1/opaque7/models;session=m2?template={m3}&key=m4"
 	settings := fmt.Sprintf(`{"env":{"ANTHROPIC_BASE_URL":%q}}`, endpoint)
 	seedSwitchAccount(t, home, "claude", "work", endpoint, map[string]string{"settings.json": settings})
 	if _, err := core.ApplySwitch(home, "claude", "work"); err != nil {
 		t.Fatal(err)
 	}
 	mustWriteFile(t, filepath.Join(home, ".claude", "settings.json"),
-		strings.ReplaceAll(settings, "m1", "m5"), 0o600)
+		strings.ReplaceAll(settings, "opaque7", "opaque8"), 0o600)
 	source := fmt.Sprintf(`{"kind":"url","location":%q,"error":%q}`, endpoint, "request failed for "+endpoint)
 	mustWriteFile(t, filepath.Join(home, ".acm", "schema", "claude", "source.json"), source, 0o600)
-	for _, args := range [][]string{{"config", "show", "claude", "work"}, {"config", "diff", "claude"}, {"schema", "show", "claude"}} {
+	for _, args := range [][]string{{"config", "show", "claude", "work"}, {"config", "diff", "claude"}, {"schema", "show", "claude"}, {"config", "list", "claude"}} {
 		for _, format := range [][]string{nil, {"--json"}} {
 			code, stdout, stderr := run3(t, home, false, "", append(args, format...)...)
-			if code != 0 || !strings.Contains(stdout, "https://relay.example/v1/API-KEY/[redacted]/items;[redacted]?[redacted]") {
+			if code != 0 || !strings.Contains(stdout, "https://relay.example/v1/[redacted]/models;[redacted]?[redacted]") {
 				t.Fatalf("%v = %d, %q, %q", args, code, stdout, stderr)
 			}
-			for _, marker := range []string{"m1", "m2", "m3", "m4", "m5"} {
+			for _, marker := range []string{"opaque7", "m2", "m3", "m4", "opaque8"} {
 				if strings.Contains(stdout+stderr, marker) {
 					t.Fatalf("%v disclosed a marker", args)
 				}
@@ -230,10 +228,10 @@ func TestCredentialPathAndQueryMarkersAreRedacted(t *testing.T) {
 		return nil, "", fmt.Errorf("failed fetching %s", endpoint)
 	}}}
 	if code := RunWithOptions([]string{"schema", "update", "claude"}, &stdout, &stderr, options); code != 1 ||
-		!strings.Contains(stderr.String(), "failed fetching https://relay.example/v1/API-KEY/[redacted]") {
+		!strings.Contains(stderr.String(), "failed fetching https://relay.example/v1/[redacted]") {
 		t.Fatalf("schema error = %d, %s", code, &stderr)
 	}
-	for _, marker := range []string{"m1", "m2", "m3", "m4"} {
+	for _, marker := range []string{"opaque7", "m2", "m3", "m4"} {
 		if strings.Contains(stderr.String(), marker) {
 			t.Fatal("schema error disclosed a marker")
 		}

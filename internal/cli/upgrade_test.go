@@ -39,7 +39,7 @@ func TestUpgradeStableCheckReportsVersionOlderThanLocalPre(t *testing.T) {
 			t.Fatalf("check exit %d, stderr %q", code, stderr.String())
 		}
 		if len(args) == 2 {
-			if !strings.Contains(stdout.String(), "latest: 0.1.0\nstatus: installed version is newer\n") {
+			if !strings.Contains(stdout.String(), "latest:   0.1.0\nstatus:   installed version is newer\n") {
 				t.Fatalf("check output %q", stdout.String())
 			}
 		} else {
@@ -132,7 +132,7 @@ func TestWindowsUpToDateUpgradeSucceeds(t *testing.T) {
 		Home: t.TempDir(), IsTerminal: func() bool { return true },
 		Upgrade: UpgradeOptions{APIBaseURL: server.URL, GOOS: "windows", GOARCH: "amd64", Client: server.Client()},
 	})
-	if code != 0 || !strings.Contains(stdout.String(), "status: up-to-date") || stderr.Len() != 0 {
+	if code != 0 || !strings.Contains(stdout.String(), "status:   up-to-date") || stderr.Len() != 0 {
 		t.Fatalf("exit %d, stdout %q, stderr %q", code, stdout.String(), stderr.String())
 	}
 }
@@ -248,12 +248,12 @@ func TestRunUpgradeInstallsConfirmedReleaseWithoutRequery(t *testing.T) {
 	}
 	data, err := os.ReadFile(path)
 	question := ") with " + version + ". The current binary is kept as " + path + ".old. Continue? [y/N] "
-	if code != 0 || !strings.HasPrefix(stderr.String(), "This replaces "+path+" (") || !strings.HasSuffix(stderr.String(), question) || err != nil || string(data) != fixtureNewExecutable {
+	if code != 0 || !strings.Contains(stderr.String(), "This replaces "+path+" (") || !strings.Contains(stderr.String(), question) || err != nil || string(data) != fixtureNewExecutable {
 		t.Fatalf("confirmed release not installed, exit=%d, read error=%v", code, err)
 	}
 	if lists.Load() != 0 || latest.Load() != 1 ||
 		strings.Contains(stdout.String(), "This replaces") ||
-		!strings.Contains(stdout.String(), "updated acm to "+version) {
+		!strings.Contains(stdout.String(), "Updated acm to "+version) {
 		t.Fatal("confirmation, installed release, and query count disagree")
 	}
 }
@@ -305,7 +305,7 @@ func TestRunUpgradeFailureStagesPreserveBinaryAndRedactURLs(t *testing.T) {
 				Upgrade: UpgradeOptions{APIBaseURL: server.URL, GOOS: "linux", GOARCH: "amd64", Executable: path, Client: server.Client()},
 			})
 			want := "acm: error: " + tc.message + ". Current version kept. " + tc.next + "\n"
-			if code != 1 || stderr.String() != want {
+			if code != 1 || !strings.HasSuffix(stderr.String(), want) {
 				t.Fatal("incorrect exit code or upgrade diagnostic")
 			}
 			stdout.Reset()

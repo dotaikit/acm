@@ -12,6 +12,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"acm/internal/cliout"
 )
 
 var writeSwitchFile = writeFileAtomic
@@ -139,7 +141,7 @@ func noteBackup(message, backup string) string {
 	if backup == "" {
 		return message
 	}
-	return "backed up: " + backup + "\n" + message
+	return "backed up: " + cliout.Text(backup) + "\n" + message
 }
 
 func backupLiveSwitchFiles(home, client string, files []string) (string, error) {
@@ -511,11 +513,14 @@ func writeFileAtomic(path string, data []byte, mode os.FileMode) error {
 // replaceFileAtomic syncs the file. Callers that write several entries in
 // one directory can sync their parent together before publishing the result.
 func replaceFileAtomic(path string, data []byte, mode os.FileMode) error {
-	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
+	return replaceFileAtomicFrom(filepath.Dir(path), path, data, mode)
+}
+
+func replaceFileAtomicFrom(stageDir, path string, data []byte, mode os.FileMode) error {
+	if err := os.MkdirAll(stageDir, 0o700); err != nil {
 		return err
 	}
-	temp, err := os.CreateTemp(dir, ".acm-*")
+	temp, err := os.CreateTemp(stageDir, ".acm-*")
 	if err != nil {
 		return err
 	}
@@ -553,8 +558,7 @@ func replaceFileAtomic(path string, data []byte, mode os.FileMode) error {
 	return nil
 }
 
-// clientFileMode keeps the permissions of a file acm rewrites; a file acm
-// creates is private (0600).
+// Client credential files and newly created files are private (0600).
 func clientFileMode(path string) os.FileMode {
 	if clientCredentialFile(path) {
 		return 0o600
@@ -571,9 +575,20 @@ func clientCredentialFile(path string) bool {
 		return true
 	case "settings.json":
 		return filepath.Base(filepath.Dir(path)) == ".claude"
+	case "config.toml":
+		dir := filepath.Base(filepath.Dir(path))
+		return dir == ".codex" || dir == ".grok"
 	default:
 		return false
 	}
+}
+
+func clientFileNeedsModeRepair(path string) bool {
+	if !clientCredentialFile(path) {
+		return false
+	}
+	info, err := os.Lstat(path)
+	return err == nil && info.Mode().IsRegular() && info.Mode() != 0o600
 }
 
 func writeClientFile(path string, data []byte) error {

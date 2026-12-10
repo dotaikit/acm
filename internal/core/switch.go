@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+
+	"acm/internal/cliout"
 	"time"
 )
 
@@ -296,7 +298,7 @@ func SwitchRemoveAt(home, client, name string, at time.Time) (string, error) {
 		if journal.Backup != "" {
 			backup = journal.Backup
 		}
-		return fmt.Sprintf("removed %s/%s. The config is kept in %s.", spec.id, name, backup), nil
+		return fmt.Sprintf("removed %s/%s. The config is kept in %s.", spec.id, name, cliout.Text(backup)), nil
 	}
 	destDir := switchConfigDir(home, spec.id, name)
 	info, err := os.Stat(destDir)
@@ -665,9 +667,9 @@ func applyClaudeSwitch(home string, spec switchClientSpec, config SwitchConfig) 
 // success text stored in meta.json.
 func switchSuccessLine(name, description string) string {
 	if description != "" {
-		return fmt.Sprintf("→ Switched to %s (%s)", name, description)
+		return fmt.Sprintf("Switched to %s (%s)", cliout.Text(name), cliout.Text(RedactURLs(description)))
 	}
-	return "→ Switched to " + name
+	return "Switched to " + cliout.Text(name)
 }
 
 // writePrivateFile replaces path with a 0600 file atomically.
