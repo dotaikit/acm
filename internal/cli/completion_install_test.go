@@ -97,6 +97,8 @@ func TestInstallShellCompletion(t *testing.T) {
 					if _, err := fmt.Fprint(stdin, terminalInput); err != nil {
 						t.Fatal(err)
 					}
+				} else {
+					call = exec.CommandContext(ctx, requireCompletionTool(t, "setsid"), "sh", installer)
 				}
 				call.Env = []string{"HOME=" + home, "PATH=" + filepath.Join(downloads, "bin") + ":" + os.Getenv("PATH"),
 					"SHELL=/bin/" + test.shell, "ACM_INSTALL_DIR=" + filepath.Dir(target), "ACM_VERSION=v1.2.3",
@@ -112,8 +114,8 @@ func TestInstallShellCompletion(t *testing.T) {
 			if !strings.Contains(out, "installed acm 1.2.3") || !strings.Contains(out, test.wantOutput) {
 				t.Fatalf("unexpected installer output: %q, wanted %q", out, test.wantOutput)
 			}
-			if test.tty == "" && strings.Contains(out, "[y/N]") {
-				t.Fatalf("prompt in nonterminal run: %q", out)
+			if test.tty == "" && (strings.Contains(out, "[y/N]") || strings.Contains(out, "/dev/tty")) {
+				t.Fatalf("terminal prompt or diagnostic in nonterminal run: %q", out)
 			}
 			if _, err := os.Stat(target); err != nil {
 				t.Fatalf("acm was not installed: %v", err)

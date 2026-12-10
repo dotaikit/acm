@@ -15,7 +15,7 @@ import (
 	"acm/internal/core"
 )
 
-const urlCredentials = "https://fixture-user:fixture-password@relay.example/v1?token=fixture-query"
+const urlCredentials = "https://fixture-user:fixture-password@relay.example:8443/v1?token=fixture-query"
 
 func TestConfigEndpointCredentialsAreRedacted(t *testing.T) {
 	home := t.TempDir()
@@ -28,7 +28,7 @@ func TestConfigEndpointCredentialsAreRedacted(t *testing.T) {
 	if _, err := core.ApplySwitch(home, "claude", "work"); err != nil {
 		t.Fatal(err)
 	}
-	mustWriteFile(t, live, `{"env":{"ANTHROPIC_BASE_URL":"https://relay.example/other?token=fixture-query"}}`, 0o600)
+	mustWriteFile(t, live, `{"env":{"ANTHROPIC_BASE_URL":"https://relay.example:8443/v2/sk-fixture-path-marker?token=fixture-query"}}`, 0o600)
 	for _, args := range [][]string{
 		{"config", "show", "claude", "work"}, {"config", "show", "claude", "work", "--json"},
 		{"config", "diff", "claude"}, {"config", "diff", "claude", "--json"},
@@ -39,8 +39,14 @@ func TestConfigEndpointCredentialsAreRedacted(t *testing.T) {
 			t.Fatalf("%v = %d, config diagnostic present=%t", args, code, stderr.Len() != 0)
 		}
 		assertNoMarkerCredentials(t, stdout.String()+stderr.String())
-		if args[1] != "status" && !strings.Contains(stdout.String(), "relay.example") {
-			t.Fatalf("%s omitted the redacted endpoint", args[1])
+		if strings.Contains(stdout.String()+stderr.String(), "sk-fixture-path-marker") {
+			t.Fatalf("%v disclosed the path marker", args)
+		}
+		if args[1] != "status" && !strings.Contains(stdout.String(), "https://relay.example:8443/v1?[redacted]") {
+			t.Fatalf("%v omitted the original endpoint path: %s", args, &stdout)
+		}
+		if args[1] == "diff" && !strings.Contains(stdout.String(), "https://relay.example:8443/v2/[redacted]?[redacted]") {
+			t.Fatalf("%v omitted the changed endpoint path: %s", args, &stdout)
 		}
 	}
 }
@@ -71,7 +77,7 @@ func TestSchemaSourcesKeepLastGoodCopy(t *testing.T) {
 					}
 				}))
 				t.Cleanup(server.Close)
-				location = strings.Replace(server.URL, "://", "://fixture-user:fixture-password@", 1) + "?token=fixture-query"
+				location = server.URL
 			} else {
 				kind = "command"
 				location = "# fixture-query\n" + map[string]string{

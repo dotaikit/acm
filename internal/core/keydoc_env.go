@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"path/filepath"
 	"regexp"
-	"slices"
 	"sort"
 	"strings"
 )
@@ -71,6 +70,10 @@ func validateGeminiEnv(dir string, custom map[string]bool) error {
 	if err != nil {
 		return err
 	}
+	return validateProjectedEnv(path, data, custom)
+}
+
+func validateProjectedEnv(path string, data []byte, custom map[string]bool) error {
 	return validateEnvDoc(path, data, func(key string) bool {
 		return stackListedKey("gemini", ".env", key, custom)
 	})
@@ -150,7 +153,9 @@ func rememberEnvLines(live string, updates map[string]string, positions map[stri
 	}
 	for i, line := range lines {
 		if key, ok := envAssignmentName(line); ok && updates[key] == deletedAccountKey {
-			positions[key] = envLinePosition{Index: i, Ending: envLineEnding(line), Before: anchors[:i], After: anchors[i+1:]}
+			if _, known := positions[key]; !known {
+				positions[key] = envLinePosition{Index: i, Ending: envLineEnding(line), Before: anchors[:i], After: anchors[i+1:]}
+			}
 		}
 	}
 	return positions
@@ -236,14 +241,48 @@ func envRestoreIndex(lines []string, position envLinePosition) int {
 	consider(position.After, 0, -1)
 	consider(position.Before, len(position.Before)-1, 1)
 
-	// If every line is ambiguous, the exact remaining layout still identifies
-	// the gap when the only change was the removal of this assignment.
-	if bestDistance > rememberedLines && len(layout) == rememberedLines &&
-		slices.Equal(layout[:len(position.Before)], position.Before) &&
-		slices.Equal(layout[len(position.Before):], position.After) {
-		return len(position.Before)
+	if bestDistance > rememberedLines {
+		bestIndex = min(max(position.Index, 0), len(layout))
+	}
+	// Corroborate the gap with anchors on both sides. Ordered matching
+	// allows unrelated insertions between repeated lines and unique anchors.
+	before := envAnchorMatches(layout, position.Before, false)
+	after := envAnchorMatches(layout, position.After, true)
+	anchorIndex := bestIndex
+	bestMatches := before[bestIndex] + after[len(layout)-bestIndex]
+	for index := range before {
+		matches := before[index] + after[len(layout)-index]
+		if matches > bestMatches || (matches == bestMatches && envDistance(index, anchorIndex) < envDistance(bestIndex, anchorIndex)) {
+			bestIndex, bestMatches = index, matches
+		}
 	}
 	return bestIndex
+}
+
+func envDistance(left, right int) int {
+	return max(left, right) - min(left, right)
+}
+
+// Return ordered matches for each prefix, or suffix for the following anchors.
+func envAnchorMatches(layout, anchors []string, reverse bool) []int {
+	result := make([]int, len(layout)+1)
+	next := 0
+	for i, line := range layout {
+		if reverse {
+			line = layout[len(layout)-1-i]
+		}
+		if next < len(anchors) {
+			index := next
+			if reverse {
+				index = len(anchors) - 1 - next
+			}
+			if line == anchors[index] {
+				next++
+			}
+		}
+		result[i+1] = next
+	}
+	return result
 }
 
 // Restore known assignments before adding new keys. The saved line ending

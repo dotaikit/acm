@@ -121,7 +121,8 @@ func TestJSONShapesArePinned(t *testing.T) {
 	}{
 		{[]string{"version", "--json"}, []string{"version", "commit", "build_date"}},
 		{[]string{"doctor", "--json"}, append([]string{"checks"}, prefixed("checks[].", "name", "status", "detail")...)},
-		{[]string{"upgrade", "--check", "--json"}, []string{"current", "channel", "latest", "status", "asset", "managed_by", "upgrade_command", "executable", "shims", "rollback", "recovery"}},
+		{[]string{"upgrade", "--check", "--json"}, append([]string{"current", "channel", "latest", "status", "asset", "managed_by", "upgrade_command", "executable", "shims", "rollback", "recovery", "timings_ms"},
+			prefixed("timings_ms.", "release_lookup", "download", "verification", "replacement", "post_upgrade")...)},
 		{[]string{"client", "list", "--json"}, append([]string{"clients"}, prefixed("clients[].", "client", "installed", "version", "path")...)},
 		{[]string{"client", "update", "--check", "--json"}, append([]string{"clients"}, prefixed("clients[].", "client", "state", "current", "target")...)},
 		{[]string{"config", "status", "--json"}, append([]string{"clients"}, prefixed("clients[].", status...)...)},

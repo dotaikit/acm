@@ -282,24 +282,41 @@ secure_install_directory() {
 
 warn_writable_ancestors() (
 	[ -n "${HOME:-}" ] || exit 0
-	home_dir=$(CDPATH= cd -P -- "$HOME" && pwd -P) || exit 0
 	dir=$1
 	while [ ! -d "$dir" ]; do
 		dir=$(dirname -- "$dir")
 	done
-	dir=$(CDPATH= cd -P -- "$dir" && pwd -P) || exit 0
-	case "$dir" in
-		"$home_dir"|"$home_dir"/*) ;;
-		*) exit 0 ;;
-	esac
-	while :; do
-		if [ -n "$(find "$dir" -prune \( -perm -0020 -o -perm -0002 \) -print)" ]; then
-			quoted=$(printf '%s' "$dir" | sed "s/'/'\\\\''/g")
-			printf "acm install: warning: %s is group- or other-writable. Run chmod go-w '%s'.\n" "$dir" "$quoted" >&2
-		fi
-		[ "$dir" != "$home_dir" ] || break
-		dir=$(dirname -- "$dir")
-	done
+	newline='
+'
+	seen=$newline
+	check_path() {
+		home_dir=$1
+		path=$2
+		case "$path" in
+			"$home_dir"|"$home_dir"/*) ;;
+			*) return 0 ;;
+		esac
+		while :; do
+			case "$seen" in
+				*"$newline$path$newline"*) ;;
+				*)
+					if [ -n "$(find -H "$path" -prune \( -perm -0020 -o -perm -0002 \) -print)" ]; then
+						quoted=$(printf '%s' "$path" | sed "s/'/'\\\\''/g")
+						printf "acm install: warning: %s is group- or other-writable. Run chmod go-w '%s'.\n" "$path" "$quoted" >&2
+					fi
+					seen="$seen$path$newline"
+					;;
+			esac
+			[ "$path" != "$home_dir" ] || break
+			path=$(dirname -- "$path")
+		done
+	}
+	logical_home=$(CDPATH= cd -L -- "$HOME" && pwd -L) || exit 0
+	logical_dir=$(CDPATH= cd -L -- "$dir" && pwd -L) || exit 0
+	physical_home=$(CDPATH= cd -P -- "$HOME" && pwd -P) || exit 0
+	physical_dir=$(CDPATH= cd -P -- "$dir" && pwd -P) || exit 0
+	check_path "$logical_home" "$logical_dir"
+	check_path "$physical_home" "$physical_dir"
 )
 
 warn_writable_ancestors "$install_dir"
@@ -597,13 +614,13 @@ offer_completion() {
 	case "${ACM_COMPLETION:-}" in
 		yes|no) answer="$ACM_COMPLETION" ;;
 		*)
-			if ! answer=$(
+			if ! answer=$( {
 				exec 8<>/dev/tty
 				printf 'Add tab completion to %s? [y/N] ' "$rc" >&8
 				answer=
 				IFS= read -r answer <&8 || :
 				printf '%s' "$answer"
-			) 2>/dev/null; then
+			} 2>/dev/null ); then
 				printf 'To enable tab completion, add this to %s:\n  %s\n' "$rc" "$load"
 				return 0
 			fi

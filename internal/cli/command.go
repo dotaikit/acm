@@ -259,6 +259,7 @@ func buildCommands() *cmdNode {
 				flags: []flagSpec{
 					{name: "check", help: "Only check for a newer release."},
 					{name: "pre", help: "Use the pre-release channel for this run."},
+					{name: "timing", help: "Print upgrade phase durations in milliseconds to stderr."},
 					yes, jsonFlag,
 				},
 				run: runUpgradeCommand, example: "acm upgrade --check",
@@ -274,6 +275,7 @@ func buildCommands() *cmdNode {
 				children: []*cmdNode{
 					{name: "list", summary: "List installed clients.", note: "Give a client name to validate its active package tree.", positionals: []posSpec{optionalClient}, flags: []flagSpec{jsonFlag}, run: runClientList, example: "acm client list"},
 					{name: "install", summary: "Install a client under ~/.acm.", note: "Uses the saved pin or looks up the latest version on the npm registry. Run 'acm client list' to check what is installed locally.", positionals: []posSpec{clientPos}, flags: []flagSpec{{name: "version", value: "version", help: "Install this exact version."}, {name: "reinstall", help: "Fetch a fresh copy even if the version already exists."}}, run: runClientInstall, example: "acm client install codex"},
+					{name: "remove", summary: "Remove an inactive package directory.", note: "Use the directory name printed in the upgrade warning. This keeps the selected version and pin.", positionals: []posSpec{clientPos, {name: "version", required: true}}, run: runClientRemove, example: "acm client remove codex 1.2.3"},
 					{name: "update", summary: "Update an installed client, or every installed client.", positionals: []posSpec{optionalClient}, flags: []flagSpec{{name: "check", help: "Only check for newer versions."}, jsonFlag}, run: runClientUpdateCommand, example: "acm client update --check"},
 					{name: "pin", summary: "Pin a client to a version.", positionals: []posSpec{clientPos, {name: "version", required: true}}, run: runClientPin, example: "acm client pin codex 1.2.3"},
 					{name: "unpin", summary: "Remove a client's pin.", positionals: []posSpec{clientPos}, run: runClientUnpin, example: "acm client unpin codex"},
@@ -323,7 +325,7 @@ func buildCommands() *cmdNode {
 						name: "source", summary: "Set where a schema is fetched from.",
 						positionals: []posSpec{clientPos},
 						flags: []flagSpec{
-							{name: "url", value: "url", help: "Fetch from this URL. Use --url-file or --url-stdin for credentials.", oneOf: true, conflicts: []string{"command", "url-file", "url-stdin"}},
+							{name: "url", value: "url", help: "Fetch from this URL. For credentials, use HTTPS with --url-file or --url-stdin.", oneOf: true, conflicts: []string{"command", "url-file", "url-stdin"}},
 							{name: "command", value: "command", help: "Run this command; its output is the schema.", oneOf: true, conflicts: []string{"url", "url-file", "url-stdin"}},
 							{name: "url-file", value: "path", help: "Read a URL containing credentials from a file.", oneOf: true, conflicts: []string{"url", "command", "url-stdin"}},
 							{name: "url-stdin", help: "Read a URL containing credentials from standard input.", oneOf: true, conflicts: []string{"url", "command", "url-file"}},

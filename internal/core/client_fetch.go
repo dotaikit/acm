@@ -127,7 +127,7 @@ func fetchManagedArchiveWithContext(ctx context.Context, id, version, dest strin
 		}
 		var exit *exec.ExitError
 		if errors.As(err, &exit) {
-			if npmVersionResolutionFailed(diagnostics) {
+			if npmVersionResolutionFailed(diagnostics, args[len(args)-1]) {
 				return ErrClientVersionResolution
 			}
 			return fmt.Errorf("%w: %s", ErrNPMInstall, exit.ProcessState)
@@ -137,18 +137,25 @@ func fetchManagedArchiveWithContext(ctx context.Context, id, version, dest strin
 	return linkNPMBin(dest, id)
 }
 
-func npmVersionResolutionFailed(diagnostics *os.File) bool {
+func npmVersionResolutionFailed(diagnostics *os.File, requested string) bool {
 	if _, err := diagnostics.Seek(0, io.SeekStart); err != nil {
 		return false
 	}
 	lines := bufio.NewScanner(io.LimitReader(diagnostics, 64<<10))
+	code, missingVersion, missingPackage := "", false, false
 	for lines.Scan() {
-		switch strings.TrimSpace(lines.Text()) {
-		case "npm error code ETARGET", "npm ERR! code ETARGET", "npm error code E404", "npm ERR! code E404":
-			return true
+		line := strings.TrimSpace(lines.Text())
+		line = strings.TrimPrefix(strings.TrimPrefix(line, "npm error "), "npm ERR! ")
+		switch line {
+		case "code ETARGET", "code E404":
+			code = strings.TrimPrefix(line, "code ")
+		case "notarget No matching version found for " + requested + ".":
+			missingVersion = true
+		case "404  '" + requested + "' is not in this registry.", "404 '" + requested + "' is not in this registry.":
+			missingPackage = true
 		}
 	}
-	return false
+	return (code == "ETARGET" && missingVersion) || (code == "E404" && missingPackage)
 }
 
 func npmLatest(ctx context.Context, client *http.Client, pkg string) (string, error) {

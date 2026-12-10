@@ -78,7 +78,7 @@ func measureShims(acm cli, root string) {
 	managed := filepath.Join(acm.home, ".acm", "bin")
 	libexec := filepath.Join(acm.home, ".acm", "libexec")
 	managedPath := managed + ":" + acm.path()
-	clientPath := libexec + ":" + managed + "/../libexec:" + managedPath
+	clientPath := libexec + ":" + managedPath
 
 	for _, c := range clients {
 		direct, err := core.ManagedClientBinary(acm.home, c.id)

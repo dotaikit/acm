@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
 
@@ -18,39 +19,59 @@ import (
 
 func TestSchemaPrivateInputAndRedirects(t *testing.T) {
 	const marker = "fixture-credential"
-	received := make(chan string, 3)
-	sink := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
-		received <- request.Header.Get("Referer")
-		io.WriteString(w, `{"version":"1.0.0"}`)
+	var plainRequests atomic.Int32
+	plain := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
+		plainRequests.Add(1)
+		t.Error("credential-bearing HTTP request reached the listener")
 	}))
-	defer sink.Close()
-	redirect := func(w http.ResponseWriter, request *http.Request) {
-		http.Redirect(w, request, sink.URL, http.StatusFound)
-	}
-	plain := httptest.NewServer(http.HandlerFunc(redirect))
 	defer plain.Close()
-	tls := httptest.NewTLSServer(http.HandlerFunc(redirect))
+	received := make(chan string, 3)
+	tls := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
+		switch request.URL.Path {
+		case "/redirect":
+			http.Redirect(w, request, "/schema", http.StatusFound)
+		case "/downgrade":
+			http.Redirect(w, request, plain.URL, http.StatusFound)
+		case "/schema":
+			received <- request.Header.Get("Referer")
+			io.WriteString(w, `{"version":"1.0.0"}`)
+		}
+	}))
 	defer tls.Close()
 
 	client := tls.Client()
 	client.CheckRedirect = schemaRedirect
-	if response, err := client.Get(tls.URL + "/?token=" + marker); err == nil {
-		response.Body.Close()
-		t.Fatal("accepted HTTPS to HTTP redirect")
-	} else if !strings.Contains(err.Error(), "HTTPS to HTTP") {
-		t.Fatal(err)
+	for _, suffix := range []string{"?token=" + marker, "#" + marker, "userinfo"} {
+		home := t.TempDir()
+		location := plain.URL + "/" + suffix
+		if suffix == "userinfo" {
+			location = strings.Replace(plain.URL, "://", "://"+marker+"@", 1)
+		}
+		var stdout, stderr bytes.Buffer
+		if code := RunWithOptions([]string{"schema", "source", "codex", "--url-stdin"}, &stdout, &stderr,
+			Options{Home: home, Stdin: strings.NewReader(location)}); code != 1 || !strings.Contains(stderr.String(), "require HTTPS") {
+			t.Fatalf("plaintext source = %d %q", code, &stderr)
+		}
+		// Old source records are also refused before a request.
+		path := filepath.Join(home, ".acm", "schema", "codex", "source.json")
+		mustWriteFile(t, path, `{"kind":"url","location":"`+location+`"}`, 0o600)
+		stderr.Reset()
+		if code := RunWithOptions([]string{"schema", "update", "codex"}, &stdout, &stderr,
+			Options{Home: home}); code != 1 || !strings.Contains(stderr.String(), "require HTTPS") || strings.Contains(stderr.String(), marker) {
+			t.Fatalf("plaintext update = %d %q", code, &stderr)
+		}
 	}
 	for _, source := range []string{"--url-file", "--url-stdin"} {
 		t.Run(source, func(t *testing.T) {
 			home := t.TempDir()
-			url := plain.URL + "/?token=" + marker + "&key=" + marker
+			url := tls.URL + "/redirect?token=" + marker + "&key=" + marker
 			args := []string{"schema", "source", "codex", source}
 			if source == "--url-file" {
 				path := filepath.Join(home, "source-url")
 				mustWriteFile(t, path, url+"\n", 0o600)
 				args = append(args, path)
 			}
-			options := Options{Home: home, Stdin: strings.NewReader(url + "\n")}
+			options := Options{Home: home, Stdin: strings.NewReader(url + "\n"), schemaClient: client}
 			for _, args := range [][]string{args, {"schema", "update", "codex"}, {"schema", "show", "codex"}, {"schema", "show", "codex", "--json"}} {
 				var stdout, stderr bytes.Buffer
 				if code := RunWithOptions(args, &stdout, &stderr, options); code != 0 || strings.Contains(stdout.String()+stderr.String(), marker) {
@@ -65,15 +86,34 @@ func TestSchemaPrivateInputAndRedirects(t *testing.T) {
 			default:
 				t.Fatal("redirect did not reach its destination")
 			}
+			if err := core.SchemaSetSource(home, "codex", "url", tls.URL+"/downgrade?token="+marker); err != nil {
+				t.Fatal(err)
+			}
+			dir := filepath.Join(home, ".acm", "schema", "codex")
+			cached := mustReadCLI(t, filepath.Join(dir, "1.0.0.json"))
+			saved := mustReadCLI(t, filepath.Join(dir, "source.json"))
+			var stdout, stderr bytes.Buffer
+			if code := RunWithOptions([]string{"schema", "update", "codex"}, &stdout, &stderr, options); code != 1 ||
+				!strings.Contains(stderr.String(), "HTTPS to HTTP") || strings.Contains(stderr.String(), marker) {
+				t.Fatalf("downgrade = %d %q", code, &stderr)
+			}
+			if !bytes.Equal(cached, mustReadCLI(t, filepath.Join(dir, "1.0.0.json"))) ||
+				!bytes.Equal(saved, mustReadCLI(t, filepath.Join(dir, "source.json"))) {
+				t.Fatal("downgrade changed the cache")
+			}
 		})
+	}
+	if got := plainRequests.Load(); got != 0 {
+		t.Fatalf("plaintext listener received %d requests", got)
 	}
 }
 
 func TestConfigOutputRedactsURLsInDescriptionsAndArrays(t *testing.T) {
 	home := t.TempDir()
 	markInstalled(t, home, "grok")
-	const marker = "fixture-credential"
-	const url = "https://fixture-credential@relay.example/v1?token=fixture-credential&key=fixture-credential"
+	const marker = "fixture-secret"
+	const path = "/bot12345:botfixture-secret-path"
+	const url = "https://relay.example" + path + "#fixture-secret-fragment,https://fixture-secret-user@second.example/?key=fixture-secret-query;https://third.example/#fixture-secret-third"
 	mustWriteFile(t, filepath.Join(home, ".acm", "configs", "grok", "work", "meta.json"), `{"description":"Docs at `+url+` for support"}`, 0o600)
 	mustWriteFile(t, filepath.Join(home, ".acm", "configs", "grok", "work", "config.toml"), "model = 'fixture'\n", 0o600)
 	options := Options{Home: home}
@@ -84,6 +124,13 @@ func TestConfigOutputRedactsURLsInDescriptionsAndArrays(t *testing.T) {
 		var stdout, stderr bytes.Buffer
 		if code := RunWithOptions(args, &stdout, &stderr, options); code != 0 || strings.Contains(stdout.String()+stderr.String(), marker) {
 			t.Fatalf("%v exited %d with %q %q", args, code, &stdout, &stderr)
+		}
+		if args[1] == "show" {
+			for _, host := range []string{"relay.example", "second.example", "third.example"} {
+				if !strings.Contains(stdout.String(), host) {
+					t.Fatalf("%v lost redacted URL for %s", args, host)
+				}
+			}
 		}
 	}
 	// A tracked Claude JSON field can contain arrays with nested objects.
@@ -101,6 +148,30 @@ func TestConfigOutputRedactsURLsInDescriptionsAndArrays(t *testing.T) {
 			strings.Contains(stdout.String()+stderr.String(), marker) || !strings.Contains(stdout.String(), "relay.example") {
 			t.Fatalf("diff exited %d with %q %q", code, &stdout, &stderr)
 		}
+	}
+	const label = "https://fixture-secret-label@label.example/#fixture-secret-label-fragment"
+	mustWriteFile(t, filepath.Join(home, ".claude", "settings.json"), `{"model":"fixture","env":{"FIXTURE":[{"`+label+`":["`+url+`"]}]},"`+label+`":"new"}`, 0o600)
+	source := filepath.Join(home, ".acm", "schema", "grok", "source.json")
+	mustWriteFile(t, source, `{"kind":"url","location":"https://fixture-secret-user@relay.example`+path+`#fixture-secret-fragment","error":"fixture request failed: `+url+`"}`, 0o600)
+	for _, args := range [][]string{
+		{"config", "diff", "claude"}, {"config", "diff", "claude", "--json"},
+		{"schema", "show", "grok"}, {"schema", "show", "grok", "--json"},
+	} {
+		stdout.Reset()
+		stderr.Reset()
+		if code := RunWithOptions(args, &stdout, &stderr, options); code != 0 ||
+			strings.Contains(stdout.String()+stderr.String(), marker) || !strings.Contains(stdout.String(), "relay.example") {
+			t.Fatalf("%v = %d %q %q", args, code, &stdout, &stderr)
+		}
+		if args[0] == "config" && !strings.Contains(stdout.String(), "label.example") {
+			t.Fatalf("%v lost the redacted label", args)
+		}
+	}
+	options.Schema.Get = func(string) ([]byte, string, error) { return nil, "", errors.New("fixture request failed: " + url) }
+	stderr.Reset()
+	if code := RunWithOptions([]string{"schema", "update", "grok"}, &stdout, &stderr, options); code != 1 ||
+		strings.Contains(stderr.String(), marker) || !strings.Contains(stderr.String(), "third.example") {
+		t.Fatalf("schema diagnostics = %d %q", code, &stderr)
 	}
 }
 
@@ -130,6 +201,95 @@ func TestPinnedUpdateWithMissingNPMOnlyNamesInstallRemedy(t *testing.T) {
 	if code != 1 || !strings.Contains(stderr.String(), "Install npm") ||
 		strings.Contains(stderr.String(), "client pin") || strings.Contains(stderr.String(), "unpin") {
 		t.Fatalf("update exited %d with %q %q", code, &stdout, &stderr)
+	}
+}
+
+func TestPinnedUpdateHintRequiresRequestedPackageVersion(t *testing.T) {
+	home := t.TempDir()
+	if _, err := core.InstallManagedClient(home, "gemini", "1.0.0", cliFixtureClientRuntime()); err != nil {
+		t.Fatal(err)
+	}
+	if err := core.PinManagedClient(home, "gemini", "2.0.0"); err != nil {
+		t.Fatal(err)
+	}
+	bin := t.TempDir()
+	t.Setenv("PATH", bin+":/usr/bin:/bin")
+	for _, fixture := range []struct {
+		name, output string
+		wantHint     bool
+	}{
+		{"dependency 404", "npm error code E404\nnpm error 404  'dependency@2.0.0' is not in this registry.", false},
+		{"registry 404", "npm error code E404\nnpm error 404 Not Found - GET https://registry.example/@google%2fgemini-cli", false},
+		{"dependency target", "npm error code ETARGET\nnpm error notarget No matching version found for dependency@2.0.0.", false},
+		{"top-level target", "npm error code ETARGET\nnpm error notarget No matching version found for @google/gemini-cli@2.0.0.", true},
+		{"top-level 404", "npm ERR! code E404\nnpm ERR! 404  '@google/gemini-cli@2.0.0' is not in this registry.", true},
+	} {
+		t.Run(fixture.name, func(t *testing.T) {
+			mustWriteFile(t, filepath.Join(bin, "npm"), "#!/bin/sh\ncat >&2 <<'EOF'\n"+fixture.output+"\nEOF\nexit 1\n", 0o755)
+			var stdout, stderr bytes.Buffer
+			code := RunWithOptions([]string{"client", "update", "gemini"}, &stdout, &stderr, Options{Home: home})
+			if code != 1 || strings.Contains(stderr.String(), "client unpin gemini") != fixture.wantHint {
+				t.Fatalf("update = %d %q %q", code, &stdout, &stderr)
+			}
+		})
+	}
+}
+
+func TestLaunchRefusesUnsafeSharedPaths(t *testing.T) {
+	for _, fixture := range []struct {
+		name, path string
+		breakPath  func(*testing.T, string)
+	}{
+		{"libexec symlink", "libexec", func(t *testing.T, path string) {
+			if err := os.Rename(path, path+".old"); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(path+".old", path); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"writable ancestor", "clients", func(t *testing.T, path string) {
+			if err := os.Chmod(path, 0o775); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"unsafe wrapper", "libexec/npm", func(t *testing.T, path string) {
+			if err := os.Remove(path); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink("/bin/true", path); err != nil {
+				t.Fatal(err)
+			}
+		}},
+	} {
+		t.Run(fixture.name, func(t *testing.T) {
+			home := t.TempDir()
+			root := filepath.Join(home, ".acm")
+			marker := filepath.Join(home, "launched")
+			t.Setenv("ACM_TEST_LAUNCHED", marker)
+			runtime := core.ClientRuntime{Fetch: func(id, _, dest string) error {
+				return os.WriteFile(filepath.Join(dest, id), []byte("#!/bin/sh\n: > \"$ACM_TEST_LAUNCHED\"\n"), 0o755)
+			}}
+			if _, err := core.InstallManagedClient(home, "gemini", "1.0.0", runtime); err != nil {
+				t.Fatal(err)
+			}
+			path := filepath.Join(root, fixture.path)
+			fixture.breakPath(t, path)
+			var stdout, stderr bytes.Buffer
+			code := RunWithOptions([]string{"client", "run", "gemini"}, &stdout, &stderr, Options{Home: home})
+			if code != 126 || !strings.Contains(stderr.String(), path) || !strings.Contains(stderr.String(), "acm client install gemini --reinstall") {
+				t.Fatalf("client run = %d %s", code, &stderr)
+			}
+			shim := exec.Command(filepath.Join(root, "bin", "gemini"))
+			shim.Env = []string{"PATH=/usr/bin:/bin", "HOME=" + home, "ACM_TEST_LAUNCHED=" + marker}
+			if out, err := shim.CombinedOutput(); err == nil || !strings.Contains(string(out), path) ||
+				!strings.Contains(string(out), "acm client install gemini --reinstall") {
+				t.Fatalf("fallback shim = %s, %v", out, err)
+			}
+			if _, err := os.Stat(marker); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("stub launcher was reached: %v", err)
+			}
+		})
 	}
 }
 

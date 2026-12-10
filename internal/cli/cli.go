@@ -34,6 +34,7 @@ type Options struct {
 	Client         core.ClientRuntime
 	clientContext  context.Context
 	Schema         core.SchemaRuntime
+	schemaClient   *http.Client
 	completionRead func() // Test hook for simulating slow local storage.
 }
 
@@ -84,9 +85,9 @@ func RunWithOptions(args []string, stdout, stderr io.Writer, options Options) in
 		writeDiffUsageJSON(stdout, call)
 		return code
 	}
-	if len(call.node.path) > 0 && call.node.path[0] == "client" &&
+	if len(call.node.path) > 0 && call.node.path[0] == "client" && call.node.commandPath() != "acm client run" &&
 		!(len(call.node.path) == 2 && call.node.path[1] == "update" && call.boolFlag("check")) {
-		if len(call.node.path) == 2 && (call.node.path[1] == "run" || call.node.path[1] == "list") {
+		if len(call.node.path) == 2 && call.node.path[1] == "list" {
 			refreshShims(stderr, options, call.arg(0))
 		} else {
 			refreshShims(stderr, options, "")
@@ -126,6 +127,29 @@ func runUpgradeCommand(stdout, stderr io.Writer, options Options, call *parsed) 
 	pre := call.boolFlag("pre")
 	assumeYes := call.boolFlag("yes")
 	asJSON := call.boolFlag("json")
+	timings := map[string]float64{}
+	phases := []string{"release_lookup", "download", "verification", "replacement", "post_upgrade"}
+	recordPhase := func(phase string, elapsed time.Duration) {
+		timings[phase] = float64(elapsed) / float64(time.Millisecond)
+	}
+	writeUpgradeJSON := func(output upgradeJSON) int {
+		output.Timings = make(map[string]float64, len(phases))
+		for _, phase := range phases {
+			output.Timings[phase] = timings[phase]
+		}
+		return writeJSON(stdout, output)
+	}
+	if call.boolFlag("timing") {
+		defer func() {
+			writer, finish := upgradeDiagnostics(stderr)
+			defer finish()
+			for _, phase := range phases {
+				if elapsed, ok := timings[phase]; ok {
+					writer.report(fmt.Sprintf("acm: %s %.3f ms", strings.ReplaceAll(phase, "_", " "), elapsed))
+				}
+			}
+		}()
+	}
 	// The question is asked on the real stderr; progress and failures go
 	// through the diagnostics writer so a blocked stderr cannot hang acm.
 	interactive := canPrompt(options, stderr)
@@ -146,7 +170,7 @@ func runUpgradeCommand(stdout, stderr io.Writer, options Options, call *parsed) 
 		}
 		report(formatErrorLine(recovery.Error()))
 		if asJSON {
-			writeJSON(stdout, upgradeJSON{Current: core.Version, Channel: channel, Status: "recovery pending", Recovery: recovery.Path})
+			writeUpgradeJSON(upgradeJSON{Current: core.Version, Channel: channel, Status: "recovery pending", Recovery: recovery.Path})
 		}
 		return true
 	}
@@ -176,26 +200,7 @@ func runUpgradeCommand(stdout, stderr io.Writer, options Options, call *parsed) 
 		DownloadTimeout:  options.Upgrade.downloadTimeout,
 		ProgressInterval: options.Upgrade.progressInterval,
 		QueryPending:     func() { queryReport("acm: checking the published version…") },
-	}
-	repairPackages := func() int {
-		if checkOnly {
-			return 0
-		}
-		home := homeDir(options)
-		for _, warning := range core.WritableExecutableAncestors(home, options.Upgrade.Executable) {
-			report("acm: warning: " + warning)
-		}
-		if home == "" {
-			return 0
-		}
-		warnings, err := core.RepairClientPackages(home)
-		for _, warning := range warnings {
-			report("acm: warning: " + warning)
-		}
-		if err != nil {
-			return printCLIError(diagnostics, err)
-		}
-		return 0
+		PhaseComplete:    recordPhase,
 	}
 	if file, ok := stderr.(*os.File); ok && isTerminalFile(file) {
 		upgradeOptions.DownloadPending = func(name string) {
@@ -205,7 +210,9 @@ func runUpgradeCommand(stdout, stderr io.Writer, options Options, call *parsed) 
 			report(fmt.Sprintf("acm: downloading %s… %d bytes received", name, received))
 		}
 	}
+	start := time.Now()
 	check, err := core.CheckUpgrade(context.Background(), upgradeOptions)
+	recordPhase("release_lookup", time.Since(start))
 	if err != nil {
 		if reportRecovery(err) {
 			return 1
@@ -221,17 +228,25 @@ func runUpgradeCommand(stdout, stderr io.Writer, options Options, call *parsed) 
 		return 1
 	}
 	status := upgradeCheckStatus(check)
+	if !checkOnly {
+		for _, warning := range core.WritableExecutableAncestors(homeDir(options), options.Upgrade.Executable) {
+			report("acm: warning: " + warning)
+		}
+	}
 	if checkOnly || check.AlreadyLatest || check.PackageManager != "" {
-		exitCode := repairPackages()
+		exitCode := 0
 		if !checkOnly && check.AlreadyLatest {
 			if home := homeDir(options); home != "" {
+				start := time.Now()
+				reportPackageRepairs(home, diagnostics)
 				if _, err := core.RefreshShims(home); err != nil {
 					exitCode = printCLIError(diagnostics, err)
 				}
+				recordPhase("post_upgrade", time.Since(start))
 			}
 		}
 		if asJSON {
-			return max(exitCode, writeJSON(stdout, upgradeToJSON(check, status)))
+			return max(exitCode, writeUpgradeJSON(upgradeToJSON(check, status)))
 		}
 		printUpgradeCheck(stdout, check)
 		if check.PackageManager != "" && !checkOnly && !check.AlreadyLatest {
@@ -265,9 +280,6 @@ func runUpgradeCommand(stdout, stderr io.Writer, options Options, call *parsed) 
 	}
 
 	install := options.Upgrade.install
-	if code := repairPackages(); code != 0 {
-		return code
-	}
 	if install == nil {
 		install = core.InstallUpgrade
 	}
@@ -278,7 +290,7 @@ func runUpgradeCommand(stdout, stderr io.Writer, options Options, call *parsed) 
 		}
 		if err == core.ErrPackageManagedInstall {
 			if asJSON {
-				return writeJSON(stdout, upgradeToJSON(result, "update available"))
+				return writeUpgradeJSON(upgradeToJSON(result, "update available"))
 			}
 			printUpgradeCheck(stdout, result)
 			fmt.Fprintln(stderr, "acm: hint: this acm is installed by a package manager; run the upgrade command above.")
@@ -292,11 +304,13 @@ func runUpgradeCommand(stdout, stderr io.Writer, options Options, call *parsed) 
 	}
 	shims := ""
 	if result.Updated {
+		start := time.Now()
 		shims = "refreshed"
 		if !refreshShimsAfterUpgrade(result.Executable, diagnostics, options) {
 			shims = "failed"
 			exitCode = 1
 		}
+		recordPhase("post_upgrade", time.Since(start))
 	}
 	if asJSON {
 		state := "up-to-date"
@@ -305,7 +319,7 @@ func runUpgradeCommand(stdout, stderr io.Writer, options Options, call *parsed) 
 		}
 		output := upgradeToJSON(result, state)
 		output.Shims = shims
-		return max(exitCode, writeJSON(stdout, output))
+		return max(exitCode, writeUpgradeJSON(output))
 	}
 	if result.Updated {
 		fmt.Fprintf(statusOutput, "updated acm to %s\nexecutable: %s\nshims: %s\n", result.LatestVersion, result.Executable, shims)
@@ -344,10 +358,21 @@ func runRefreshShims(_, stderr io.Writer, options Options, _ *parsed) int {
 	if code != 0 {
 		return code
 	}
+	reportPackageRepairs(home, stderr)
 	if _, err := core.RefreshShims(home); err != nil {
 		return printCLIError(stderr, err)
 	}
 	return 0
+}
+
+func reportPackageRepairs(home string, stderr io.Writer) {
+	warnings, err := core.RepairClientPackages(home)
+	for _, warning := range warnings {
+		fmt.Fprintln(stderr, "acm: warning: "+core.RedactURLs(warning))
+	}
+	if err != nil {
+		fmt.Fprintln(stderr, "acm: warning: could not finish checking managed packages: "+publicErrorText(err))
+	}
 }
 
 func runUpgradeChannelCommand(stdout, stderr io.Writer, options Options, call *parsed) int {

@@ -377,6 +377,17 @@ func RestorePreview(home, client, name string) (string, error) {
 }
 
 func unfinishedRestorePreview(home string, spec switchClientSpec, name string, journal stackJournal) (string, error) {
+	if journal.Remove != "" {
+		if name != "" && name != journal.Remove {
+			return "", notCurrentConfig(spec.id, name)
+		}
+		_, conflicts, err := stackRemovalChanges(home, spec, journal)
+		if err != nil {
+			return "", err
+		}
+		return "Finish the interrupted removal of " + spec.id + "/" + journal.Remove +
+			". These live files will be backed up and replaced:\n  " + strings.Join(sortedKeys(conflicts), "\n  "), nil
+	}
 	current := stackCurrentName(home, spec.id)
 	if name != "" && name != current {
 		return "", notCurrentConfig(spec.id, name)
@@ -417,6 +428,30 @@ func RestoreSwitch(home, client, name string) (string, error) {
 	} else if broken {
 		if _, err := unfinishedRestorePreview(home, spec, name, journal); err != nil {
 			return "", err
+		}
+		if journal.Remove != "" {
+			_, conflicts, err := stackRemovalChanges(home, spec, journal)
+			if err != nil {
+				return "", err
+			}
+			backup, err := backupLiveSwitchFiles(home, spec.id, sortedKeys(conflicts))
+			if err != nil {
+				return "", err
+			}
+			if journal.RemovalAccepted == nil {
+				journal.RemovalAccepted = conflicts
+			} else {
+				for path, hash := range conflicts {
+					journal.RemovalAccepted[path] = hash
+				}
+			}
+			if err := writeStackJournal(home, spec.id, journal); err != nil {
+				return "", pendingStackRecovery(spec.id, err)
+			}
+			if err := recoverStackRemoval(home, spec, journal); err != nil {
+				return "", err
+			}
+			return noteBackup("finished the interrupted removal of "+spec.id+"/"+journal.Remove, backup), nil
 		}
 		backup, err := stackRecoverSwitch(home, spec, journal)
 		if err != nil {

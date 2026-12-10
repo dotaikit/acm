@@ -75,6 +75,7 @@ type UpgradeOptions struct {
 	DownloadProgress func(name string, received int64)
 	DownloadTimeout  time.Duration
 	ProgressInterval time.Duration
+	PhaseComplete    func(phase string, elapsed time.Duration)
 }
 
 type UpgradeResult struct {
@@ -201,11 +202,21 @@ func InstallUpgrade(ctx context.Context, options UpgradeOptions, result UpgradeR
 	downloadCtx, cancelDownload := context.WithTimeoutCause(ctx, options.DownloadTimeout, deadline)
 	defer cancelDownload()
 	var checksums bytes.Buffer
+	start := time.Now()
 	err := downloadUpgradeAsset(downloadCtx, options, &checksums, result.ChecksumURL, "checksums.txt", upgradeChecksumLimit)
+	downloadElapsed := time.Since(start)
+	if options.PhaseComplete != nil {
+		defer func() { options.PhaseComplete("download", downloadElapsed) }()
+	}
 	if err != nil {
 		return UpgradeResult{}, fmt.Errorf("%w (checksum): %w", ErrUpgradeDownload, err)
 	}
+	start = time.Now()
 	expected, err := checksumFor(checksums.Bytes(), result.AssetName)
+	verificationElapsed := time.Since(start)
+	if options.PhaseComplete != nil {
+		defer func() { options.PhaseComplete("verification", verificationElapsed) }()
+	}
 	if err != nil {
 		return UpgradeResult{}, fmt.Errorf("%w: %w", ErrUpgradeVerification, err)
 	}
@@ -216,18 +227,23 @@ func InstallUpgrade(ctx context.Context, options UpgradeOptions, result UpgradeR
 	defer os.Remove(archive.Name())
 	defer archive.Close()
 	hash := sha256.New()
+	start = time.Now()
 	err = downloadUpgradeAsset(downloadCtx, options, io.MultiWriter(archive, hash), result.AssetURL, result.AssetName, upgradeArchiveLimit)
+	downloadElapsed += time.Since(start)
 	if err != nil {
 		return UpgradeResult{}, fmt.Errorf("%w (archive): %w", ErrUpgradeDownload, err)
 	}
 	cancelDownload()
+	start = time.Now()
 	actual := hex.EncodeToString(hash.Sum(nil))
 	if actual != expected {
+		verificationElapsed += time.Since(start)
 		return UpgradeResult{}, fmt.Errorf("%w: checksum mismatch", ErrUpgradeVerification)
 	}
 	result.Checksum = expected
 
 	binary, err := extractBinary(archive, result.AssetName)
+	verificationElapsed += time.Since(start)
 	if err != nil {
 		if errors.Is(err, errUpgradeBinarySize) {
 			return UpgradeResult{}, fmt.Errorf("%w: %w", ErrUpgradeVerification, err)
@@ -237,7 +253,11 @@ func InstallUpgrade(ctx context.Context, options UpgradeOptions, result UpgradeR
 	if result.original == nil || !result.original.Mode().IsRegular() {
 		return UpgradeResult{}, fmt.Errorf("%w: current executable is unavailable", ErrUpgradeInstall)
 	}
+	start = time.Now()
 	err = replaceExecutable(ctx, result.Executable, binary, result.LatestVersion, result.original)
+	if options.PhaseComplete != nil {
+		options.PhaseComplete("replacement", time.Since(start))
+	}
 	var backupErr *upgradeBackupError
 	var cleanupErr *upgradeCleanupError
 	result.Updated = err == nil || errors.As(err, &backupErr) || errors.As(err, &cleanupErr)
@@ -597,33 +617,41 @@ func WritableExecutableAncestors(home, executable string) []string {
 	if home == "" || runtime.GOOS == "windows" {
 		return nil
 	}
-	home, err := filepath.EvalSymlinks(home)
-	if err != nil {
-		return nil
+	if executable == "" {
+		executable, _ = exec.LookPath(os.Args[0])
 	}
-	executable = resolveExecutablePath(executable)
 	if executable == "" {
 		return nil
 	}
 	home, errHome := filepath.Abs(home)
-	dir, errDir := filepath.Abs(filepath.Dir(executable))
-	if errHome != nil || errDir != nil {
-		return nil
-	}
-	relative, err := filepath.Rel(home, dir)
-	if err != nil || !filepath.IsLocal(relative) {
+	executable, errExecutable := filepath.Abs(executable)
+	if errHome != nil || errExecutable != nil {
 		return nil
 	}
 	var warnings []string
-	for {
-		if info, err := os.Stat(dir); err == nil && info.IsDir() && info.Mode().Perm()&0o022 != 0 {
-			quoted := "'" + strings.ReplaceAll(dir, "'", "'\"'\"'") + "'"
-			warnings = append(warnings, fmt.Sprintf("%s is group- or other-writable. Run chmod go-w %s.", dir, quoted))
+	seen := map[string]bool{}
+	check := func(home, dir string) {
+		relative, err := filepath.Rel(home, dir)
+		if err != nil || !filepath.IsLocal(relative) {
+			return
 		}
-		if dir == home {
-			break
+		for {
+			if !seen[dir] {
+				if info, err := os.Stat(dir); err == nil && info.IsDir() && info.Mode().Perm()&0o022 != 0 {
+					quoted := "'" + strings.ReplaceAll(dir, "'", "'\"'\"'") + "'"
+					warnings = append(warnings, fmt.Sprintf("%s is group- or other-writable. Run chmod go-w %s.", dir, quoted))
+				}
+				seen[dir] = true
+			}
+			if dir == home {
+				break
+			}
+			dir = filepath.Dir(dir)
 		}
-		dir = filepath.Dir(dir)
+	}
+	check(home, filepath.Dir(executable))
+	if resolvedHome, err := filepath.EvalSymlinks(home); err == nil {
+		check(resolvedHome, filepath.Dir(resolveExecutablePath(executable)))
 	}
 	return warnings
 }

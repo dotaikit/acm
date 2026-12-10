@@ -3,6 +3,7 @@ package cli
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"os/exec"
@@ -32,6 +33,16 @@ func TestUpgradeRepairsLegacyManagedExecutableTree(t *testing.T) {
 	inactive := filepath.Join(root, "clients", "gemini", "0.9.0", "node_modules", "fixture", "index.js")
 	mustWriteFile(t, inactive, "// fixture\n", 0o644)
 	if err := os.Chmod(inactive, 0o664); err != nil {
+		t.Fatal(err)
+	}
+	if err := core.PinManagedClient(home, "gemini", "1.0.0"); err != nil {
+		t.Fatal(err)
+	}
+	damaged := filepath.Join(root, "clients", "gemini", "0.8.0")
+	if err := os.Mkdir(damaged, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(t.TempDir(), filepath.Join(damaged, "outside")); err != nil {
 		t.Fatal(err)
 	}
 	if err := filepath.WalkDir(root, func(path string, entry os.DirEntry, err error) error {
@@ -76,10 +87,19 @@ func TestUpgradeRepairsLegacyManagedExecutableTree(t *testing.T) {
 	if _, err := core.InstallManagedClient(candidateHome, "gemini", "1.0.0", runtime); err != nil {
 		t.Fatal(err)
 	}
+	candidatePackages := filepath.Join(candidateHome, ".acm", "clients", "gemini")
+	mustWriteFile(t, filepath.Join(candidatePackages, "0.9.0", "payload"), "fixture", 0o664)
+	for _, path := range []string{filepath.Join(candidatePackages, "0.9.0", "payload"),
+		filepath.Join(candidatePackages, "1.0.0", "node_modules", "fixture", "launcher")} {
+		if err := os.Chmod(path, 0o775); err != nil {
+			t.Fatal(err)
+		}
+	}
 	command := exec.CommandContext(ctx, candidate, "__refresh-shims")
 	command.Env = append(os.Environ(), "HOME="+candidateHome)
-	if out, err := command.CombinedOutput(); err != nil {
-		t.Fatalf("generate fixture shim: %v: %s", err, out)
+	if out, err := command.CombinedOutput(); err != nil ||
+		!strings.Contains(string(out), "gemini 1.0.0 had group-") || !strings.Contains(string(out), "gemini 0.9.0 had group-") {
+		t.Fatalf("local incoming handoff: %v: %s", err, out)
 	}
 	for _, path := range []string{"bin/gemini", "libexec/npm"} {
 		content := mustReadCLI(t, filepath.Join(candidateHome, ".acm", path))
@@ -95,12 +115,24 @@ func TestUpgradeRepairsLegacyManagedExecutableTree(t *testing.T) {
 	options := fixtureUpgradeOptions(home, server.URL, server.Client())
 	options.Upgrade.Executable = target
 	var stdout, stderr bytes.Buffer
-	if code := RunWithOptions([]string{"upgrade", "--yes"}, &stdout, &stderr, options); code != 0 ||
-		!strings.Contains(stdout.String(), "shims: refreshed") {
+	if code := RunWithOptions([]string{"upgrade", "--yes", "--json", "--timing"}, &stdout, &stderr, options); code != 0 {
 		t.Fatalf("upgrade exit %d, stdout %s, stderr %s", code, &stdout, &stderr)
 	}
+	var result struct {
+		Status  string
+		Shims   string
+		Timings map[string]float64 `json:"timings_ms"`
+	}
+	if err := json.Unmarshal(stdout.Bytes(), &result); err != nil || result.Status != "updated" || result.Shims != "refreshed" {
+		t.Fatalf("upgrade output = %s, %v", &stdout, err)
+	}
+	for _, phase := range []string{"release_lookup", "download", "verification", "replacement", "post_upgrade"} {
+		if result.Timings[phase] <= 0 || !strings.Contains(stderr.String(), "acm: "+strings.ReplaceAll(phase, "_", " ")+" ") {
+			t.Fatalf("missing timing for %s: %v, %s", phase, result.Timings, &stderr)
+		}
+	}
 	for _, want := range []string{"chmod go-w '" + ancestor + "'", "gemini 0.9.0 had group-", "gemini 1.0.0 had group-",
-		"acm client install gemini --reinstall --version 0.9.0", "acm client install gemini --reinstall --version 1.0.0"} {
+		"acm client remove gemini 0.9.0", "acm client install gemini --reinstall --version 1.0.0", "could not finish checking managed packages", filepath.Join(damaged, "outside")} {
 		if !strings.Contains(stderr.String(), want) {
 			t.Fatalf("upgrade warning lacks %q: %s", want, &stderr)
 		}
@@ -118,6 +150,9 @@ func TestUpgradeRepairsLegacyManagedExecutableTree(t *testing.T) {
 			if err != nil {
 				return err
 			}
+			if path == damaged {
+				return filepath.SkipDir
+			}
 			info, err := entry.Info()
 			if err != nil {
 				return err
@@ -134,6 +169,24 @@ func TestUpgradeRepairsLegacyManagedExecutableTree(t *testing.T) {
 		}); err != nil {
 			t.Fatal(err)
 		}
+	}
+	parent := filepath.Join(root, "clients", "gemini")
+	for _, hint := range []string{"acm client remove gemini 0.9.0", "acm client install gemini --reinstall --version 1.0.0"} {
+		stdout.Reset()
+		stderr.Reset()
+		if code := RunWithOptions(strings.Fields(hint)[1:], &stdout, &stderr, Options{Home: home, Client: runtime}); code != 0 {
+			t.Fatalf("%s = %d %s", hint, code, &stderr)
+		}
+		current, err := os.Readlink(filepath.Join(parent, "current"))
+		if err != nil || strings.Split(current, "~")[0] != "1.0.0" || string(mustReadCLI(t, filepath.Join(parent, "pin"))) != "1.0.0\n" {
+			t.Fatalf("%s changed current or pin: %q, %v", hint, current, err)
+		}
+		if strings.Contains(hint, " remove ") && current != "1.0.0" {
+			t.Fatalf("removing the inactive version changed the selector to %q", current)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(parent, "0.9.0")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("inactive package still present: %v", err)
 	}
 }
 
@@ -176,6 +229,43 @@ func TestBootstrapSecuresExecutableDirectoryUnderUmask002(t *testing.T) {
 		"ACM_VERSION=v1.2.3", "ACM_CHANNEL=pre", "ACM_COMPLETION=no", "FIXTURE_DOWNLOADS=" + downloads}
 	if out, err := cmd.CombinedOutput(); err != nil || !strings.Contains(string(out), "chmod go-w '"+ancestor+"'") {
 		t.Fatalf("bootstrap with writable ancestor: %v: %s", err, out)
+	}
+}
+
+func TestWritableExecutableAncestorsFollowBothHomePaths(t *testing.T) {
+	home := t.TempDir()
+	given := filepath.Join(home, "given")
+	resolved := filepath.Join(home, "resolved")
+	for _, dir := range []string{given, resolved} {
+		if err := os.Mkdir(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(dir, 0o775); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(resolved, filepath.Join(given, "alias")); err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(given, "alias", "bin", "acm")
+	mustWriteFile(t, target, fixtureOldExecutable, 0o755)
+	for _, dir := range []string{given, resolved} {
+		if warnings := strings.Join(core.WritableExecutableAncestors(home, target), "\n"); !strings.Contains(warnings, "chmod go-w '"+dir+"'") {
+			t.Fatalf("upgrade omitted %s: %s", dir, warnings)
+		}
+	}
+	downloads := completionDownloads(t)
+	cmd := exec.Command("sh", "../../install.sh")
+	cmd.Env = []string{"HOME=" + home, "PATH=" + filepath.Join(downloads, "bin") + ":/usr/bin:/bin",
+		"ACM_INSTALL_DIR=" + filepath.Dir(target), "ACM_VERSION=v1.2.3", "ACM_CHANNEL=pre", "ACM_COMPLETION=no", "FIXTURE_DOWNLOADS=" + downloads}
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("bootstrap: %v: %s", err, out)
+	}
+	for _, dir := range []string{given, resolved} {
+		if !strings.Contains(string(out), "chmod go-w '"+dir+"'") {
+			t.Fatalf("bootstrap omitted %s: %s", dir, out)
+		}
 	}
 }
 

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -76,6 +77,11 @@ func SchemaSetSource(home, id, kind, location string) error {
 	}
 	if strings.TrimSpace(location) == "" {
 		return fail(2, "the schema "+kind+" is empty", nothingChanged, "Run again with a non-empty --"+kind)
+	}
+	if kind == "url" {
+		if err := ValidateSchemaSourceURL(location); err != nil {
+			return err
+		}
 	}
 	current, _ := readSchemaSource(home, id)
 	current.Kind = kind
@@ -213,6 +219,9 @@ func updateOneSchema(home, id string, runtime SchemaRuntime) (string, error) {
 func fetchSchema(source SchemaSource, runtime SchemaRuntime) ([]byte, string, error) {
 	switch source.Kind {
 	case "builtin", "url":
+		if err := ValidateSchemaSourceURL(source.Location); err != nil {
+			return nil, "", err
+		}
 		if runtime.Get == nil {
 			return nil, "", errors.New("schema fetch is unavailable")
 		}
@@ -234,6 +243,19 @@ func fetchSchema(source SchemaSource, runtime SchemaRuntime) ([]byte, string, er
 	default:
 		return nil, "", fmt.Errorf("cannot fetch a %s source", source.Kind)
 	}
+}
+
+// ValidateSchemaSourceURL also applies to redirect destinations and sources
+// saved by older versions.
+func ValidateSchemaSourceURL(location string) error {
+	u, err := url.Parse(location)
+	if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") {
+		return errors.New("schema source must be a valid HTTP or HTTPS URL")
+	}
+	if u.Scheme == "http" && (u.User != nil || u.RawQuery != "" || u.ForceQuery || strings.Contains(location, "#")) {
+		return errors.New("schema sources with credentials require HTTPS")
+	}
+	return nil
 }
 
 func builtinSource(id string) SchemaSource {

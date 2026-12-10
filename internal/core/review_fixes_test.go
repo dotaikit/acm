@@ -188,6 +188,12 @@ func TestSchemaVersionStaysInCache(t *testing.T) {
 func TestRecordRecoveryProcess(t *testing.T) {
 	if fixtureHome := os.Getenv("ACM_TEST_RECORD_HOME"); fixtureHome != "" {
 		spec, _ := switchSpec(os.Getenv("ACM_TEST_RECORD_CLIENT"))
+		if os.Getenv("ACM_TEST_RECORD_DISCARD") == "1" {
+			if _, err := RestoreSwitch(fixtureHome, spec.id, ""); err != nil {
+				t.Fatal(err)
+			}
+			return
+		}
 		if err := settleStackJournal(fixtureHome, spec); err != nil {
 			t.Fatal(err)
 		}
@@ -264,10 +270,9 @@ func TestRecordRecoveryProcess(t *testing.T) {
 				if operation == "remove-conflict" {
 					mustWrite(t, live, "GEMINI_API_KEY=intervening\n")
 					err := settleStackJournal(home, spec)
-					if err == nil || !strings.Contains(err.Error(), "acm config status gemini") || strings.Contains(err.Error(), "config discard") {
+					if err == nil || !strings.Contains(err.Error(), "acm config discard gemini") {
 						t.Fatalf("removal diagnostic = %v", err)
 					}
-					mustWrite(t, live, "GEMINI_API_KEY=fixture\n")
 				}
 			}
 			if fault == nil || !strings.Contains(fault.Error(), "recovery is pending") || !strings.Contains(fault.Error(), "acm config status "+id) {
@@ -278,6 +283,9 @@ func TestRecordRecoveryProcess(t *testing.T) {
 			}
 			cmd := exec.Command(os.Args[0], "-test.run=^TestRecordRecoveryProcess$")
 			cmd.Env = append(os.Environ(), "ACM_TEST_RECORD_HOME="+home, "ACM_TEST_RECORD_CLIENT="+id)
+			if operation == "remove-conflict" {
+				cmd.Env = append(cmd.Env, "ACM_TEST_RECORD_DISCARD=1")
+			}
 			if output, err := cmd.CombinedOutput(); err != nil {
 				t.Fatalf("fresh recovery: %v; %s", err, output)
 			}
@@ -286,6 +294,17 @@ func TestRecordRecoveryProcess(t *testing.T) {
 			}
 			if _, err := os.Stat(journalPath); !errors.Is(err, os.ErrNotExist) {
 				t.Fatalf("recovery left a journal: %v", err)
+			}
+			if operation == "remove-conflict" {
+				backups, err := ConfigBackups(home, id)
+				if err != nil {
+					t.Fatalf("conflicting live file was not backed up: %v, %v", backups, err)
+				}
+				if !slices.ContainsFunc(backups, func(backup ConfigBackup) bool {
+					return backup.Reason == "switch" && string(mustRead(t, filepath.Join(backup.Path, ".env"))) == "GEMINI_API_KEY=intervening\n"
+				}) {
+					t.Fatal("the conflicting bytes were not preserved")
+				}
 			}
 		})
 	}

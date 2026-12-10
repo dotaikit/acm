@@ -23,7 +23,10 @@ func schemaRuntime(options Options, stderr io.Writer) core.SchemaRuntime {
 		}
 		return runtime
 	}
-	client := &http.Client{Timeout: core.MetadataTimeout, CheckRedirect: schemaRedirect}
+	client := options.schemaClient
+	if client == nil {
+		client = &http.Client{Timeout: core.MetadataTimeout, CheckRedirect: schemaRedirect}
+	}
 	return core.SchemaRuntime{
 		Get: func(url string) ([]byte, string, error) {
 			response, err := client.Get(url)
@@ -55,5 +58,5 @@ func schemaRedirect(request *http.Request, via []*http.Request) error {
 	if request.URL.Scheme == "http" && (via[0].URL.Scheme == "https" || via[len(via)-1].URL.Scheme == "https") {
 		return fmt.Errorf("schema redirect from HTTPS to HTTP was refused")
 	}
-	return nil
+	return core.ValidateSchemaSourceURL(request.URL.String())
 }

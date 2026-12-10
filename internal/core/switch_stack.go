@@ -42,6 +42,9 @@ type stackJournal struct {
 	Files    map[string]string `json:"files"`
 	Remove   string            `json:"remove,omitempty"`
 	Inactive bool              `json:"inactive,omitempty"`
+	// RemovalAccepted records the hashes of conflicting files backed up
+	// and approved for replacement by config discard.
+	RemovalAccepted map[string]string `json:"removalAccepted,omitempty"`
 	// KeepLive means the removal must not put covered values back on the
 	// live files. Set when deleting the config adopted from a pre-stack record.
 	KeepLive bool `json:"keepLive,omitempty"`
@@ -602,9 +605,6 @@ func keyOf(id string) string {
 func stackPush(home string, spec switchClientSpec, config SwitchConfig, state stackState) (string, error) {
 	custom := state.customSet()
 	liveDir := filepath.Join(home, spec.liveDir)
-	if err := os.MkdirAll(liveDir, 0o700); err != nil {
-		return "", err
-	}
 	next := stackState{Name: config.Name, Covered: map[string]string{}, Seen: map[string]string{}, Custom: append([]string{}, state.Custom...)}
 	if spec.id == "gemini" {
 		next.EnvLines = make(map[string]envLinePosition)
@@ -707,6 +707,9 @@ func stackPush(home string, spec switchClientSpec, config SwitchConfig, state st
 		if file == ".env" {
 			next.EnvLines = rememberEnvLines(before[path], writes[file], next.EnvLines)
 			projected[path] = projectEnvLines([]byte(before[path]), writes[file], next.EnvLines)
+			if err := validateProjectedEnv(path, projected[path], custom); err != nil {
+				return "", err
+			}
 		} else {
 			data, err := projectStackFile(path, file, writes[file])
 			if err != nil {
@@ -714,6 +717,9 @@ func stackPush(home string, spec switchClientSpec, config SwitchConfig, state st
 			}
 			projected[path] = data
 		}
+	}
+	if err := os.MkdirAll(liveDir, 0o700); err != nil {
+		return "", err
 	}
 	snap, err := snapshotSwitchFiles(paths)
 	if err != nil {
@@ -1003,6 +1009,9 @@ func classifyStackJournal(journal stackJournal) (int, error) {
 // finishes an interrupted switch or removal, then takes in credentials the
 // client refreshed for the same account.
 func stackEnter(home string, spec switchClientSpec) error {
+	if err := settleStackJournal(home, spec); err != nil {
+		return err
+	}
 	if spec.id == "gemini" {
 		state, _ := loadStackState(home, spec.id)
 		if err := validateGeminiEnv(filepath.Join(home, spec.liveDir), state.customSet()); err != nil {
@@ -1010,9 +1019,6 @@ func stackEnter(home string, spec switchClientSpec) error {
 		}
 	}
 	if err := removeSwitchTemps(home, spec); err != nil {
-		return err
-	}
-	if err := settleStackJournal(home, spec); err != nil {
 		return err
 	}
 	if err := stackAdoptLegacy(home, spec); err != nil {
@@ -1157,6 +1163,9 @@ func settleStackJournal(home string, spec switchClientSpec) error {
 		// any live bytes. Its name record still needs to be finished.
 		fallthrough
 	case journalReached:
+		if stackJournalEnvError(home, spec, journal) != nil {
+			return unfinishedSwitch(spec.id)
+		}
 		if journal.Next.Name != "" {
 			if _, ok := findSwitchConfig(home, spec, journal.Next.Name); !ok {
 				return unfinishedSwitch(spec.id)
@@ -1202,8 +1211,15 @@ func brokenStackJournal(home string, spec switchClientSpec) (stackJournal, bool,
 	if errors.Is(err, os.ErrNotExist) {
 		return stackJournal{}, false, nil
 	}
-	if err != nil || journal.Remove != "" {
+	if err != nil {
 		return stackJournal{}, false, err
+	}
+	if journal.Remove != "" {
+		if journal.Inactive {
+			return stackJournal{}, false, nil
+		}
+		_, conflicts, err := stackRemovalChanges(home, spec, journal)
+		return journal, len(conflicts) != 0, err
 	}
 	if journal.Rollback || journal.RenameTo != "" {
 		return stackJournal{}, false, nil
@@ -1215,10 +1231,21 @@ func brokenStackJournal(home string, spec switchClientSpec) (stackJournal, bool,
 	if kind == journalSame {
 		return stackJournal{}, false, nil
 	}
-	if kind == journalReached && (journal.Next.Name == "" || stackConfigExists(home, spec, journal.Next.Name)) {
+	if kind == journalReached && stackJournalEnvError(home, spec, journal) == nil &&
+		(journal.Next.Name == "" || stackConfigExists(home, spec, journal.Next.Name)) {
 		return stackJournal{}, false, nil
 	}
 	return journal, true, nil
+}
+
+func stackJournalEnvError(home string, spec switchClientSpec, journal stackJournal) error {
+	if spec.id == "gemini" {
+		path := filepath.Join(home, spec.liveDir, ".env")
+		if data, ok := journal.Files[path]; ok {
+			return validateProjectedEnv(path, []byte(data), journal.Next.customSet())
+		}
+	}
+	return nil
 }
 
 func stackConfigExists(home string, spec switchClientSpec, name string) bool {
@@ -1429,7 +1456,10 @@ func stackRemove(home string, spec switchClientSpec, config SwitchConfig, state 
 		if file == ".env" {
 			var live []byte
 			live, err = readAccountFile(path, false)
-			projected = projectEnvLines(live, writes[file], state.EnvLines)
+			if err == nil {
+				projected = projectEnvLines(live, writes[file], state.EnvLines)
+				err = validateProjectedEnv(path, projected, state.customSet())
+			}
 		} else {
 			projected, err = projectStackFile(path, file, writes[file])
 		}
@@ -1447,28 +1477,21 @@ func stackRemove(home string, spec switchClientSpec, config SwitchConfig, state 
 		journal.Files[path] = string(projected)
 		paths = append(paths, path)
 	}
-	metadata := stackRemovalMetadata(home, spec.id)
-	snapshots, err := snapshotSwitchFiles(append(paths, metadata...))
+	snapshots, err := snapshotSwitchFiles(append(paths, stackRemovalMetadata(home, spec.id)...))
 	if err != nil {
 		return err
 	}
 	if err := writeStackJournal(home, spec.id, journal); err != nil {
 		return err
 	}
-	moved, err := applyStackRemoval(home, spec, journal)
-	if err != nil {
+	if err := applyStackRemoval(home, spec, journal); err != nil {
 		var syncErr switchSyncError
-		if errors.As(err, &syncErr) {
-			return pendingStackRecovery(spec.id, err)
+		if !errors.As(err, &syncErr) {
+			// Restore the original live state on a write or rename error.
+			// Keep the journal so status can retry the intended removal.
+			err = errors.Join(err, restoreSwitchFiles(snapshots))
 		}
-		var renameErr error
-		if moved {
-			renameErr = os.Rename(staged, config.Dir)
-		}
-		if rollbackErr := errors.Join(renameErr, restoreSwitchFiles(snapshots)); rollbackErr != nil {
-			return errors.Join(err, rollbackErr)
-		}
-		return errors.Join(err, removeStackJournal(home, spec.id))
+		return pendingStackRecovery(spec.id, err)
 	}
 	return finishStackRemoval(home, spec.id, staged, journal, journal.KeepLive)
 }
@@ -1485,30 +1508,30 @@ func stagedStackConfig(dir string) string {
 	return filepath.Join(filepath.Dir(dir), ".remove-"+filepath.Base(dir))
 }
 
-func applyStackRemoval(home string, spec switchClientSpec, journal stackJournal) (moved bool, err error) {
+func applyStackRemoval(home string, spec switchClientSpec, journal stackJournal) error {
 	dir := switchConfigDir(home, spec.id, journal.Remove)
 	if pathIsDir(dir) {
 		if err := makeAcmDir(home, dir); err != nil {
-			return false, err
+			return err
 		}
 	}
 	for _, path := range sortedKeys(journal.Files) {
 		data := []byte(journal.Files[path])
 		if err := writeStackBytes(path, data); err != nil {
-			return false, err
+			return err
 		}
 	}
 	metadata := stackRemovalMetadata(home, spec.id)
 	for _, path := range metadata[:2] {
 		if err := removeSwitchPath(path); err != nil {
-			return false, err
+			return err
 		}
 	}
-	err = os.Rename(dir, stagedStackConfig(dir))
+	err := os.Rename(dir, stagedStackConfig(dir))
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return false, err
+		return err
 	}
-	return err == nil, syncSwitchParent(dir)
+	return syncSwitchParent(dir)
 }
 
 const stackDetachedFile = "detached"
@@ -1556,7 +1579,12 @@ func removeSwitchTemps(home string, spec switchClientSpec) error {
 
 // finishStackRemoval moves the staged config directory to its backup and
 // clears the journal. A removed config is never deleted.
-func finishStackRemoval(home, client, staged string, journal stackJournal, keepLive bool) error {
+func finishStackRemoval(home, client, staged string, journal stackJournal, keepLive bool) (err error) {
+	defer func() {
+		if err != nil {
+			err = pendingStackRecovery(client, err)
+		}
+	}()
 	backup := journal.Backup
 	if backup == "" {
 		backup = RemovedConfigDir(home, client, journal.Remove, time.Now())
@@ -1604,28 +1632,18 @@ func recoverStackRemoval(home string, spec switchClientSpec, journal stackJourna
 	if journal.Inactive {
 		return finishInactiveRemoval(home, spec, journal)
 	}
-	for path, data := range journal.Files {
-		liveDir := filepath.Join(home, spec.liveDir)
-		if filepath.Dir(path) != liveDir || !containsString(spec.files, filepath.Base(path)) {
-			return invalidJournal(home, spec.id, "removal")
-		}
-		got, err := stackFileHash(path)
-		if err != nil {
-			return err
-		}
-		if got == stackBytesHash([]byte(data)) {
-			if data == "" {
-				if err := syncSwitchParent(path); err != nil {
-					return pendingStackRecovery(spec.id, err)
-				}
-			}
-			delete(journal.Files, path)
-			continue
-		}
-		if got != journal.Preimage[path] {
-			return fail(1, "the last removal did not finish, and "+path+" matches neither the original nor the projected file", "Nothing was overwritten", "Restore that file from before the interruption, then run 'acm config status "+spec.id+"' to finish the removal")
-		}
+	remaining, conflicts, err := stackRemovalChanges(home, spec, journal)
+	if err != nil {
+		return err
 	}
+	if len(conflicts) > 0 {
+		return fail(1, "the last removal did not finish, and "+sortedKeys(conflicts)[0]+" matches neither the original nor the projected file",
+			"Nothing was overwritten", "Run 'acm config discard "+spec.id+"' to back up the conflicting files and finish the removal")
+	}
+	if err := syncStackFileParents(journal.Files); err != nil {
+		return pendingStackRecovery(spec.id, err)
+	}
+	journal.Files = remaining
 	if len(journal.Files) > 0 {
 		if err := refuseGrokRunning(home, spec); err != nil {
 			return err
@@ -1657,7 +1675,10 @@ func recoverStackRemoval(home string, spec switchClientSpec, journal stackJourna
 	// journal is stale.
 	if (stagedExists && nameExists) || (nameExists && !sameConfig) || (!stagedExists && !nameExists && !sameConfig) {
 		if err := writeRemovalFiles(journal); err != nil {
-			return err
+			return pendingStackRecovery(spec.id, err)
+		}
+		if err := syncSwitchParent(filepath.Join(switchAppliedDir(home, spec.id), stackStateFile)); err != nil {
+			return pendingStackRecovery(spec.id, err)
 		}
 		// The removal itself went through. A removal that kept the live
 		// account still leaves the client as base modified, unless a later
@@ -1668,7 +1689,7 @@ func recoverStackRemoval(home string, spec switchClientSpec, journal stackJourna
 		}
 		return finishStackRemoval(home, spec.id, staged, journal, keepLive)
 	}
-	if _, err := applyStackRemoval(home, spec, journal); err != nil {
+	if err := applyStackRemoval(home, spec, journal); err != nil {
 		return pendingStackRecovery(spec.id, err)
 	}
 	return finishStackRemoval(home, spec.id, staged, journal, journal.KeepLive)
@@ -1696,7 +1717,31 @@ func finishInactiveRemoval(home string, spec switchClientSpec, journal stackJour
 	} else if err := errors.Join(syncSwitchParent(dir), syncSwitchParent(journal.Backup)); err != nil {
 		return pendingStackRecovery(spec.id, err)
 	}
-	return removeStackJournal(home, spec.id)
+	if err := removeStackJournal(home, spec.id); err != nil {
+		return pendingStackRecovery(spec.id, err)
+	}
+	return nil
+}
+
+func stackRemovalChanges(home string, spec switchClientSpec, journal stackJournal) (remaining, conflicts map[string]string, err error) {
+	remaining, conflicts = map[string]string{}, map[string]string{}
+	for _, path := range sortedKeys(journal.Files) {
+		if filepath.Dir(path) != filepath.Join(home, spec.liveDir) || !containsString(spec.files, filepath.Base(path)) {
+			return nil, nil, invalidJournal(home, spec.id, "removal")
+		}
+		got, err := stackFileHash(path)
+		if err != nil {
+			return nil, nil, err
+		}
+		if got == stackBytesHash([]byte(journal.Files[path])) {
+			continue
+		}
+		remaining[path] = journal.Files[path]
+		if got != journal.Preimage[path] && got != journal.RemovalAccepted[path] {
+			conflicts[path] = got
+		}
+	}
+	return remaining, conflicts, nil
 }
 
 func writeRemovalFiles(journal stackJournal) error {
@@ -1955,6 +2000,13 @@ func stackWriteValues(items []stackValueWrite) error {
 			return err
 		}
 		data[item.path] = append([]byte{}, out...)
+	}
+	for _, path := range order {
+		if filepath.Base(path) == ".env" {
+			if err := validateProjectedEnv(path, data[path], nil); err != nil {
+				return err
+			}
+		}
 	}
 	for _, path := range order {
 		if err := writeStackBytes(path, data[path]); err != nil {

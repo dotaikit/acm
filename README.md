@@ -1022,7 +1022,7 @@ If a move fails, use the printed `Saved` and `Restored` lines and inspect the ho
 
 ### Set up an empty home
 
-Answer the prompts for any fields you did not supply. Enter the API key at the hidden prompt.
+Replace `gpt-test` with your model name and `https://relay.example/v1` with your provider's endpoint. Answer the prompts for any fields you did not supply. Enter the API key at the hidden prompt.
 
 ```sh
 acm client install codex
@@ -1039,7 +1039,7 @@ acm config status codex
 acm client run codex
 ```
 
-To launch by typing `codex`, check `command -v codex` in a POSIX shell or `Get-Command codex` in PowerShell. The managed shim directory is `~/.acm/bin`. Run `acm client shell` for the PATH line if that directory is missing from your PATH.
+To launch by typing `codex` in a POSIX shell, check that `command -v codex` prints `$HOME/.acm/bin/codex`. If it prints a different path, run `acm client shell` and add its PATH line before trying again.
 
 ### Keep an existing client's settings
 
@@ -1103,6 +1103,7 @@ Install and update the clients acm manages.
 
 Usage:
   acm client list [client] [--json]              List installed clients.
+  acm client remove <client> <version>          Remove an inactive package directory.
   acm client install <client> [--version <version>] [--reinstall]
   acm client update [client] [--check] [--json]  Update an installed client, or every installed client.
   acm client pin <client> <version>              Pin a client to a version.
@@ -1179,7 +1180,7 @@ Clients:
 Run 'acm schema <verb> -h' for details.
 ```
 
-`acm config field -h` lists `acm config field list <client> [--json]`, `acm config field add <client> <file> <key>`, and `acm config field remove <client> <file> <key>`. `acm upgrade -h` lists `acm upgrade [--check] [--pre] [-y|--yes] [--json]` and `acm upgrade channel [pre|stable]`.
+`acm config field -h` lists `acm config field list <client> [--json]`, `acm config field add <client> <file> <key>`, and `acm config field remove <client> <file> <key>`. `acm upgrade -h` lists `acm upgrade [--check] [--pre] [--timing] [-y|--yes] [--json]` and `acm upgrade channel [pre|stable]`.
 
 The commands of earlier versions (`acm list`, `acm switch ...`, `apply`, `restore`, `mv`, `rm`, `add`, `client env`) exit 2 with one `acm: error:` line that names the new form. Commands named `acm __<name>` are internal: shims and acm itself call them, and they are not a stable interface.
 
@@ -1215,7 +1216,7 @@ grok    not installed
 
 ### Prompts
 
-acm asks only when stdin and stderr are terminals. Prompts, the diff shown before them, and `Cancelled. Nothing was changed.` go to stderr. Enter and `n` cancel, and cancelling exits 1. Every prompt has a flag; without a terminal, a missing answer exits 2, names the flag, and nothing is read from stdin.
+acm asks only when stdin and stderr are terminals. Prompts, the diff shown before them, and `Cancelled. Nothing was changed.` go to stderr. At confirmation and choice prompts, Enter and `n` cancel with exit code 1. Every prompt has a flag; without a terminal, a missing answer exits 2, names the flag, and nothing is read from stdin.
 
 | Command | Prompt | Flags |
 |---------|--------|-------|
@@ -1229,6 +1230,8 @@ acm asks only when stdin and stderr are terminals. Prompts, the diff shown befor
 | `upgrade` | `This replaces <path> (<old>) with <new>. The current binary is kept as <path>.old. Continue? [y/N]` | `--yes` |
 
 `acm config remove` never deletes a config: the directory moves to `~/.acm/backups/configs/<client>/<name>/<UTC timestamp>-removed/` and the path is printed. Removing a config that is not current does not ask.
+
+If an interrupted removal finds conflicting live files, run `acm config discard <client>` and confirm. It backs up those files under `~/.acm/backups/switch/<client>/` and finishes the removal.
 
 ### Exit codes
 
@@ -1253,10 +1256,10 @@ JSON output contains one object on stdout. Empty strings use `""` and empty list
 `acm upgrade --check --json` (`status` is `up-to-date`, `installed version is newer`, `update available`, or `recovery pending`. The `recovery` field names the pending directory. An installing `acm upgrade --json` can also report `updated` with `rollback` set to `published` or `failed`. If rollback was published and recovery cleanup failed, `recovery` names the retained directory and the command exits 1.)
 
 ```json
-{"current": "0.1.0", "channel": "stable", "latest": "0.2.0", "status": "update available", "asset": "acm_0.2.0_linux_amd64.tar.gz", "managed_by": "", "upgrade_command": "", "executable": "", "shims": "", "rollback": "", "recovery": ""}
+{"current": "0.1.0", "channel": "stable", "latest": "0.2.0", "status": "update available", "asset": "acm_0.2.0_linux_amd64.tar.gz", "managed_by": "", "upgrade_command": "", "executable": "", "shims": "", "rollback": "", "recovery": "", "timings_ms": {"release_lookup": 23.1, "download": 0, "verification": 0, "replacement": 0, "post_upgrade": 0}}
 ```
 
-`acm client list --json`
+`acm client list --json`. When `acm client list <client> --json` cannot validate the named client's package, the client's row includes a `problem` string and the command exits 1.
 
 ```json
 {"clients": [{"client": "codex", "installed": true, "version": "1.0.0", "path": ""}]}
@@ -1317,9 +1320,9 @@ On macOS and Linux, `acm client` installs Codex, Claude, Gemini, and Grok under 
 
 A bare `acm client install <client>` uses its saved pin or looks up the latest version in the npm registry. Use `acm client list` to check what is installed locally. If an update fails on a pinned version, use `acm client pin <client> <version>` to choose another or `acm client unpin <client>` to resume tracking the registry.
 
-`acm schema update` fetches schemas. HTTP schema downloads and command sources have a 15-second deadline and a 16 MiB output limit. A failed fetch leaves the cached schema and `source.json` unchanged. acm announces when it runs a command source. It redacts URL user information and query values in config summaries, diffs, and diagnostics.
+`acm schema update` fetches schemas. HTTP schema downloads and command sources have a 15-second deadline and a 16 MiB output limit. A failed fetch leaves the cached schema and `source.json` unchanged. acm announces when it runs a command source. Public config summaries, diffs, schema sources, and diagnostics show the URL scheme, host, port, and path. acm replaces secret-like path segments with `[redacted]` and marks omitted user information, queries, and fragments with `?[redacted]`.
 
-When a schema URL contains credentials, use `acm schema source <client> --url-file <path>` or pipe the URL into `acm schema source <client> --url-stdin` to keep the URL out of process arguments. acm strips the Referer header on redirects and refuses redirects from HTTPS to HTTP.
+Use HTTPS for schema URLs with user information, a query, or a fragment. Use `acm schema source <client> --url-file <path>` or pipe the URL into `acm schema source <client> --url-stdin` to keep the URL out of process arguments. acm strips the Referer header on redirects and refuses redirects from HTTPS to HTTP.
 
 `acm config use` overlays a saved Codex, Claude, Gemini, or Grok config on the directory the bare command reads. That directory is the base: a saved config covers only the config fields it sets, and every other field keeps its live value. The applied config, the base values it covers, and the values last written are recorded in `~/.acm/applied/<client>/stack.json`. Canonical copies live in `~/.acm/configs/<client>/<name>/`. Gemini configs are `~/.gemini/settings.json` auth selection, `~/.gemini/.env` API keys, and `~/.gemini/oauth_creds.json`. Grok configs are `~/.grok/config.toml` (plus `~/.grok/auth.json` when a login wrote one; `acm config create grok` writes only `config.toml`), where every key is tracked: each key a saved config sets follows the config, including permissions, hooks, and MCP, and a key the config does not set keeps its base value. It is an overlay, like the other clients, not a whole-file replacement. Codex configs are `~/.codex/auth.json` plus these keys of `~/.codex/config.toml`: `model`, every `model_*` key (including the `[model_providers.<id>]` tables, `model_reasoning_effort`, and `model_verbosity`), `review_model`, `preferred_auth_method`, `forced_login_method`, `forced_chatgpt_workspace_id`, `chatgpt_base_url`, `disable_response_storage`, and `openai_base_url`. A Codex config that does not set `openai_base_url` clears that key when it is applied, so a ChatGPT login does not keep a relay endpoint; the value it replaced is the covered base and comes back if that config is removed. Everything else in the Codex file, including `mcp_servers`, `features`, `profiles`, `hooks`, `approval_policy`, `sandbox_*`, `projects`, `tui`, `notice`, and `sqlite_home`, stays on the live file: it is not saved into a config and a switch does not overwrite it. Discarding unsaved edits, or `acm config discard`, does write those keys back to the last applied text, so an edit such as `mcp_servers` is reverted. Old `[profiles.*]` blocks in a saved Codex config are ignored and do not block the switch. A Codex config saved by an older version that holds those tables is read the same way; the extra tables are ignored. On Codex and Claude, permissions, hooks, MCP, sandbox, and UI settings stay on the live files. On Grok they live in `config.toml`, where each key a config sets follows that config. `acm config import` saves the current live config, or a directory given with `--from`; for Codex only the config keys of `config.toml` are saved. `acm config create` prompts for the name when none is given, then the description, endpoint, and model, then the API key, and writes a new config without reading or changing the live files. Without a terminal, the name is required and the API key needs `--api-key-stdin`. Create, import, and `config use` require the client to already be installed with `acm client install`. A missing client is reported as `not installed` and is not installed or configured by those commands. A flag already given is not asked again. Codex writes a custom endpoint as a `[model_providers.<name>]` table, selects it with `model_provider`, and sets the top-level `disable_response_storage = true`. Claude writes the model to `model` and `ANTHROPIC_MODEL`; a custom endpoint also sets the Opus, Sonnet, and Haiku model aliases. Gemini stores the model in `model.name` and `GEMINI_MODEL`, and the endpoint in `GOOGLE_GEMINI_BASE_URL`. Grok writes the endpoint on the model and in `[endpoints]`. On a terminal the API key is asked with echo off; from a pipe it is read only with `--api-key-stdin`. `acm config import` still saves the current live config. `acm config show` prints the config summary and does not print keys or tokens. `acm config edit` changes the saved config. When that config is current, the same config fields are written to the live config. `acm config remove` moves a saved config to `~/.acm/backups/configs/<client>/<name>/<UTC timestamp>-removed/`; it is never deleted. Removing the current config writes the covered base values back and clears the applied record; it asks first (or takes `--yes`) and is refused while the directory has unsaved edits. After an upgrade from a version that had no `stack.json`, deleting that current config leaves the live config files in place and the client shows as base modified, instead of deleting them. `acm config rename <client> <old> <new>` renames a saved config and prints `renamed <client>/<old> to <new>`. The description in `meta.json` stays. The success line is not stored: switch builds it at run time from the new name and the description, for example `→ Switched to desk (kept note)`, or `→ Switched to desk` without a description, followed by `Restart <client> if it is running.`; an existing `success` field is ignored. Switching to the config that is already current prints `Already on <name>.` The command does not read or write config files in the client directory. When that config is the current one, `stack.json`, the name record, and Codex `~/.codex/.mode` take the new name. `acm config list`, `acm config status <client>`, and `acm config diff` then differ only by the name, and unsaved edits stay. `acm config rename` renames a saved config. It is refused, and nothing is changed, when the new name already exists, either name is illegal (empty, starting with `-` or `.`, or containing `..`), the old name does not exist, or the client is not installed. A config may use a former verb, such as `status` or `field`, as its name. The client lock is taken first and an earlier journal is finished before the rename is journaled. If the command stops after the directory is renamed and before the applied record is written, the next command for that client finishes the rename or puts it back, so the directory and the record are not left on different names.
 
@@ -1450,7 +1453,11 @@ The updater downloads the platform-specific release artifact from `dotaikit/acm`
 
 With a terminal on stderr, a long download reports bytes received about every five seconds while data is arriving. The download stops after five seconds without progress or one hour across both files. The checksum file is limited to 1 MiB and the archive to 64 MiB. If the download fails, acm keeps the current executable.
 
+`acm upgrade --timing` prints phase durations in milliseconds to stderr. `acm upgrade --json` includes them under `timings_ms` as `release_lookup`, `download`, `verification`, `replacement`, and `post_upgrade`. A skipped phase has a JSON value of `0`.
+
 After installing, both text and JSON modes refresh the managed client shims. If the refresh fails, acm keeps the new executable, reports the failure, and exits 1. In JSON the install still has `"status":"updated"` and `shims` is `"refreshed"` or `"failed"`. On a check or any result without an installation, `shims` is empty. Run `acm client list` to retry the refresh. A failed rollback publication also exits 1 and sets `"rollback":"failed"` even if the shims refresh. If acm reports pending recovery, follow the interrupted install steps under Rollback.
+
+The newly installed acm also checks local client packages for writable entries. Follow the warning to reinstall an active copy or remove an inactive copy with `acm client remove <client> <version>`. Removing an inactive copy preserves the selected version and the pin. Reinstalling an active version keeps the just-replaced copy and prunes older duplicates after switching to the fresh copy.
 
 If `acm` detects that the running binary is managed by Homebrew or Scoop, it does not replace the binary itself. It prints the package-manager command instead:
 

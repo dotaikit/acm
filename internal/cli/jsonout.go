@@ -58,17 +58,18 @@ type doctorCheckJSON struct {
 }
 
 type upgradeJSON struct {
-	Current        string `json:"current"`
-	Channel        string `json:"channel"`
-	Latest         string `json:"latest"`
-	Status         string `json:"status"`
-	Asset          string `json:"asset"`
-	ManagedBy      string `json:"managed_by"`
-	UpgradeCommand string `json:"upgrade_command"`
-	Executable     string `json:"executable"`
-	Shims          string `json:"shims"`
-	Rollback       string `json:"rollback"`
-	Recovery       string `json:"recovery"`
+	Current        string             `json:"current"`
+	Channel        string             `json:"channel"`
+	Latest         string             `json:"latest"`
+	Status         string             `json:"status"`
+	Asset          string             `json:"asset"`
+	ManagedBy      string             `json:"managed_by"`
+	UpgradeCommand string             `json:"upgrade_command"`
+	Executable     string             `json:"executable"`
+	Shims          string             `json:"shims"`
+	Rollback       string             `json:"rollback"`
+	Recovery       string             `json:"recovery"`
+	Timings        map[string]float64 `json:"timings_ms"`
 }
 
 func upgradeToJSON(result core.UpgradeResult, status string) upgradeJSON {

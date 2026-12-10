@@ -307,6 +307,38 @@ function New-PrivateStateDirectory($Path) {
     }
 }
 
+function Read-AncestorAccessRules($Path, $Cache) {
+    if (-not $Cache.ContainsKey($Path)) {
+        try {
+            $Cache[$Path] = @((Get-Acl -LiteralPath $Path -ErrorAction Stop).GetAccessRules(
+                $true, $true, [Security.Principal.SecurityIdentifier]))
+        } catch {
+            Write-Warning "Could not inspect the ACL on '$Path'. Review it with icacls before changing permissions."
+            $Cache[$Path] = @()
+        }
+    }
+    return $Cache[$Path]
+}
+
+function Find-InheritedGrantOrigin($Path, $Rule, $Write, $Cache) {
+    $Parent = [IO.Path]::GetDirectoryName($Path)
+    $Distance = 1
+    while ($Parent) {
+        foreach ($AncestorRule in (Read-AncestorAccessRules $Parent $Cache)) {
+            if (-not $AncestorRule.IsInherited -and $AncestorRule.AccessControlType -eq 'Allow' -and
+                $AncestorRule.IdentityReference.Value -eq $Rule.IdentityReference.Value -and
+                ($AncestorRule.FileSystemRights -band $Rule.FileSystemRights -band $Write) -and
+                ($AncestorRule.InheritanceFlags -band [Security.AccessControl.InheritanceFlags]::ContainerInherit) -and
+                ($Distance -eq 1 -or -not ($AncestorRule.PropagationFlags -band [Security.AccessControl.PropagationFlags]::NoPropagateInherit))) {
+                return $Parent
+            }
+        }
+        $Parent = [IO.Path]::GetDirectoryName($Parent)
+        $Distance++
+    }
+    return $null
+}
+
 function Warn-WritableAncestors($Path) {
     $HomeDir = [IO.Path]::GetFullPath($HOME).TrimEnd('\', '/')
     $Directory = [IO.Path]::GetFullPath($Path).TrimEnd('\', '/')
@@ -325,19 +357,38 @@ function Warn-WritableAncestors($Path) {
         $Directory = [IO.Path]::GetDirectoryName($Directory)
     }
     [array]::Reverse($Parents)
+    $ACLCache = @{}
+    $Reported = @{}
     foreach ($Directory in $Parents) {
         if (-not [IO.Directory]::Exists($Directory)) { continue }
-        $Item = Get-Item -LiteralPath $Directory
+        try {
+            $Item = Get-Item -LiteralPath $Directory -ErrorAction Stop
+        } catch {
+            Write-Warning "Could not inspect '$Directory'. Review its permissions with icacls."
+            continue
+        }
         if ($Item.Attributes -band [IO.FileAttributes]::ReparsePoint) { break }
-        $Rules = (Get-Acl -LiteralPath $Directory).GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])
+        $Rules = Read-AncestorAccessRules $Directory $ACLCache
         $Writable = @($Rules | Where-Object {
             $_.IdentityReference.Value -notin $Trusted -and $_.AccessControlType -eq 'Allow' -and
                 ($_.FileSystemRights -band $Write) -and -not ($_.PropagationFlags -band [Security.AccessControl.PropagationFlags]::InheritOnly)
         })
-        if ($Writable.Count -eq 0) { continue }
-        $Quoted = $Directory.Replace("'", "''")
-        $Trustees = @($Writable | ForEach-Object { "'*$($_.IdentityReference.Value)'" } | Select-Object -Unique) -join ' '
-        Write-Warning "$Directory grants write access to other identities. Run chmod go-w '$Quoted' on POSIX, or icacls '$Quoted' /remove:g $Trustees on Windows."
+        foreach ($Rule in $Writable) {
+            $Trustee = $Rule.IdentityReference.Value
+            $Origin = $Directory
+            if ($Rule.IsInherited) {
+                $Origin = Find-InheritedGrantOrigin $Directory $Rule $Write $ACLCache
+                if (-not $Origin) {
+                    Write-Warning "'$Directory' inherits write access for $Trustee. Use icacls on its parent directories to locate the explicit grant."
+                    continue
+                }
+            }
+            $Grant = "$Origin|${Trustee}"
+            if ($Reported.ContainsKey($Grant)) { continue }
+            $Reported[$Grant] = $true
+            $Quoted = $Origin.Replace("'", "''")
+            Write-Warning "'$Origin' grants write access to $Trustee. Review the grant with icacls '$Quoted' and remove it there with icacls '$Quoted' /remove:g '*$Trustee' if appropriate."
+        }
     }
 }
 

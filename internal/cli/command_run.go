@@ -85,6 +85,19 @@ func runClientInstall(stdout, stderr io.Writer, options Options, call *parsed) i
 	return 0
 }
 
+func runClientRemove(stdout, stderr io.Writer, options Options, call *parsed) int {
+	home, code := needHome(options, stderr)
+	if code != 0 {
+		return code
+	}
+	id, target := call.arg(0), call.arg(1)
+	if err := core.RemoveInactiveClientVersion(home, id, target); err != nil {
+		return printCLIError(stderr, err)
+	}
+	fmt.Fprintf(stdout, "removed inactive package %s %s\n", id, target)
+	return 0
+}
+
 func runClientUpdateCommand(stdout, stderr io.Writer, options Options, call *parsed) int {
 	home, code := needHome(options, stderr)
 	if code != 0 {
@@ -157,6 +170,10 @@ func runClientRun(_, stderr io.Writer, options Options, call *parsed) int {
 	}
 	id := call.arg(0)
 	cmdArgs := append([]string{}, call.rest...)
+	if err := core.PrepareClientLaunch(home, id); err != nil {
+		printCLIError(stderr, err)
+		return 126
+	}
 	path, err := core.ManagedClientBinary(home, id)
 	if err != nil {
 		var ownerErr *core.ManagedOwnerError

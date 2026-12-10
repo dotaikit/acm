@@ -264,7 +264,7 @@ func accountFieldLabel(key string) string {
 	if name, ok := accountFieldNames[base]; ok && name != "model" {
 		return name
 	}
-	return key
+	return RedactURLs(key)
 }
 
 type changeRow struct {
@@ -561,7 +561,7 @@ func changeLines(changes []accountChange) []string {
 // does not tell two rows apart, the key name is used instead.
 func qualifyChangeRows(rows []changeRow) []changeRow {
 	out := append([]changeRow(nil), rows...)
-	for _, source := range []func(changeRow) string{changeRowSource, func(row changeRow) string { return row.key }} {
+	for _, source := range []func(changeRow) string{changeRowSource, func(row changeRow) string { return RedactURLs(row.key) }} {
 		counts := map[string]int{}
 		for _, row := range rows {
 			counts[row.label]++

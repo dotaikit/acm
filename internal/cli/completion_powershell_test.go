@@ -114,6 +114,35 @@ func TestPowerShellCompletionRemovalPreservesEncoding(t *testing.T) {
 	}
 }
 
+func TestPowerShellWritableAncestorWarningContract(t *testing.T) {
+	installer := string(mustReadCLI(t, filepath.Join("..", "..", "install.ps1")))
+	t.Log("checking the PowerShell ACL warning with a source-level stand-in")
+	_, helpers, found := strings.Cut(installer, "function Read-AncestorAccessRules")
+	helpers, _, closed := strings.Cut(helpers, "Add-Type -AssemblyName")
+	if !found || !closed {
+		t.Fatal("cannot locate the PowerShell ACL audit")
+	}
+	for _, statement := range []string{
+		"Get-Acl -LiteralPath $Path -ErrorAction Stop",
+		"} catch {\n            Write-Warning \"Could not inspect the ACL",
+		"$Cache[$Path] = @()",
+		"if (-not $AncestorRule.IsInherited",
+		"$AncestorRule.IdentityReference.Value -eq $Rule.IdentityReference.Value",
+		"::ContainerInherit",
+		"return $Parent",
+		"$Origin = Find-InheritedGrantOrigin $Directory $Rule $Write $ACLCache",
+		"$Quoted = $Origin.Replace",
+		"icacls '$Quoted' /remove:g '*$Trustee'",
+	} {
+		if !strings.Contains(helpers, statement) {
+			t.Errorf("ACL audit lacks %q", statement)
+		}
+	}
+	if strings.Contains(helpers, "chmod") || !strings.Contains(installer, "Warn-WritableAncestors $InstallDir") {
+		t.Fatal("the installer must invoke the audit with Windows permission guidance")
+	}
+}
+
 func encodeProfileUTF16(s string, order binary.ByteOrder) []byte {
 	units := append([]uint16{0xfeff}, utf16.Encode([]rune(s))...)
 	data := make([]byte, len(units)*2)
