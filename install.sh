@@ -272,9 +272,23 @@ require_legacy_lock() {
 		fail "the installed acm cannot take the legacy lock without flock. Install flock and retry, or confirm no older acm upgrade is running or will start during replacement, then retry with ACM_ALLOW_LEGACY_UNLOCKED=1"
 }
 
-mkdir -p "$install_dir"
+secure_install_directory() {
+	dir=$1
+	(umask 077; mkdir -p "$dir")
+	[ -d "$dir" ] && [ ! -L "$dir" ] || fail "managed path $dir must be a directory"
+	[ -O "$dir" ] || fail "managed path $dir is owned by another user. Verify its contents, then have an administrator run: sudo chown $(id -u) \"$dir\""
+	chmod go-w "$dir" || fail "could not secure managed directory $dir"
+}
+
+secure_install_directory "$install_dir"
 [ -w "$install_dir" ] || fail "${install_dir} is not writable"
 target="$install_dir/acm"
+[ ! -L "$target" ] || fail "managed executable $target must be a regular file"
+if [ -e "$target" ]; then
+	[ -f "$target" ] || fail "managed executable $target must be a regular file"
+	[ -O "$target" ] || fail "managed executable $target is owned by another user. Verify its contents, then have an administrator run: sudo chown $(id -u) \"$target\""
+	chmod go-w "$target" || fail "could not secure managed executable $target"
+fi
 lock_file="$install_dir/.acm.upgrade.lock"
 recovery="$install_dir/.acm.upgrade-recovery"
 if [ -e "$recovery" ] || [ -L "$recovery" ]; then
@@ -444,9 +458,7 @@ if [ -e "$target" ]; then
 fi
 
 if [ "${ACM_CHANNEL:-}" = "pre" ] && [ -n "${HOME:-}" ]; then
-	(umask 077; mkdir -p "${HOME}/.acm")
-	[ ! -L "${HOME}/.acm" ] || fail "the acm state path must be a directory"
-	chmod go-w "${HOME}/.acm"
+	secure_install_directory "${HOME}/.acm"
 	tmp_channel=$(mktemp "${HOME}/.acm/.update.XXXXXXXX")
 	printf '%s\n' '{"channel":"pre"}' > "$tmp_channel"
 	chmod 600 "$tmp_channel"

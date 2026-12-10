@@ -269,18 +269,37 @@ function Offer-Completion([string]$Path, [string]$Binary) {
     }
 }
 
+function Assert-ManagedOwner($Path, $Identity) {
+    $Item = Get-Item -LiteralPath $Path -Force
+    if ($Item.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+        Fail "managed path $Path must not be a junction or symbolic link"
+    }
+    if ((Get-Acl -LiteralPath $Path).GetOwner([Security.Principal.SecurityIdentifier]) -ne $Identity) {
+        Fail "managed path $Path is owned by another user. Verify its contents, then have an administrator run: takeown /F `"$Path`""
+    }
+}
+
 function New-PrivateStateDirectory($Path) {
-    if (Test-Path -LiteralPath $Path -PathType Container) { return }
+    $Identity = [Security.Principal.WindowsIdentity]::GetCurrent().User
+    $Security = [Security.AccessControl.DirectorySecurity]::new()
+    $Security.SetOwner($Identity)
+    $Security.SetAccessRuleProtection($true, $false)
+    $Rule = [Security.AccessControl.FileSystemAccessRule]::new(
+        $Identity, "FullControl", "ContainerInherit, ObjectInherit", "None", "Allow")
+    $Security.AddAccessRule($Rule)
+    if (Test-Path -LiteralPath $Path) {
+        Assert-ManagedOwner $Path $Identity
+        if (-not [IO.Directory]::Exists($Path)) { Fail "managed path $Path must be a directory" }
+        Set-Acl -LiteralPath $Path -AclObject $Security
+        return
+    }
+    $Parent = [IO.Path]::GetDirectoryName([IO.Path]::GetFullPath($Path))
+    if (-not [IO.Directory]::Exists($Parent)) {
+        New-PrivateStateDirectory $Parent
+    }
     $Private = "$Path.install-$([guid]::NewGuid().ToString('N'))"
     [void][IO.Directory]::CreateDirectory($Private)
     try {
-        $Security = [Security.AccessControl.DirectorySecurity]::new()
-        $Identity = [Security.Principal.WindowsIdentity]::GetCurrent().User
-        $Security.SetOwner($Identity)
-        $Security.SetAccessRuleProtection($true, $false)
-        $Rule = [Security.AccessControl.FileSystemAccessRule]::new(
-            $Identity, "FullControl", "ContainerInherit, ObjectInherit", "None", "Allow")
-        $Security.AddAccessRule($Rule)
         Set-Acl -LiteralPath $Private -AclObject $Security
         [IO.Directory]::Move($Private, $Path)
     } finally {
@@ -299,14 +318,17 @@ switch ($Processor) {
 }
 
 $Tmp = Join-Path ([System.IO.Path]::GetTempPath()) ("acm-install-" + [System.Guid]::NewGuid().ToString("N"))
-New-Item -ItemType Directory -Force -Path $Tmp | Out-Null
+New-PrivateStateDirectory $Tmp
 $Stage = $null
 $ChannelTemp = $null
 $InstallLock = $null
 
 try {
-    [void][IO.Directory]::CreateDirectory($InstallDir)
+    New-PrivateStateDirectory $InstallDir
     $Target = Join-Path $InstallDir "acm.exe"
+    if (Test-Path -LiteralPath $Target) {
+        Assert-ManagedOwner $Target ([Security.Principal.WindowsIdentity]::GetCurrent().User)
+    }
     # This uses the same exclusive open and path as acm's Windows file lock.
     try {
         $InstallLock = [IO.File]::Open("$InstallDir/.acm.exe.upgrade.lock",
@@ -422,7 +444,7 @@ try {
     Write-Host "Verified SHA-256 for $Archive"
 
     $Stage = Join-Path $InstallDir (".acm-install-" + [guid]::NewGuid().ToString("N"))
-    [void][IO.Directory]::CreateDirectory($Stage)
+    New-PrivateStateDirectory $Stage
     $Candidate = Join-Path $Stage "acm.exe"
     $Zip = [IO.Compression.ZipFile]::OpenRead($ArchivePath)
     try {
@@ -475,7 +497,7 @@ try {
     if ([IO.File]::Exists($Target) -and -not $SameBytes) {
         $Saved = Join-Path $Stage "previous.exe"
         [IO.File]::Copy($Target, $Saved)
-        [void][IO.Directory]::CreateDirectory($Recovery)
+        New-PrivateStateDirectory $Recovery
         [IO.File]::Move($Saved, $Previous)
     }
 

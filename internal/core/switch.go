@@ -119,7 +119,7 @@ func SwitchConfigs(home, client string) ([]SwitchConfig, error) {
 }
 
 func switchListProblem(home, client string, err error) string {
-	text := err.Error()
+	text := RedactURLs(err.Error())
 	if !strings.Contains(text, "run ") && !strings.Contains(text, "Run ") && !strings.Contains(text, "retry") {
 		text = strings.TrimSuffix(text, ".") + ". Check " + filepath.Join(home, ".acm", "applied", client) + " and retry."
 	}
@@ -197,6 +197,14 @@ func SwitchAdd(home, client, name, description, fromDir string) (string, error) 
 		if jsonAccountFile(spec.id, file) {
 			if err := requireJSONObject(data); err != nil {
 				return "", fail(1, path+" must contain one JSON object", nothingChanged, "Fix the file, then retry")
+			}
+		}
+		if file == ".env" {
+			state, _ := loadStackState(home, spec.id)
+			if err := validateEnvDoc(path, data, func(key string) bool {
+				return stackListedKey(spec.id, file, key, state.customSet())
+			}); err != nil {
+				return "", err
 			}
 		}
 		if spec.id == "codex" && file == "config.toml" {
@@ -393,6 +401,12 @@ func ApplySwitch(home, client, name string) (string, error) {
 	config, ok := findSwitchConfig(home, spec, name)
 	if !ok {
 		return "", missingConfig(spec.id, name)
+	}
+	if spec.id == "gemini" {
+		state, _ := loadStackState(home, client)
+		if err := validateGeminiEnv(config.Dir, state.customSet()); err != nil {
+			return "", err
+		}
 	}
 	switch spec.id {
 	case "claude":

@@ -23,14 +23,19 @@ import (
 // refreshShims runs before 'acm client' commands except update --check. A shim that
 // differs from what this acm generates is rewritten. A failure is a warning;
 // the command still runs.
-func refreshShims(stderr io.Writer, options Options) {
+func refreshShims(stderr io.Writer, options Options) int {
 	home := homeDir(options)
 	if home == "" {
-		return
+		return 0
 	}
 	if _, err := core.RefreshShims(home); err != nil {
+		var ownerErr *core.ManagedOwnerError
+		if errors.As(err, &ownerErr) {
+			return printCLIError(stderr, err)
+		}
 		fmt.Fprintln(stderr, "acm: warning: could not rewrite the client shims: "+publicErrorText(err))
 	}
+	return 0
 }
 
 func runClientList(stdout, stderr io.Writer, options Options, call *parsed) int {
@@ -377,6 +382,9 @@ func runConfigStatus(stdout, stderr io.Writer, options Options, call *parsed) in
 		statuses = []core.SwitchStatus{status}
 	}
 	code = busyCode(client, statuses)
+	if client != "" && statuses[0].State == core.StateProblem {
+		code = 1
+	}
 	if call.boolFlag("json") {
 		out := statusListJSON{Clients: []statusJSON{}}
 		for _, status := range statuses {
@@ -408,15 +416,16 @@ func runConfigUse(stdout, stderr io.Writer, options Options, call *parsed) int {
 		return code
 	}
 	name := call.arg(1)
+	choice := useChoice{}.fromCall(call)
 	if name == "" {
 		if !canPrompt(options, stderr) {
 			writeUsageError(stderr, call.node, "missing <name>")
 			return 2
 		}
-		return pickConfig(home, client, stdout, stderr, options)
+		return pickConfig(home, client, stdout, stderr, options, choice)
 	}
 	text, err := core.ApplySwitch(home, client, name)
-	return finishSwitchCommand(text, err, home, stdout, stderr, options, useChoice{}.fromCall(call))
+	return finishSwitchCommand(text, err, home, stdout, stderr, options, choice)
 }
 
 func runConfigShow(stdout, stderr io.Writer, options Options, call *parsed) int {
@@ -515,27 +524,36 @@ func runConfigRemove(stdout, stderr io.Writer, options Options, call *parsed) in
 }
 
 func runConfigDiff(stdout, stderr io.Writer, options Options, call *parsed) int {
+	asJSON := call.boolFlag("json")
+	out := diffListJSON{Clients: []diffJSON{}}
 	home, code := needHome(options, stderr)
 	if code != 0 {
+		if asJSON {
+			out.Error = "could not find the home directory"
+			writeJSON(stdout, out)
+		}
 		return code
 	}
 	client := call.arg(0)
-	if call.boolFlag("json") {
+	if asJSON {
 		ids := core.SwitchClientIDs()
 		if client != "" {
 			ids = []string{client}
 		}
-		out := diffListJSON{Clients: []diffJSON{}}
 		for _, id := range ids {
 			diff, err := core.SwitchDiffDetail(home, id)
 			if err != nil {
 				if client == "" && core.NoSelectedConfig(err) {
 					continue
 				}
-				if client == "" && core.IsBusy(err) {
+				if core.IsBusy(err) {
 					out.Clients = append(out.Clients, busyDiffJSON(id))
-					continue
+					if client == "" {
+						continue
+					}
 				}
+				out.Error = publicErrorText(err)
+				writeJSON(stdout, out)
 				return printCLIError(stderr, err)
 			}
 			out.Clients = append(out.Clients, diffToJSON(diff))

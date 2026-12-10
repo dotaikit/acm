@@ -73,7 +73,7 @@ func SwitchShowDetail(home, client, name string) (ConfigDetail, error) {
 		Description: config.Description,
 		Login:       detail.Login,
 		Identity:    detail.Account,
-		Endpoint:    detail.Endpoint,
+		Endpoint:    displayEndpoint(detail.Endpoint),
 		Model:       detail.Model,
 		KeySet:      detail.KeySet,
 		Credentials: detail.Credential,
@@ -114,7 +114,7 @@ func formatAccountDetail(header string, detail accountDetail) string {
 		fmt.Fprintf(&b, "identity: %s\n", detail.Account)
 	}
 	if detail.Endpoint != "" {
-		fmt.Fprintf(&b, "endpoint: %s\n", detail.Endpoint)
+		fmt.Fprintf(&b, "endpoint: %s\n", displayEndpoint(detail.Endpoint))
 	}
 	if detail.Model != "" {
 		fmt.Fprintf(&b, "model: %s\n", detail.Model)
@@ -418,16 +418,12 @@ func regularFilePresent(path string) bool {
 }
 
 func dotEnvValue(data []byte, key string) string {
-	for _, line := range strings.Split(string(data), "\n") {
-		name, ok := envAssignmentName(line)
+	for _, line := range envPhysicalLines(string(data)) {
+		name, value, ok := envAssignment(line)
 		if !ok || name != key {
 			continue
 		}
-		_, rest, found := strings.Cut(line, "=")
-		if !found {
-			return ""
-		}
-		return tomlAssignedValue("k = " + strings.TrimSpace(rest))
+		return tomlAssignedValue("k = " + value)
 	}
 	return ""
 }

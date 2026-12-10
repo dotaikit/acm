@@ -20,11 +20,12 @@ const (
 )
 
 type stackState struct {
-	Name     string            `json:"name"`
-	Covered  map[string]string `json:"covered"`
-	Seen     map[string]string `json:"seen"`
-	Custom   []string          `json:"custom"`
-	Released []string          `json:"released,omitempty"`
+	Name     string                     `json:"name"`
+	Covered  map[string]string          `json:"covered"`
+	Seen     map[string]string          `json:"seen"`
+	Custom   []string                   `json:"custom"`
+	Released []string                   `json:"released,omitempty"`
+	EnvLines map[string]envLinePosition `json:"envLines,omitempty"`
 	// Adopted is set when the record was built from a pre-stack active.json.
 	// Every covered field is "did not exist", which is true for a switch away
 	// but not for deleting the current config: that must leave the live files.
@@ -51,6 +52,8 @@ type stackJournal struct {
 	// Before holds the files as they were before the switch, so restore can
 	// put the directory back when the switch stopped halfway.
 	Before map[string]string `json:"before,omitempty"`
+	// Previous is the applied record to restore with Before on explicit recovery.
+	Previous *stackState `json:"previous,omitempty"`
 	// RenameFrom and RenameTo name a saved config directory that is being
 	// renamed. Current is set when that config is the applied one.
 	RenameFrom string `json:"renameFrom,omitempty"`
@@ -364,6 +367,13 @@ func stackReadDir(dir string, spec switchClientSpec, custom map[string]bool, lis
 		if len(data) == 0 {
 			continue
 		}
+		if file == ".env" {
+			if err := validateEnvDoc(path, data, func(key string) bool {
+				return stackListedKey(spec.id, file, key, custom)
+			}); err != nil {
+				return nil, err
+			}
+		}
 		parsed := parseAccountDoc(file, data)
 		if raw, ok := parsed[opaqueKey]; ok && len(parsed) == 1 {
 			if !listedOnly || file == "config.toml" {
@@ -585,6 +595,12 @@ func stackPush(home string, spec switchClientSpec, config SwitchConfig, state st
 		return "", err
 	}
 	next := stackState{Name: config.Name, Covered: map[string]string{}, Seen: map[string]string{}, Custom: append([]string{}, state.Custom...)}
+	if spec.id == "gemini" {
+		next.EnvLines = make(map[string]envLinePosition)
+		for key, position := range state.EnvLines {
+			next.EnvLines[key] = position
+		}
+	}
 	writes := map[string]map[string]string{}
 	if state.Name != "" {
 		for id, value := range state.Covered {
@@ -677,19 +693,30 @@ func stackPush(home string, spec switchClientSpec, config SwitchConfig, state st
 			}
 			continue
 		}
-		data, err := projectStackFile(path, file, writes[file])
-		if err != nil {
-			return "", err
+		if file == ".env" {
+			next.EnvLines = rememberEnvLines(before[path], writes[file], next.EnvLines)
+			projected[path] = projectEnvLines([]byte(before[path]), writes[file], next.EnvLines)
+		} else {
+			data, err := projectStackFile(path, file, writes[file])
+			if err != nil {
+				return "", err
+			}
+			projected[path] = data
 		}
-		projected[path] = data
 	}
 	snap, err := snapshotSwitchFiles(paths)
 	if err != nil {
 		return "", err
 	}
-	journal := stackJournal{Preimage: preimage, Next: next, Files: map[string]string{}, Before: before}
-	for path, data := range projected {
-		journal.Files[path] = string(data)
+	journal := stackJournal{Preimage: preimage, Next: next, Files: map[string]string{}, Before: before, Previous: &state}
+	for _, file := range snap {
+		if data, ok := projected[file.path]; ok {
+			if file.existed && file.symlink == "" && bytes.Equal(file.data, data) {
+				delete(projected, file.path)
+				continue
+			}
+			journal.Files[file.path] = string(data)
+		}
 	}
 	if spec.id == "codex" {
 		journal.Files[filepath.Join(liveDir, ".mode")] = config.Name + "\n"
@@ -726,9 +753,8 @@ func stackPush(home string, spec switchClientSpec, config SwitchConfig, state st
 	// The live files above are durable before the record is replaced, so a
 	// record never describes files a crash lost.
 	if err := batchDirSyncs(func() error { return saveStackState(home, spec.id, next) }); err != nil {
-		if restoreErr := restoreSwitchFiles(snap); restoreErr != nil {
-			return "", restoreErr
-		}
+		// stack.json may already describe the new live files. Keep them and
+		// the journal so the next process can finish publishing the record.
 		return "", err
 	}
 	if err := removeStackJournal(home, spec.id); err != nil {
@@ -774,7 +800,13 @@ func writeStackLiveFiles(spec switchClientSpec, liveDir string, projected map[st
 		}
 	}
 	if spec.id == "codex" {
-		return writeSwitchFile(filepath.Join(liveDir, ".mode"), []byte(name+"\n"), 0o600)
+		path := filepath.Join(liveDir, ".mode")
+		if info, err := os.Lstat(path); err == nil && info.Mode().IsRegular() {
+			if current, err := os.ReadFile(path); err == nil && string(current) == name+"\n" {
+				return nil
+			}
+		}
+		return writeSwitchFile(path, []byte(name+"\n"), 0o600)
 	}
 	return nil
 }
@@ -904,10 +936,8 @@ const (
 	journalBroken
 )
 
-// classifyStackJournal judges an interrupted switch file by file. When every
-// file is still as before, nothing was written. When every file is either as
-// before or as the switch writes it, the switch can be finished. Only a file
-// that is neither (changed after the switch stopped) makes it broken.
+// classifyStackJournal judges whether the live bytes match the preimage,
+// the projected switch, or an intervening edit.
 func classifyStackJournal(journal stackJournal) (int, error) {
 	same := true
 	for filePath, sum := range journal.Preimage {
@@ -934,6 +964,12 @@ func classifyStackJournal(journal stackJournal) (int, error) {
 // finishes an interrupted switch or removal, then takes in credentials the
 // client refreshed for the same account.
 func stackEnter(home string, spec switchClientSpec) error {
+	if spec.id == "gemini" {
+		state, _ := loadStackState(home, spec.id)
+		if err := validateGeminiEnv(filepath.Join(home, spec.liveDir), state.customSet()); err != nil {
+			return err
+		}
+	}
 	if err := removeSwitchTemps(home, spec); err != nil {
 		return err
 	}
@@ -1066,7 +1102,12 @@ func settleStackJournal(home string, spec switchClientSpec) error {
 	}
 	switch kind {
 	case journalSame:
-		return removeStackJournal(home, spec.id)
+		if journal.Next.Name == "" || stackCurrentName(home, spec.id) != journal.Next.Name {
+			return removeStackJournal(home, spec.id)
+		}
+		// An identical switch can have reached stack.json without changing
+		// any live bytes. Its name record still needs to be finished.
+		fallthrough
 	case journalReached:
 		if journal.Next.Name != "" {
 			if _, ok := findSwitchConfig(home, spec, journal.Next.Name); !ok {
@@ -1082,6 +1123,9 @@ func settleStackJournal(home string, spec switchClientSpec) error {
 			}
 			if got == stackBytesHash(data) {
 				continue
+			}
+			if err := refuseGrokRunning(home, spec); err != nil {
+				return err
 			}
 			if err := writeStackBytes(path, data); err != nil {
 				return err
@@ -1144,9 +1188,8 @@ func stackJournalRollback(journal stackJournal) (map[string][]byte, error) {
 	return out, nil
 }
 
-// stackRecoverSwitch puts the directory back to the state before an
-// interrupted switch and drops the journal. The record (stack.json) was not
-// yet replaced, so it describes that state.
+// stackRecoverSwitch restores the pre-switch files and record before dropping
+// the journal.
 func stackRecoverSwitch(home string, spec switchClientSpec, journal stackJournal) (string, error) {
 	if err := refuseGrokRunning(home, spec); err != nil {
 		return "", err
@@ -1175,6 +1218,11 @@ func stackRecoverSwitch(home string, spec switchClientSpec, journal stackJournal
 	}
 	for _, path := range paths {
 		if err := writeStackBytes(path, writes[path]); err != nil {
+			return "", err
+		}
+	}
+	if journal.Previous != nil {
+		if err := saveStackState(home, spec.id, *journal.Previous); err != nil {
 			return "", err
 		}
 	}
@@ -1283,7 +1331,15 @@ func stackRemove(home string, spec switchClientSpec, config SwitchConfig, state 
 			continue
 		}
 		path := filepath.Join(home, spec.liveDir, file)
-		projected, err := projectStackFile(path, file, writes[file])
+		var projected []byte
+		var err error
+		if file == ".env" {
+			var live []byte
+			live, err = readAccountFile(path, false)
+			projected = projectEnvLines(live, writes[file], state.EnvLines)
+		} else {
+			projected, err = projectStackFile(path, file, writes[file])
+		}
 		if err != nil {
 			return err
 		}
@@ -1464,6 +1520,11 @@ func recoverStackRemoval(home string, spec switchClientSpec, journal stackJourna
 		}
 		if got != journal.Preimage[path] {
 			return fail(1, "the last removal did not finish, and the directory does not match the record", "Nothing was overwritten", "Run 'acm config discard "+spec.id+"' to return to the state before that switch (the live files are backed up first), or, after you have checked, delete "+filepath.Join(switchAppliedDir(home, spec.id), stackJournalDir+".json"))
+		}
+	}
+	if len(journal.Files) > 0 {
+		if err := refuseGrokRunning(home, spec); err != nil {
+			return err
 		}
 	}
 	dir := switchConfigDir(home, spec.id, journal.Remove)

@@ -609,6 +609,93 @@ func TestStackCommandsSettleInterruptedSwitch(t *testing.T) {
 	}
 }
 
+func TestGrokJournalReplayWaitsForClientLock(t *testing.T) {
+	for _, removal := range []bool{false, true} {
+		t.Run(map[bool]string{false: "switch", true: "removal"}[removal], func(t *testing.T) {
+			home := t.TempDir()
+			spec, _ := switchSpec("grok")
+			applied := switchAppliedDir(home, "grok")
+			auth := filepath.Join(home, spec.liveDir, "auth.json")
+			model := filepath.Join(home, spec.liveDir, "config.toml")
+			mustWrite(t, auth, "{\"token\":\"base\"}\n")
+			mustWrite(t, model, "[models]\ndefault = 'base'\n")
+			for _, name := range []string{"work", "relay"} {
+				dir := switchConfigDir(home, "grok", name)
+				mustWrite(t, filepath.Join(dir, "auth.json"), "{\"token\":\""+name+"\"}\n")
+				mustWrite(t, filepath.Join(dir, "config.toml"), "[models]\ndefault = '"+name+"'\n")
+			}
+			if _, err := ApplySwitch(home, "grok", "work"); err != nil {
+				t.Fatal(err)
+			}
+			if removal {
+				dir := switchConfigDir(home, "grok", "work")
+				hash, err := hashConfigDir(dir)
+				if err != nil {
+					t.Fatal(err)
+				}
+				journal := stackJournal{Remove: "work", Config: hash,
+					Preimage: map[string]string{auth: stackBytesHash(mustRead(t, auth))},
+					Files:    map[string]string{auth: "{\"token\":\"base\"}\n"},
+				}
+				if err := writeStackJournal(home, "grok", journal); err != nil {
+					t.Fatal(err)
+				}
+				mustWrite(t, model, "[models]\ndefault = 'base'\n")
+			} else {
+				crashMidSwitch(t, home, "grok", "relay")
+				mustWrite(t, auth, "{\"token\":\"work\"}\n")
+			}
+			lock := filepath.Join(home, spec.liveDir, "auth.json.lock")
+			mustWrite(t, lock, "fixture")
+			journal := filepath.Join(applied, "journal.json")
+			files := []string{auth, model, journal, filepath.Join(applied, stackStateFile), filepath.Join(applied, switchBaselineName)}
+			before := map[string]string{}
+			for _, path := range files {
+				before[path] = stackBytesHash(mustRead(t, path))
+			}
+			for _, call := range []func() error{
+				func() error { _, err := SwitchStatusOf(home, "grok"); return err },
+				func() error { _, err := ApplySwitch(home, "grok", "relay"); return err },
+			} {
+				if err := call(); err == nil || !strings.Contains(err.Error(), "Grok is running") {
+					t.Fatalf("running guard: %v", err)
+				}
+				for _, path := range files {
+					if stackBytesHash(mustRead(t, path)) != before[path] {
+						t.Fatalf("guarded replay changed %s", path)
+					}
+				}
+			}
+			if err := os.Remove(lock); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := SwitchStatusOf(home, "grok"); err != nil {
+				t.Fatal(err)
+			}
+			want := "relay"
+			if removal {
+				want = "base"
+			}
+			if !strings.Contains(string(mustRead(t, auth)), want) || !strings.Contains(string(mustRead(t, model)), want) {
+				t.Fatal("settled live files disagree")
+			}
+			meta, err := os.Stat(auth)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := SwitchStatusOf(home, "grok"); err != nil {
+				t.Fatal(err)
+			}
+			if after, err := os.Stat(auth); err != nil || !os.SameFile(meta, after) {
+				t.Fatalf("second read replayed the journal: %v", err)
+			}
+			if _, err := os.Stat(journal); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("journal remains after replay: %v", err)
+			}
+		})
+	}
+}
+
 func TestStackInterruptedSwitchHasOneWayOut(t *testing.T) {
 	home, live, draftA := claudeStackAB(t)
 	savedA := string(mustRead(t, draftA))

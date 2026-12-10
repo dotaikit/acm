@@ -48,11 +48,23 @@ func tightenManagedDir(path string) error {
 	if !info.IsDir() {
 		return fmt.Errorf("managed path %q must be a directory", path)
 	}
+	if err := checkManagedOwner(path, info); err != nil {
+		return err
+	}
 	const sharedWrite = 0o022
 	if mode := info.Mode(); mode&sharedWrite != 0 {
 		return os.Chmod(path, mode&^sharedWrite)
 	}
 	return nil
+}
+
+type ManagedOwnerError struct {
+	Path string
+}
+
+func (err *ManagedOwnerError) Error() string {
+	quoted := "'" + strings.ReplaceAll(err.Path, "'", "'\\''") + "'"
+	return fmt.Sprintf("managed path %q is owned by another user. Verify its contents, then have an administrator run sudo chown %d %s", err.Path, os.Geteuid(), quoted)
 }
 
 func writeAcmFile(home, path string, data []byte, mode os.FileMode) error {

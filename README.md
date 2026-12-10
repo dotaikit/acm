@@ -1018,14 +1018,42 @@ If a move fails, use the printed `Saved` and `Restored` lines and inspect the ho
 
 ## Configs
 
-`acm config use` saves a config under `~/.acm/configs/<client>/<name>/` and applies it to the directory the bare client reads: `~/.codex`, `~/.claude`, `~/.gemini`, or `~/.grok`. `acm config list` shows each client's current config and whether that client is installed. `acm client` installs the copies acm manages.
+`acm config create` and `acm config import` save configs under `~/.acm/configs/<client>/<name>/`. First install the managed client with npm on PATH. `acm config use` applies a saved config to the directory the client reads. Each `config status` below shows which config is current.
+
+### Set up an empty home
+
+Answer the prompts for any fields you did not supply. Enter the API key at the hidden prompt.
+
+```sh
+acm client install codex
+acm config create codex work --model gpt-test
+acm config show codex work
+acm config edit codex work --description "Work account"
+acm config use codex work
+acm config status codex
+acm config create codex relay --endpoint https://relay.example/v1 --model gpt-test
+acm config use codex relay
+acm config status codex
+acm config use codex work
+acm config status codex
+```
+
+### Keep an existing client's settings
+
+Import the live Codex files as `work`, then create and try a second config. To import a different directory, add `--from <dir>`.
 
 ```sh
 acm client install codex
 acm config import codex work
-acm config create codex relay --endpoint https://proxy.example/v1
+acm config show codex work
+acm config edit codex work --description "Imported account"
+acm config use codex work
+acm config status codex
+acm config create codex relay --endpoint https://relay.example/v1 --model gpt-test
 acm config use codex relay
-acm config list
+acm config status codex
+acm config use codex work
+acm config status codex
 ```
 
 ## Backups
@@ -1203,7 +1231,7 @@ acm asks only when stdin and stderr are terminals. Prompts, the diff shown befor
 
 ### JSON output
 
-JSON output contains one object on stdout with every key present. Empty strings use `""` and empty lists use `[]`. If `acm upgrade --check --json` fails to resolve or check a release, stdout is empty and stderr contains the diagnostic. Pending install recovery has its own JSON result and exits 1.
+JSON output contains one object on stdout. Empty strings use `""` and empty lists use `[]`. If `acm upgrade --check --json` fails to resolve or check a release, stdout is empty and stderr contains the diagnostic. Pending install recovery has its own JSON result and exits 1.
 
 `acm version --json`
 
@@ -1235,7 +1263,7 @@ JSON output contains one object on stdout with every key present. Empty strings 
 {"clients": [{"client": "codex", "state": "update", "current": "1.0.0", "target": "1.1.0"}]}
 ```
 
-`acm config status --json` (`state` is `current`, `unknown`, `not imported`, `not configured`, `detached`, `not installed`, `busy`, or `error`; `config` is set only when `state` is `current`)
+`acm config status --json` reports `state` as `current`, `unknown`, `not imported`, `not configured`, `detached`, `not installed`, `busy`, or `error`. The `config` field is set when the state is `current`. In both formats, a named client in the `busy` or `error` state exits 1. A listing of all clients includes those states and exits 0.
 
 ```json
 {"clients": [{"client": "codex", "state": "current", "config": "work", "edited": true, "base_edited": false, "problem": ""}]}
@@ -1254,7 +1282,7 @@ JSON output contains one object on stdout with every key present. Empty strings 
 {"client": "codex", "name": "work", "description": "relay.example", "login": "apikey", "identity": "", "endpoint": "https://relay.example/v1", "model": "gpt-test", "key_set": true, "credentials": false, "current": true}
 ```
 
-`acm config diff --json` (clients with no current config are left out; a client whose lock is held has `"busy": true` and no changes; a secret has `"secret": true` and `from` / `to` read `changed`)
+`acm config diff --json` always writes one object to stdout. Exit 0 means acm read the diff, even when it contains changes. A failed read or a named client that is busy or has no current config exits 1. Invalid arguments exit 2. Failures include an `error` field and a diagnostic on stderr. When listing all clients, acm skips clients with no current config and reports held locks as `"busy": true` with empty changes. A secret has `"secret": true` and `from` and `to` read `changed`.
 
 ```json
 {"clients": [{"client": "codex", "config": "work", "busy": false,
@@ -1282,7 +1310,9 @@ JSON output contains one object on stdout with every key present. Empty strings 
 
 On macOS and Linux, `acm client` installs Codex, Claude, Gemini, and Grok under `~/.acm/clients` and writes shims in `~/.acm/bin`. Managed client installation, update, and launch shims on Windows are pending. `acm client shell` prints a PATH line. `acm client list` starts no shell and uses no network. `acm doctor` checks shell aliases with one `$SHELL -ic alias` call (bash or zsh, 3-second limit). Each shim and `~/.acm/libexec/npm` start with `# generated by acm <version>; protocol <n>`. A shim runs `acm client run <client>` whenever `acm` is on PATH. Otherwise it runs the validated managed launcher directly. `acm client update --check` is read-only. Other `acm client` commands can refresh generated launchers, and `acm upgrade` refreshes them after replacing the binary. Pins require exact versions such as `1.2.3` or `1.2.3-rc.1`. To repair a saved selector, use `acm client unpin <client>` or pin an exact version. `acm config use` replaces config fields and leaves dotai's framework fields in place.
 
-`acm schema update` is the only command that fetches schemas; `acm client install` and `acm client update` do not. Every HTTP request has a timeout: 15 seconds for npm version lookups and schema downloads. A failed fetch leaves `source.json` unchanged. A `--command` source prints `acm: running schema command: <command>` on stderr before running it.
+A bare `acm client install <client>` uses its saved pin or looks up the latest version in the npm registry. Use `acm client list` to check what is installed locally. If an update fails on a pinned version, use `acm client pin <client> <version>` to choose another or `acm client unpin <client>` to resume tracking the registry.
+
+`acm schema update` fetches schemas. HTTP schema downloads and command sources have a 15-second deadline and a 16 MiB output limit. A failed fetch leaves the cached schema and `source.json` unchanged. acm announces when it runs a command source. It redacts URL user information and query values in config summaries, diffs, and diagnostics.
 
 `acm config use` overlays a saved Codex, Claude, Gemini, or Grok config on the directory the bare command reads. That directory is the base: a saved config covers only the config fields it sets, and every other field keeps its live value. The applied config, the base values it covers, and the values last written are recorded in `~/.acm/applied/<client>/stack.json`. Canonical copies live in `~/.acm/configs/<client>/<name>/`. Gemini configs are `~/.gemini/settings.json` auth selection, `~/.gemini/.env` API keys, and `~/.gemini/oauth_creds.json`. Grok configs are `~/.grok/config.toml` (plus `~/.grok/auth.json` when a login wrote one; `acm config create grok` writes only `config.toml`), where every key is tracked: each key a saved config sets follows the config, including permissions, hooks, and MCP, and a key the config does not set keeps its base value. It is an overlay, like the other clients, not a whole-file replacement. Codex configs are `~/.codex/auth.json` plus these keys of `~/.codex/config.toml`: `model`, every `model_*` key (including the `[model_providers.<id>]` tables, `model_reasoning_effort`, and `model_verbosity`), `review_model`, `preferred_auth_method`, `forced_login_method`, `forced_chatgpt_workspace_id`, `chatgpt_base_url`, `disable_response_storage`, and `openai_base_url`. A Codex config that does not set `openai_base_url` clears that key when it is applied, so a ChatGPT login does not keep a relay endpoint; the value it replaced is the covered base and comes back if that config is removed. Everything else in the Codex file, including `mcp_servers`, `features`, `profiles`, `hooks`, `approval_policy`, `sandbox_*`, `projects`, `tui`, `notice`, and `sqlite_home`, stays on the live file: it is not saved into a config and a switch does not overwrite it. Discarding unsaved edits, or `acm config discard`, does write those keys back to the last applied text, so an edit such as `mcp_servers` is reverted. Old `[profiles.*]` blocks in a saved Codex config are ignored and do not block the switch. A Codex config saved by an older version that holds those tables is read the same way; the extra tables are ignored. On Codex and Claude, permissions, hooks, MCP, sandbox, and UI settings stay on the live files. On Grok they live in `config.toml`, where each key a config sets follows that config. `acm config import` saves the current live config, or a directory given with `--from`; for Codex only the config keys of `config.toml` are saved. `acm config create` prompts for the name when none is given, then the description, endpoint, and model, then the API key, and writes a new config without reading or changing the live files. Without a terminal, the name is required and the API key needs `--api-key-stdin`. Create, import, and `config use` require the client to already be installed with `acm client install`. A missing client is reported as `not installed` and is not installed or configured by those commands. A flag already given is not asked again. Codex writes a custom endpoint as a `[model_providers.<name>]` table, selects it with `model_provider`, and sets the top-level `disable_response_storage = true`. Claude writes the model to `model` and `ANTHROPIC_MODEL`; a custom endpoint also sets the Opus, Sonnet, and Haiku model aliases. Gemini stores the model in `model.name` and `GEMINI_MODEL`, and the endpoint in `GOOGLE_GEMINI_BASE_URL`. Grok writes the endpoint on the model and in `[endpoints]`. On a terminal the API key is asked with echo off; from a pipe it is read only with `--api-key-stdin`. `acm config import` still saves the current live config. `acm config show` prints the config summary and does not print keys or tokens. `acm config edit` changes the saved config. When that config is current, the same config fields are written to the live config. `acm config remove` moves a saved config to `~/.acm/backups/configs/<client>/<name>/<UTC timestamp>-removed/`; it is never deleted. Removing the current config writes the covered base values back and clears the applied record; it asks first (or takes `--yes`) and is refused while the directory has unsaved edits. After an upgrade from a version that had no `stack.json`, deleting that current config leaves the live config files in place and the client shows as base modified, instead of deleting them. `acm config rename <client> <old> <new>` renames a saved config and prints `renamed <client>/<old> to <new>`. The description in `meta.json` stays. The success line is not stored: switch builds it at run time from the new name and the description, for example `→ Switched to desk (kept note)`, or `→ Switched to desk` without a description, followed by `Restart <client> if it is running.`; an existing `success` field is ignored. Switching to the config that is already current prints `Already on <name>.` The command does not read or write config files in the client directory. When that config is the current one, `stack.json`, the name record, and Codex `~/.codex/.mode` take the new name. `acm config list`, `acm config status <client>`, and `acm config diff` then differ only by the name, and unsaved edits stay. `acm config rename` renames a saved config. It is refused, and nothing is changed, when the new name already exists, either name is illegal (empty, starting with `-` or `.`, or containing `..`), the old name does not exist, or the client is not installed. A config may use a former verb, such as `status` or `field`, as its name. The client lock is taken first and an earlier journal is finished before the rename is journaled. If the command stops after the directory is renamed and before the applied record is written, the next command for that client finishes the rename or puts it back, so the directory and the record are not left on different names.
 
@@ -1292,7 +1322,7 @@ Each switch is journaled. If one stops halfway, the next command that reads or w
 
 Every command that writes a client's directory or record takes an exclusive lock on `~/.acm/applied/<client>/lock` first, so two terminals or a script and an interactive session never interleave their writes. A writer that finds the lock held waits up to 10 seconds, then stops with an error before changing anything. Read commands (`acm config list`, `status`, `show`, and `diff`) do not wait: a client whose lock is held is shown as `busy`, and a read command that named that client exits 1. The lock is released when the process ends, even if it is killed. A prompt does not hold the lock while it waits for an answer; the command checks the directory again when it continues. The applied record (`stack.json`, `name`), saved configs, backups, and shims are written to a temporary file, synced, and renamed into place, so a command killed mid-write leaves the old content whole. The temporary file is removed if the write fails, and its mode is no wider than the file it replaces. The next command that enters a client removes leftover `.acm-*` files in that client's directory and in `~/.acm/applied/<client>/`.
 
-After upgrading from a version that recorded only `~/.acm/active.json` (v0.1.0-pre.6 and earlier), the first command that reads a client builds its record from the config `active.json` names. acm only reads `active.json` to build a missing record and never writes it. Once a client has a record, acm writes the marker `~/.acm/applied/<client>/active-retired` and ignores that client's `active.json` entry from then on, so removing the current config later does not bring a stale entry back. A config field that config sets, and a whole tracked file such as `auth.json` or `oauth_creds.json`, is recorded as before when the live value matches the saved config: the field covers nothing, so switching to another config removes it instead of keeping it as base. When the live value differs — the live file has a field the saved config does not, or the saved config has one the live file does not — that difference is an unsaved edit of the current config. `acm config diff` lists it under the current config's changes, and a secret is shown only as changed. Switching away asks whether to save or discard those edits; if the question cannot be asked because there is no terminal, the live files stay as they are and the command exits 2, naming `--save` and `--discard`. `acm config save` writes the edits into the saved config. A credential file refreshed for the same config follows the existing identity rules and is not an unsaved edit. When the live files already match the saved config, the record is the same as before this fix: the diff is empty, and switching away and back leaves the config field values the same. A blank line moved by that round trip is a known effect of editing the file in place. Deleting that current config does not remove the live config files; the client is shown as base modified so the leftover config is visible. If the config `active.json` names no longer exists, acm cannot tell which fields belong to it and refuses without changing anything; `acm config list` shows the client as such. Put the config back, or remove the client's entry from `active.json` to keep the live files as base.
+After upgrading from a version that recorded only `~/.acm/active.json` (v0.1.0-pre.6 and earlier), the first command that reads a client builds its record from the config `active.json` names. acm only reads `active.json` to build a missing record and never writes it. Once a client has a record, acm writes the marker `~/.acm/applied/<client>/active-retired` and ignores that client's `active.json` entry from then on, so removing the current config later does not bring a stale entry back. A config field that config sets, and a whole tracked file such as `auth.json` or `oauth_creds.json`, is recorded as before when the live value matches the saved config: the field covers nothing, so switching to another config removes it instead of keeping it as base. When the live value differs — the live file has a field the saved config does not, or the saved config has one the live file does not — that difference is an unsaved edit of the current config. `acm config diff` lists it under the current config's changes, and a secret is shown only as changed. Switching away asks whether to save or discard those edits; if the question cannot be asked because there is no terminal, the live files stay as they are and the command exits 2, naming `--save` and `--discard`. `acm config save` writes the edits into the saved config. A credential file refreshed for the same config follows the existing identity rules and is not an unsaved edit. When the live files already match the saved config, the record is the same as before this fix: the diff is empty, and switching away and back leaves the config field values the same. A removed Gemini .env assignment returns to its original position with its original line ending when switching back. acm refuses a quoted value that spans lines or a duplicate tracked assignment and identifies the file and line to fix. Deleting that current config does not remove the live config files; the client is shown as base modified so the leftover config is visible. If the config `active.json` names no longer exists, acm cannot tell which fields belong to it and refuses without changing anything; `acm config list` shows the client as such. Put the config back, or remove the client's entry from `active.json` to keep the live files as base.
 
 Run the tests in Docker:
 

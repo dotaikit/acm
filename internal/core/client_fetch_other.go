@@ -4,4 +4,4 @@ package core
 
 import "os/exec"
 
-func setNPMProcessGroup(*exec.Cmd) {}
+func setChildProcessGroup(*exec.Cmd) {}

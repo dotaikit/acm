@@ -149,6 +149,7 @@ type configShowJSON struct {
 
 type diffListJSON struct {
 	Clients []diffJSON `json:"clients"`
+	Error   string     `json:"error,omitempty"`
 }
 
 type diffJSON struct {

@@ -34,25 +34,32 @@ func geminiAuthValue(account map[string]any, key string) (any, bool) {
 }
 
 func envAssignmentName(line string) (string, bool) {
+	name, _, ok := envAssignment(line)
+	return name, ok
+}
+
+func envAssignment(line string) (name, value string, ok bool) {
 	trimmed := strings.TrimSpace(line)
 	if trimmed == "" || strings.HasPrefix(trimmed, "#") {
-		return "", false
+		return "", "", false
 	}
-	if rest, found := strings.CutPrefix(trimmed, "export"); found {
-		if rest == "" || (rest[0] != ' ' && rest[0] != '\t') {
-			return "", false
-		}
+	if rest, found := strings.CutPrefix(trimmed, "export"); found && rest != "" && strings.ContainsRune(" \t", rune(rest[0])) {
 		trimmed = strings.TrimSpace(rest)
 	}
-	name, _, ok := strings.Cut(trimmed, "=")
-	if !ok {
-		return "", false
+	i := strings.IndexAny(trimmed, "=:")
+	if i <= 0 {
+		return "", "", false
 	}
-	name = strings.TrimSpace(name)
-	if name == "" || strings.ContainsAny(name, " \t") {
-		return "", false
+	if trimmed[i] == ':' && (i+1 == len(trimmed) || !strings.ContainsRune(" \t", rune(trimmed[i+1]))) {
+		return "", "", false
 	}
-	return name, true
+	name = strings.TrimSpace(trimmed[:i])
+	for _, ch := range name {
+		if !(ch >= 'a' && ch <= 'z' || ch >= 'A' && ch <= 'Z' || ch >= '0' && ch <= '9' || strings.ContainsRune("_-.", ch)) {
+			return "", "", false
+		}
+	}
+	return name, strings.TrimSpace(trimmed[i+1:]), true
 }
 
 func readAccountFile(path string, jsonObject bool) ([]byte, error) {

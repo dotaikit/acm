@@ -230,7 +230,7 @@ func promptCreateLine(r io.Reader, stderr io.Writer, label string) (string, erro
 
 // pickConfig shows the saved configs on stderr and switches to the chosen
 // one. It runs only on a terminal.
-func pickConfig(home, client string, stdout, stderr io.Writer, options Options) int {
+func pickConfig(home, client string, stdout, stderr io.Writer, options Options, choice useChoice) int {
 	configs, err := core.SwitchConfigs(home, client)
 	if err != nil {
 		return printCLIError(stderr, err)
@@ -264,7 +264,7 @@ func pickConfig(home, client string, stdout, stderr io.Writer, options Options) 
 		return cancelled(stderr)
 	}
 	text, err := core.ApplySwitch(home, client, configs[index-1].Name)
-	return finishSwitchCommand(text, err, home, stdout, stderr, options, useChoice{})
+	return finishSwitchCommand(text, err, home, stdout, stderr, options, choice)
 }
 
 func showConfigDiff(home, client string, stdout, stderr io.Writer) int {

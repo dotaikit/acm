@@ -26,6 +26,8 @@ type SchemaRuntime struct {
 	Command func(line string) (string, error)
 }
 
+const SchemaSizeLimit = 16 << 20
+
 func SchemaUpdate(home, id string, runtime SchemaRuntime) (string, error) {
 	if id != "" {
 		line, err := updateOneSchema(home, id, runtime)
@@ -101,7 +103,7 @@ func SchemaOf(home, id string) (ClientSchema, error) {
 	if source.Kind == "" {
 		source = builtinSource(id)
 	}
-	return ClientSchema{Client: id, Source: source}, nil
+	return ClientSchema{Client: id, Source: publicSchemaSource(source)}, nil
 }
 
 // SchemaShow is the human form of one client's schema source.
@@ -137,9 +139,23 @@ func Schemas(home string) []ClientSchema {
 		if err != nil || source.Kind == "" {
 			source = builtinSource(id)
 		}
-		out = append(out, ClientSchema{Client: id, Source: source})
+		out = append(out, ClientSchema{Client: id, Source: publicSchemaSource(source)})
 	}
 	return out
+}
+
+func publicSchemaSource(source SchemaSource) SchemaSource {
+	switch source.Kind {
+	case "command":
+		source.Location = ""
+		if source.Error != "" {
+			source.Error = "schema command failed"
+		}
+	case "builtin", "url":
+		source.Location = displayEndpoint(source.Location)
+	}
+	source.Error = RedactURLs(source.Error)
+	return source
 }
 
 func SchemaList(home string) (string, error) {
@@ -174,6 +190,12 @@ func updateOneSchema(home, id string, runtime SchemaRuntime) (string, error) {
 		// A failed fetch changes nothing on disk.
 		return "", fmt.Errorf("%s: %w", id, err)
 	}
+	if len(body) > SchemaSizeLimit {
+		return "", fmt.Errorf("%s: schema exceeds the %d byte limit", id, SchemaSizeLimit)
+	}
+	if !json.Valid(body) {
+		return "", fmt.Errorf("%s: schema source did not return valid JSON", id)
+	}
 	version := schemaVersion(body)
 	if err := writeSchemaFile(home, id, version, body); err != nil {
 		return "", err
@@ -194,20 +216,21 @@ func fetchSchema(source SchemaSource, runtime SchemaRuntime) ([]byte, string, er
 		if runtime.Get == nil {
 			return nil, "", errors.New("schema fetch is unavailable")
 		}
-		return runtime.Get(source.Location)
+		body, etag, err := runtime.Get(source.Location)
+		if err != nil {
+			text := strings.ReplaceAll(err.Error(), source.Location, displayEndpoint(source.Location))
+			return nil, "", errors.New(RedactURLs(text))
+		}
+		return body, etag, nil
 	case "command":
 		if runtime.Command == nil {
 			return nil, "", errors.New("schema command is unavailable")
 		}
 		text, err := runtime.Command(source.Location)
 		if err != nil {
-			return nil, "", err
+			return nil, "", errors.New(strings.ReplaceAll(err.Error(), source.Location, "[schema command]"))
 		}
-		body := []byte(text)
-		if !json.Valid(body) {
-			return nil, "", errors.New("command output is not JSON")
-		}
-		return body, "", nil
+		return []byte(text), "", nil
 	default:
 		return nil, "", fmt.Errorf("cannot fetch a %s source", source.Kind)
 	}

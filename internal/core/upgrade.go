@@ -999,6 +999,9 @@ func replaceExecutable(ctx context.Context, path string, content []byte, version
 
 func (ops upgradeReplacement) replace(ctx context.Context, path string, content []byte, version string, original os.FileInfo) (retErr error) {
 	dir := filepath.Dir(path)
+	if err := tightenManagedDir(dir); err != nil {
+		return err
+	}
 	if ops.syncDir == nil {
 		ops.syncDir = syncUpgradeDirectory
 	}
@@ -1034,6 +1037,14 @@ func (ops upgradeReplacement) replace(ctx context.Context, path string, content 
 	current, err := os.Stat(path)
 	if err != nil || !sameUpgradeExecutable(current, original) {
 		return errors.New("the executable changed after the upgrade started; run 'acm upgrade --check' again")
+	}
+	if err := checkManagedOwner(path, current); err != nil {
+		return err
+	}
+	if current.Mode()&0o022 != 0 {
+		if err := os.Chmod(path, current.Mode()&^0o022); err != nil {
+			return err
+		}
 	}
 
 	staged, err := ops.stage(dir, content)

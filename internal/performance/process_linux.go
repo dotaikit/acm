@@ -96,6 +96,9 @@ func (c cli) command(binary string, env []string, args ...string) *exec.Cmd {
 	cmd := exec.Command(binary, args...)
 	cmd.Dir = c.home
 	cmd.Env = append([]string{"HOME=" + c.home, "PATH=" + c.path(), "LANG=C.UTF-8"}, env...)
+	if c.proxy != nil {
+		cmd.Env = c.proxy.environment(cmd.Env)
+	}
 	return cmd
 }
 
@@ -109,7 +112,14 @@ func (c cli) run(label, stdin string, env []string, code int, want []string, arg
 
 func (c cli) execute(stdin string, env []string, args ...string) commandResult {
 	cmd := c.command(c.binary, env, args...)
-	return captureCommand(cmd, stdin, 35*time.Second)
+	return captureCommandWithStart(cmd, stdin, 35*time.Second, c.start)
+}
+
+func (c cli) start(cmd *exec.Cmd) error {
+	if c.proxy != nil {
+		return c.proxy.start(cmd)
+	}
+	return cmd.Start()
 }
 
 func (r commandResult) expect(label string, code int, output string, want ...string) {
@@ -124,6 +134,10 @@ func (r commandResult) expect(label string, code int, output string, want ...str
 }
 
 func captureCommand(cmd *exec.Cmd, stdin string, limit time.Duration) commandResult {
+	return captureCommandWithStart(cmd, stdin, limit, (*exec.Cmd).Start)
+}
+
+func captureCommandWithStart(cmd *exec.Cmd, stdin string, limit time.Duration, startCommand func(*exec.Cmd) error) commandResult {
 	outRead, outWrite, err := os.Pipe()
 	must(err)
 	defer outRead.Close()
@@ -138,7 +152,7 @@ func captureCommand(cmd *exec.Cmd, stdin string, limit time.Duration) commandRes
 		cmd.Stdin = strings.NewReader(stdin)
 	}
 	start := time.Now()
-	must(cmd.Start())
+	must(startCommand(cmd))
 	outWrite.Close()
 	errWrite.Close()
 	var stdout, stderr outputCapture

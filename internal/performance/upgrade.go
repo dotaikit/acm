@@ -52,7 +52,7 @@ func measureUpgrade(acm cli, root, versionText, version string) {
 		"v"+version, asset, "https://"+releaseHost+"/artifact?fixture="+canary, "https://"+releaseHost+"/checksums.txt?fixture="+canary)
 	var stall atomic.Value
 	stall.Store("")
-	env, closeServer := localHTTPSFixture(root, releaseHost, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	env, closeServer := localHTTPSFixture(acm.proxy, root, releaseHost, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		fault := stall.Load().(string)
 		switch r.URL.Path {
 		case releasePath:
@@ -174,17 +174,25 @@ func stallBody(w http.ResponseWriter, r *http.Request, trickle bool) {
 	<-r.Context().Done()
 }
 
-func localHTTPSFixture(root, hostname string, handler http.Handler) ([]string, func()) {
+func localHTTPSFixture(proxy *fixtureProxy, root, hostname string, handler http.Handler) ([]string, func()) {
 	server := httptest.NewUnstartedServer(handler)
 	cert, trust := releaseCertificate(hostname)
 	server.TLS = &tls.Config{Certificates: []tls.Certificate{cert}}
 	server.Config.ErrorLog = log.New(io.Discard, "", 0)
 	server.StartTLS()
-	proxy := localReleaseProxy(hostname, server.Listener.Addr().String())
+	owned := proxy == nil
+	if owned {
+		proxy = newFixtureProxy()
+	}
+	proxy.register(hostname, server.Listener.Addr().String())
 	trustPath := filepath.Join(root, hostname+".pem")
 	must(os.WriteFile(trustPath, trust, 0o600))
-	return []string{"HTTPS_PROXY=" + proxy.URL, "SSL_CERT_FILE=" + trustPath}, func() {
-		proxy.Close()
+	return []string{"HTTPS_PROXY=" + proxy.server.URL, "SSL_CERT_FILE=" + trustPath}, func() {
+		proxy.unregister(hostname)
+		if owned {
+			proxy.server.Close()
+			must(proxy.check())
+		}
 		server.Close()
 	}
 }
@@ -208,38 +216,32 @@ func releaseCertificate(hostname string) (tls.Certificate, []byte) {
 	return tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key}, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
 }
 
-// Tunnel only the fixture hostname and always dial the loopback fixture.
-func localReleaseProxy(hostname, fixture string) *httptest.Server {
-	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodConnect || r.Host != hostname+":443" {
-			http.Error(w, "unexpected fixture request", http.StatusBadRequest)
-			return
-		}
-		upstream, err := net.DialTimeout("tcp", fixture, time.Second)
-		if err != nil {
-			http.Error(w, "fixture unavailable", http.StatusBadGateway)
-			return
-		}
-		defer upstream.Close()
-		client, rw, err := http.NewResponseController(w).Hijack()
-		if err != nil {
-			return
-		}
-		defer client.Close()
-		if _, err := rw.WriteString("HTTP/1.1 200 Connection Established\r\n\r\n"); err != nil {
-			return
-		}
-		if err := rw.Flush(); err != nil {
-			return
-		}
-		forwarded := make(chan struct{})
-		go func() {
-			defer close(forwarded)
-			io.Copy(upstream, rw)
-			upstream.Close()
-		}()
-		io.Copy(client, upstream)
-		client.Close()
-		<-forwarded
-	}))
+// Tunnel a verified hostname to its registered loopback fixture.
+func tunnelFixture(w http.ResponseWriter, fixture string) {
+	upstream, err := net.DialTimeout("tcp", fixture, time.Second)
+	if err != nil {
+		http.Error(w, "fixture unavailable", http.StatusBadGateway)
+		return
+	}
+	defer upstream.Close()
+	client, rw, err := http.NewResponseController(w).Hijack()
+	if err != nil {
+		return
+	}
+	defer client.Close()
+	if _, err := rw.WriteString("HTTP/1.1 200 Connection Established\r\n\r\n"); err != nil {
+		return
+	}
+	if err := rw.Flush(); err != nil {
+		return
+	}
+	forwarded := make(chan struct{})
+	go func() {
+		defer close(forwarded)
+		io.Copy(upstream, rw)
+		upstream.Close()
+	}()
+	io.Copy(client, upstream)
+	client.Close()
+	<-forwarded
 }

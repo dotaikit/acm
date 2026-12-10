@@ -71,6 +71,7 @@ func RunWithOptions(args []string, stdout, stderr io.Writer, options Options) in
 		var perr *parseError
 		if errorsAs(err, &perr) {
 			writeUsageError(stderr, perr.node, perr.what)
+			writeDiffUsageJSON(stdout, args)
 			return 2
 		}
 		return printCLIError(stderr, err)
@@ -80,13 +81,31 @@ func RunWithOptions(args []string, stdout, stderr io.Writer, options Options) in
 		return 0
 	}
 	if code := checkArguments(call, stderr); code != 0 {
+		writeDiffUsageJSON(stdout, args)
 		return code
 	}
 	if len(call.node.path) > 0 && call.node.path[0] == "client" &&
 		!(len(call.node.path) == 2 && call.node.path[1] == "update" && call.boolFlag("check")) {
-		refreshShims(stderr, options)
+		if code := refreshShims(stderr, options); code != 0 {
+			return code
+		}
 	}
 	return call.node.run(stdout, stderr, options, call)
+}
+
+func writeDiffUsageJSON(stdout io.Writer, args []string) {
+	if len(args) < 3 || args[0] != "config" || args[1] != "diff" {
+		return
+	}
+	for _, arg := range args[2:] {
+		if arg == "--" {
+			return
+		}
+		if arg == "--json" {
+			writeJSON(stdout, diffListJSON{Clients: []diffJSON{}, Error: "invalid arguments"})
+			return
+		}
+	}
 }
 
 func runInstallLock(stdout, _ io.Writer, _ Options, _ *parsed) int {
@@ -190,14 +209,22 @@ func runUpgradeCommand(stdout, stderr io.Writer, options Options, call *parsed) 
 	}
 	status := upgradeCheckStatus(check)
 	if checkOnly || check.AlreadyLatest || check.PackageManager != "" {
+		exitCode := 0
+		if !checkOnly && check.AlreadyLatest {
+			if home := homeDir(options); home != "" {
+				if _, err := core.RefreshShims(home); err != nil {
+					exitCode = printCLIError(diagnostics, err)
+				}
+			}
+		}
 		if asJSON {
-			return writeJSON(stdout, upgradeToJSON(check, status))
+			return max(exitCode, writeJSON(stdout, upgradeToJSON(check, status)))
 		}
 		printUpgradeCheck(stdout, check)
 		if check.PackageManager != "" && !checkOnly && !check.AlreadyLatest {
 			fmt.Fprintln(stderr, "acm: hint: this acm is installed by a package manager; run the upgrade command above.")
 		}
-		return 0
+		return exitCode
 	}
 	statusOutput, finishOutput := upgradeDiagnostics(stdout)
 	defer finishOutput()
@@ -283,7 +310,7 @@ func refreshShimsAfterUpgrade(executable string, stderr io.Writer, options Optio
 				command.Env = append(os.Environ(), "HOME="+options.Home)
 			}
 			command.Stdout = io.Discard
-			command.Stderr = io.Discard
+			command.Stderr = stderr
 			return command.Run()
 		}
 	}

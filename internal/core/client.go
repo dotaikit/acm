@@ -60,12 +60,14 @@ func InstallManagedClient(home, id, version string, runtime ClientRuntime) (stri
 	if !ok {
 		return "", unknownClient(id)
 	}
+	var expectedPin *string
 	if version == "" {
-		var err error
-		version, err = pinnedVersion(home, id)
+		pin, err := pinnedVersion(home, id)
 		if err != nil {
 			return "", err
 		}
+		expectedPin = &pin
+		version = pin
 	}
 	if version == "" {
 		if runtime.Latest == nil {
@@ -77,7 +79,7 @@ func InstallManagedClient(home, id, version string, runtime ClientRuntime) (stri
 		}
 		version = latest
 	}
-	alreadyInstalled, err := installManagedVersion(home, spec, version, runtime, "", "")
+	alreadyInstalled, err := installManagedVersion(home, spec, version, runtime, "", expectedPin)
 	if err != nil {
 		return "", err
 	}
@@ -192,12 +194,16 @@ func UpdateClients(home, id string, checkOnly bool, runtime ClientRuntime) ([]Cl
 			out = append(out, ClientUpdate{Client: spec.ID, State: "update", Current: current, Target: target})
 			continue
 		}
-		if _, err := installManagedVersion(home, spec, target, runtime, current, pinned); err != nil {
+		if _, err := installManagedVersion(home, spec, target, runtime, current, &pinned); err != nil {
 			if active, readErr := currentManagedVersion(home, spec.ID); readErr == nil {
 				current = active
 			}
 			out = append(out, ClientUpdate{Client: spec.ID, State: "update failed", Current: current, Target: target})
-			failed = errors.Join(failed, fmt.Errorf("update %s: %w", spec.ID, err))
+			err = fmt.Errorf("update %s: %w", spec.ID, err)
+			if pinned != "" && !errors.Is(err, ErrClientUpdateChanged) && !errors.Is(err, context.Canceled) {
+				err = fmt.Errorf("%w. The active version was kept. Run 'acm client pin %s <version>' or 'acm client unpin %s', then retry", err, spec.ID, spec.ID)
+			}
+			failed = errors.Join(failed, err)
 			if errors.Is(err, context.Canceled) {
 				break
 			}
@@ -338,7 +344,7 @@ func safeManagedVersionDir(version string) bool {
 		!strings.HasSuffix(version, ".") && name != "current" && name != "current.tmp" && name != "pin"
 }
 
-func installManagedVersion(home string, spec ManagedClient, version string, runtime ClientRuntime, expectedCurrent, expectedPin string) (bool, error) {
+func installManagedVersion(home string, spec ManagedClient, version string, runtime ClientRuntime, expectedCurrent string, expectedPin *string) (bool, error) {
 	if err := validateManagedVersion(version); err != nil {
 		return false, err
 	}
@@ -372,12 +378,7 @@ func installManagedVersion(home string, spec ManagedClient, version string, runt
 		if _, err := managedLauncher(candidate, spec.Binary); err != nil {
 			return false, fmt.Errorf("%s: invalid staged launcher: %w", spec.ID, err)
 		}
-		if err := filepath.WalkDir(candidate, func(path string, entry os.DirEntry, err error) error {
-			if err != nil || !entry.IsDir() {
-				return err
-			}
-			return tightenManagedDir(path)
-		}); err != nil {
+		if err := repairManagedVersion(candidate); err != nil {
 			return false, err
 		}
 	} else if err != nil {
@@ -393,16 +394,20 @@ func installManagedVersion(home string, spec ManagedClient, version string, runt
 	if err != nil {
 		return false, err
 	}
-	if expectedCurrent != "" {
-		if current != expectedCurrent && current != version {
-			return false, fmt.Errorf("%w: %s version changed", ErrClientUpdateChanged, spec.ID)
-		}
+	if expectedCurrent != "" && current != expectedCurrent && current != version {
+		return false, fmt.Errorf("%w: %s version changed", ErrClientUpdateChanged, spec.ID)
+	}
+	if expectedPin != nil {
 		pin, err := pinnedVersion(home, spec.ID)
 		if err != nil {
 			return false, err
 		}
-		if pin != expectedPin {
-			return false, fmt.Errorf("%w: %s pin changed during update", ErrClientUpdateChanged, spec.ID)
+		if pin != *expectedPin {
+			action := "install"
+			if expectedCurrent != "" {
+				action = "update"
+			}
+			return false, fmt.Errorf("%w: %s pin changed during %s", ErrClientUpdateChanged, spec.ID, action)
 		}
 	}
 	binary, err := managedLauncher(dest, spec.Binary)
@@ -434,13 +439,7 @@ func installManagedVersion(home string, spec ManagedClient, version string, runt
 	} else if err != nil {
 		return false, err
 	}
-	// The launcher may resolve a symlink through a differently rooted HOME.
-	// Anchor its parent in the resolved version directory before chmod.
-	root, err := filepath.EvalSymlinks(dest)
-	if err != nil {
-		return false, err
-	}
-	if err := makeManagedDir(root, filepath.Dir(binary)); err != nil {
+	if err := repairManagedVersion(dest); err != nil {
 		return false, err
 	}
 	if err := os.Chmod(binary, 0o755); err != nil {
@@ -456,6 +455,9 @@ func managedLauncher(dir, name string) (string, error) {
 	}
 	if !info.IsDir() {
 		return "", errors.New("managed version path must be a directory")
+	}
+	if err := checkManagedOwner(dir, info); err != nil {
+		return "", err
 	}
 	root, err := filepath.EvalSymlinks(dir)
 	if err != nil {
@@ -474,6 +476,9 @@ func managedLauncher(dir, name string) (string, error) {
 	}
 	if !info.Mode().IsRegular() {
 		return "", errors.New("managed launcher is not a regular file")
+	}
+	if err := checkManagedOwner(launcher, info); err != nil {
+		return "", err
 	}
 	return launcher, nil
 }
@@ -528,7 +533,13 @@ func generatedLine() string {
 // writeGeneratedFile replaces path atomically, so a shell running the old
 // script keeps reading the old file.
 func writeGeneratedFile(home, path, body string) error {
-	return writeAcmFile(home, path, []byte(body), 0o755)
+	if err := makeAcmDir(home, filepath.Dir(path)); err != nil {
+		return err
+	}
+	if _, err := generatedFileInfo(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return writeFileAtomic(path, []byte(body), 0o755)
 }
 
 // RefreshShims rewrites each managed shim, and the npm wrapper, whose
@@ -536,6 +547,9 @@ func writeGeneratedFile(home, path, body string) error {
 // client is installed. It returns the paths it rewrote.
 func RefreshShims(home string) ([]string, error) {
 	var wrote []string
+	if err := repairManagedPaths(home); err != nil {
+		return nil, err
+	}
 	installed := false
 	for _, spec := range managedClientSpecs() {
 		current, err := currentManagedVersion(home, spec.ID)
@@ -569,13 +583,115 @@ func RefreshShims(home string) ([]string, error) {
 	return wrote, nil
 }
 
-func refreshGeneratedFile(home, path, body string) (bool, error) {
-	data, err := os.ReadFile(path)
-	if err == nil && string(data) == body {
-		return false, nil
+// Repair existing paths before looking at current links or reading shims.
+func repairManagedPaths(home string) error {
+	root := filepath.Join(home, ".acm")
+	paths := []string{root, filepath.Join(root, "bin"), filepath.Join(root, "libexec"), filepath.Join(root, "clients")}
+	for _, spec := range managedClientSpecs() {
+		paths = append(paths, filepath.Dir(currentLink(home, spec.ID)))
 	}
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
+	for _, path := range paths {
+		if err := tightenManagedDir(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+	}
+	for _, spec := range managedClientSpecs() {
+		current, err := currentManagedVersion(home, spec.ID)
+		if err != nil {
+			return err
+		}
+		if current == "" {
+			continue
+		}
+		if !safeManagedVersionDir(current) {
+			return fmt.Errorf("%s: current does not name a managed version directory", spec.ID)
+		}
+		dir := versionDir(home, spec.ID, current)
+		if err := repairManagedVersion(dir); err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				continue
+			}
+			return err
+		}
+		if _, err := managedLauncher(dir, spec.Binary); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+	}
+	return nil
+}
+
+func repairManagedVersion(dir string) error {
+	return filepath.WalkDir(dir, func(path string, entry os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		info, err := entry.Info()
+		if err != nil {
+			return err
+		}
+		if err := checkManagedOwner(path, info); err != nil {
+			return err
+		}
+		switch {
+		case info.IsDir(), info.Mode().IsRegular():
+			if info.Mode()&0o022 != 0 {
+				return os.Chmod(path, info.Mode()&^0o022)
+			}
+		case info.Mode()&os.ModeSymlink != 0:
+			resolved, err := filepath.EvalSymlinks(path)
+			if errors.Is(err, os.ErrNotExist) {
+				// An optional package entry may be absent.
+				return nil
+			}
+			if err != nil {
+				return err
+			}
+			root, err := filepath.EvalSymlinks(dir)
+			if err != nil {
+				return err
+			}
+			rel, err := filepath.Rel(root, resolved)
+			if err != nil || !filepath.IsLocal(rel) {
+				return fmt.Errorf("managed path %q resolves outside its version directory", path)
+			}
+		default:
+			return fmt.Errorf("managed path %q must be a regular file, directory, or symlink", path)
+		}
+		return nil
+	})
+}
+
+func generatedFileInfo(path string) (os.FileInfo, error) {
+	info, err := os.Lstat(path)
+	if err != nil {
+		return nil, err
+	}
+	if err := checkManagedOwner(path, info); err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("managed executable %q must be a regular file", path)
+	}
+	return info, nil
+}
+
+func refreshGeneratedFile(home, path, body string) (bool, error) {
+	info, err := generatedFileInfo(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return true, writeGeneratedFile(home, path, body)
+	}
+	if err != nil {
 		return false, err
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return false, err
+	}
+	if string(data) == body {
+		if info.Mode() != 0o755 {
+			return false, os.Chmod(path, 0o755)
+		}
+		return false, nil
 	}
 	return true, writeGeneratedFile(home, path, body)
 }
@@ -741,14 +857,35 @@ exec "$real" "$@"
 }
 
 func currentManagedVersion(home, id string) (string, error) {
-	target, err := os.Readlink(currentLink(home, id))
+	link := currentLink(home, id)
+	clientDir := filepath.Dir(link)
+	clients := filepath.Dir(clientDir)
+	for _, path := range []string{filepath.Dir(clients), clients, clientDir} {
+		info, err := os.Lstat(path)
+		if errors.Is(err, os.ErrNotExist) {
+			return "", nil
+		}
+		if err != nil {
+			return "", err
+		}
+		if !info.IsDir() {
+			return "", fmt.Errorf("managed path %q must be a directory", path)
+		}
+		if err := checkManagedOwner(path, info); err != nil {
+			return "", err
+		}
+	}
+	info, err := os.Lstat(link)
 	if errors.Is(err, os.ErrNotExist) {
 		return "", nil
 	}
 	if err != nil {
 		return "", err
 	}
-	return target, nil
+	if err := checkManagedOwner(link, info); err != nil {
+		return "", err
+	}
+	return os.Readlink(link)
 }
 
 var errInvalidStoredPin = errors.New("invalid stored pin")

@@ -76,8 +76,8 @@ func flattenJSON(prefix string, value any, keys map[string]string) {
 
 func parseEnvDoc(data []byte) map[string]string {
 	keys := map[string]string{}
-	for _, line := range strings.Split(string(data), "\n") {
-		line = strings.TrimRight(line, "\r")
+	for _, line := range envPhysicalLines(string(data)) {
+		line = strings.TrimSuffix(line, envLineEnding(line))
 		name, ok := envAssignmentName(line)
 		if !ok {
 			continue
@@ -166,7 +166,8 @@ func renderEnvDoc(live []byte, writes map[string]string, deletes []string) []byt
 	}
 	seen := map[string]bool{}
 	var kept strings.Builder
-	for _, line := range strings.SplitAfter(string(live), "\n") {
+	lines := envPhysicalLines(string(live))
+	for _, line := range lines {
 		name, ok := envAssignmentName(line)
 		if ok && drop[name] {
 			continue
@@ -174,11 +175,7 @@ func renderEnvDoc(live []byte, writes map[string]string, deletes []string) []byt
 		if ok {
 			if raw, ok := writes[name]; ok {
 				kept.WriteString(raw)
-				if strings.HasSuffix(line, "\r\n") {
-					kept.WriteString("\r\n")
-				} else if strings.HasSuffix(line, "\n") {
-					kept.WriteByte('\n')
-				}
+				kept.WriteString(envLineEnding(line))
 				seen[name] = true
 				continue
 			}
@@ -186,8 +183,8 @@ func renderEnvDoc(live []byte, writes map[string]string, deletes []string) []byt
 		kept.WriteString(line)
 	}
 	ending := "\n"
-	if first, _, found := strings.Cut(string(live), "\n"); found && strings.HasSuffix(first, "\r") {
-		ending = "\r\n"
+	if len(lines) > 0 && envLineEnding(lines[0]) != "" {
+		ending = envLineEnding(lines[0])
 	}
 	var added strings.Builder
 	for _, name := range sortedKeys(writes) {
@@ -202,7 +199,7 @@ func renderEnvDoc(live []byte, writes map[string]string, deletes []string) []byt
 	}
 	// Insert before an unterminated file so deleting the new assignments
 	// later also removes every byte that was inserted.
-	if kept.Len() > 0 && !strings.HasSuffix(kept.String(), "\n") {
+	if kept.Len() > 0 && envLineEnding(kept.String()) == "" {
 		return []byte(added.String() + kept.String())
 	}
 	return []byte(kept.String() + added.String())
@@ -290,11 +287,11 @@ func (change accountChange) rows() []changeRow {
 	if change.File == "config.toml" && (tomlTableRaw(change.From) || tomlTableRaw(change.To)) {
 		return change.tableRows()
 	}
-	to := accountDisplayValue(change.File, change.To)
+	to := accountDisplayValue(change.File, change.Key, change.To)
 	if change.Untracked {
 		return []changeRow{{label, to, change.File, change.Key}}
 	}
-	return []changeRow{{label, accountDisplayValue(change.File, change.From) + " -> " + to, change.File, change.Key}}
+	return []changeRow{{label, accountDisplayValue(change.File, change.Key, change.From) + " -> " + to, change.File, change.Key}}
 }
 
 func (change accountChange) tableRows() []changeRow {
@@ -325,6 +322,7 @@ func (change accountChange) tableRows() []changeRow {
 		if !hasAfter {
 			after = "(none)"
 		}
+		before, after = redactAccountValue(key, before), redactAccountValue(key, after)
 		if change.Untracked {
 			rows = append(rows, changeRow{label, after, change.File, change.Key + "." + key})
 			continue
@@ -366,7 +364,7 @@ func (change accountChange) displayValue(raw string) string {
 		values := tomlTableValues(raw)
 		parts := make([]string, 0, len(values))
 		for _, key := range sortedKeys(values) {
-			value := values[key]
+			value := redactAccountValue(key, values[key])
 			if secretAccountKey(key) {
 				value = "set"
 			}
@@ -377,33 +375,40 @@ func (change accountChange) displayValue(raw string) string {
 		}
 		return displayAccountValue(strings.Join(parts, ", "))
 	}
-	return accountDisplayValue(change.File, raw)
+	return accountDisplayValue(change.File, change.Key, raw)
 }
 
 // accountDisplayValue turns a stored key entry (a TOML assignment, an .env
 // line, or a JSON value) into just the value a person would read.
-func accountDisplayValue(file, raw string) string {
+func accountDisplayValue(file, key, raw string) string {
 	if absentAccountValue(raw) {
 		return "(none)"
 	}
+	value := raw
 	switch file {
 	case "config.toml":
-		return displayAccountValue(tomlScalarValue(raw))
+		value = tomlScalarValue(raw)
 	case ".env":
-		_, value, ok := strings.Cut(strings.TrimSpace(raw), "=")
-		if !ok {
-			return displayAccountValue(raw)
+		if _, text, ok := envAssignment(raw); ok {
+			value = unquoteDisplay(text)
 		}
-		return displayAccountValue(unquoteDisplay(strings.TrimSpace(value)))
 	default:
-		var value any
-		if json.Unmarshal([]byte(raw), &value) == nil {
-			if text, ok := value.(string); ok {
-				return displayAccountValue(text)
+		var decoded any
+		if json.Unmarshal([]byte(raw), &decoded) == nil {
+			if text, ok := decoded.(string); ok {
+				value = text
 			}
 		}
-		return displayAccountValue(raw)
 	}
+	return displayAccountValue(redactAccountValue(key, value))
+}
+
+func redactAccountValue(key, value string) string {
+	key = strings.ToLower(key)
+	if strings.Contains(key, "url") || strings.Contains(key, "endpoint") || strings.HasSuffix(key, "_proxy") {
+		return displayEndpoint(value)
+	}
+	return RedactURLs(value)
 }
 
 func tomlTableRaw(raw string) bool {

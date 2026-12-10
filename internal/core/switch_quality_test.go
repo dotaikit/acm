@@ -126,6 +126,12 @@ func TestLineBasedAccountFilesRoundTrip(t *testing.T) {
 		{"two dotenv keys", "gemini", ".env",
 			"GEMINI_API_KEY=work\nGOOGLE_GEMINI_BASE_URL=https://work.example\n",
 			"GEMINI_API_KEY=relay\nGOOGLE_CLOUD_PROJECT=fixture\n", "GEMINI_API_KEY=relay", "GOOGLE_CLOUD_PROJECT=fixture"},
+		{"dotenv removed middle line", "gemini", ".env",
+			"GEMINI_API_KEY=work\n# endpoint\nGOOGLE_GEMINI_BASE_URL=https://work.example\r\nKEEP=local\n",
+			"GEMINI_API_KEY=relay\nGOOGLE_CLOUD_PROJECT=fixture\n", "GEMINI_API_KEY=relay", "GOOGLE_CLOUD_PROJECT=fixture"},
+		{"dotenv removed unterminated line", "gemini", ".env",
+			"GEMINI_API_KEY=work\r\nKEEP=local\r\nGOOGLE_GEMINI_BASE_URL=https://work.example",
+			"GEMINI_API_KEY=relay\nGOOGLE_CLOUD_PROJECT=fixture\n", "GEMINI_API_KEY=relay", "GOOGLE_CLOUD_PROJECT=fixture"},
 		{"dotenv comments and blanks", "gemini", ".env",
 			"# credentials\r\nexport GEMINI_API_KEY=work\r\n\r\nKEEP=local\r\n# endpoint\r\nGOOGLE_GEMINI_BASE_URL=https://work.example\r\n\r\n",
 			"GEMINI_API_KEY=relay\nGOOGLE_CLOUD_PROJECT=fixture\n", "GEMINI_API_KEY=relay", "GOOGLE_CLOUD_PROJECT=fixture"},
@@ -156,7 +162,7 @@ func TestLineBasedAccountFilesRoundTrip(t *testing.T) {
 				t.Fatal(err)
 			}
 			sequence := []string{"work", "relay", "work"}
-			if tc.name == "two dotenv keys" {
+			if tc.name == "two dotenv keys" || strings.HasPrefix(tc.name, "dotenv removed") {
 				// With an adopted config the original endpoint is removed on
 				// the switch away, then reinserted when switching back.
 				mustWrite(t, filepath.Join(home, ".acm", "active.json"), `{"gemini":"work"}`)
@@ -171,6 +177,10 @@ func TestLineBasedAccountFilesRoundTrip(t *testing.T) {
 					if !strings.Contains(got, tc.changed) || !strings.Contains(got, tc.added) {
 						t.Fatalf("alternate values missing from %q", got)
 					}
+					if (tc.name == "two dotenv keys" || strings.HasPrefix(tc.name, "dotenv removed")) &&
+						strings.Contains(got, "GOOGLE_GEMINI_BASE_URL") {
+						t.Fatal("the outgoing endpoint was retained")
+					}
 				} else if got != tc.original {
 					t.Fatalf("live bytes = %q, want %q", got, tc.original)
 				}
@@ -179,6 +189,77 @@ func TestLineBasedAccountFilesRoundTrip(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestGeminiSwitchRejectsUnsupportedEnvBeforeWrites(t *testing.T) {
+	for _, test := range []struct {
+		name, content, hint string
+	}{
+		{"multiline", "# fixture\nKEEP=\"first\nGEMINI_API_KEY=inside\nlast\"\n", "Put the quoted value on one line"},
+		{"duplicate", "GEMINI_API_KEY=first\nexport GEMINI_API_KEY=second\n", "Keep one assignment"},
+	} {
+		for _, where := range []string{"live", "saved"} {
+			t.Run(test.name+"/"+where, func(t *testing.T) {
+				home := t.TempDir()
+				live := filepath.Join(home, ".gemini")
+				saved := switchConfigDir(home, "gemini", "work")
+				envs := map[string]string{live: "GEMINI_API_KEY=base\n", saved: "GEMINI_API_KEY=work\n"}
+				dir := map[string]string{"live": live, "saved": saved}[where]
+				envs[dir] = test.content
+				for dir, content := range envs {
+					mustWrite(t, filepath.Join(dir, ".env"), content)
+					mustWrite(t, filepath.Join(dir, "settings.json"), "{}\n")
+				}
+				_, err := ApplySwitch(home, "gemini", "work")
+				if err == nil || !strings.Contains(err.Error(), filepath.Join(dir, ".env")+":2") || !strings.Contains(err.Error(), test.hint) {
+					t.Fatalf("unexpected validation result: %v", err)
+				}
+				for dir, content := range envs {
+					if string(mustRead(t, filepath.Join(dir, ".env"))) != content ||
+						string(mustRead(t, filepath.Join(dir, "settings.json"))) != "{}\n" {
+						t.Fatal("environment or settings changed on validation failure")
+					}
+				}
+				if stackCurrentName(home, "gemini") != "" {
+					t.Fatal("invalid input established an applied record")
+				}
+			})
+		}
+	}
+}
+
+func TestIdenticalSwitchPreservesFileIdentity(t *testing.T) {
+	home := t.TempDir()
+	path := filepath.Join(home, ".gemini", ".env")
+	mustWrite(t, path, "GEMINI_API_KEY=work\r\nKEEP=local")
+	if _, err := SwitchAdd(home, "gemini", "work", "", ""); err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ApplySwitch(home, "gemini", "work"); err != nil {
+		t.Fatal(err)
+	}
+	after, err := os.Stat(path)
+	if err != nil || !os.SameFile(before, after) || !before.ModTime().Equal(after.ModTime()) ||
+		stackCurrentName(home, "gemini") != "work" || readBaselineName(home, "gemini") != "work" {
+		t.Fatalf("identical switch rewrote the live file or omitted the applied record: %v", err)
+	}
+}
+
+func TestEndpointRedactionAlsoCoversTOMLTableRows(t *testing.T) {
+	change := accountChange{
+		File: "config.toml", Key: "model_providers.relay",
+		From: "[model_providers.relay]\nbase_url = 'https://fixture-user:fixture-password@relay.example/v1?token=fixture-query'\n",
+		To:   "[model_providers.relay]\nbase_url = 'https://relay.example/v2?token=fixture-query'\n",
+	}
+	for _, text := range append(changeLines([]accountChange{change}), change.displayValue(change.From), change.displayValue(change.To)) {
+		if !strings.Contains(text, "relay.example") || strings.Contains(text, "fixture-") {
+			t.Fatal("TOML table output failed to redact an endpoint")
+		}
 	}
 }
 

@@ -272,7 +272,7 @@ func buildCommands() *cmdNode {
 				clients: true,
 				children: []*cmdNode{
 					{name: "list", summary: "List installed clients.", flags: []flagSpec{jsonFlag}, run: runClientList, example: "acm client list"},
-					{name: "install", summary: "Install a client under ~/.acm.", positionals: []posSpec{clientPos}, run: runClientInstall, example: "acm client install codex"},
+					{name: "install", summary: "Install a client under ~/.acm.", note: "Uses the saved pin or looks up the latest version on the npm registry. Run 'acm client list' to check what is installed locally.", positionals: []posSpec{clientPos}, run: runClientInstall, example: "acm client install codex"},
 					{name: "update", summary: "Update an installed client, or every installed client.", positionals: []posSpec{optionalClient}, flags: []flagSpec{{name: "check", help: "Only check for newer versions."}, jsonFlag}, run: runClientUpdateCommand, example: "acm client update --check"},
 					{name: "pin", summary: "Pin a client to a version.", positionals: []posSpec{clientPos, {name: "version", required: true}}, run: runClientPin, example: "acm client pin codex 1.2.3"},
 					{name: "unpin", summary: "Remove a client's pin.", positionals: []posSpec{clientPos}, run: runClientUnpin, example: "acm client unpin codex"},
@@ -289,7 +289,7 @@ func buildCommands() *cmdNode {
 				clients: true,
 				children: []*cmdNode{
 					{name: "list", summary: "List saved configs.", positionals: []posSpec{optionalClient}, flags: []flagSpec{jsonFlag}, run: runConfigList, example: "acm config list codex"},
-					{name: "status", summary: "Show the current config.", positionals: []posSpec{optionalClient}, flags: []flagSpec{jsonFlag}, run: runConfigStatus, example: "acm config status codex"},
+					{name: "status", summary: "Show the current config.", note: "A named client in the busy or error state exits 1. Listing all clients includes those states and exits 0.", positionals: []posSpec{optionalClient}, flags: []flagSpec{jsonFlag}, run: runConfigStatus, example: "acm config status codex"},
 					{name: "use", summary: "Overlay a saved config on the live files.", usage: "acm config use <client> [name] [--save | --discard] [--keep-live | --take-config]", positionals: []posSpec{clientPos, {name: "name"}}, flags: []flagSpec{save, discard, keep, take}, run: runConfigUse, example: "acm config use codex work"},
 					{name: "show", summary: "Show a saved config.", positionals: []posSpec{clientPos, namePos}, flags: []flagSpec{jsonFlag}, run: runConfigShow, example: "acm config show codex work"},
 					{name: "create", summary: "Create a config from an API key.", positionals: []posSpec{clientPos, {name: "name"}}, flags: []flagSpec{description, endpoint, model, apiKey}, run: runConfigCreate, example: "acm config create codex work --model demo"},
@@ -297,7 +297,7 @@ func buildCommands() *cmdNode {
 					{name: "edit", summary: "Change a saved config.", usage: "acm config edit <client> <name> [--description <text>] [--endpoint <url>] [--model <name>] [--api-key-stdin] [--keep-live | --take-config]", positionals: []posSpec{clientPos, namePos}, flags: []flagSpec{description, endpoint, model, apiKey, keep, take}, run: runConfigEdit, example: "acm config edit codex work --description desk"},
 					{name: "rename", summary: "Rename a saved config.", positionals: []posSpec{clientPos, {name: "old", required: true}, {name: "new", required: true}}, run: runConfigRename, example: "acm config rename codex work desk"},
 					{name: "remove", summary: "Remove a saved config.", positionals: []posSpec{clientPos, namePos}, flags: []flagSpec{yes}, run: runConfigRemove, example: "acm config remove codex work"},
-					{name: "diff", summary: "Show unsaved changes.", positionals: []posSpec{optionalClient}, flags: []flagSpec{jsonFlag}, run: runConfigDiff, example: "acm config diff codex"},
+					{name: "diff", summary: "Show unsaved changes.", note: "--json writes one object to stdout, including an error field on failure. Exit 0 means the diff was read, even if there are changes. Exit 1 means a read failed or the named client is busy or has no current config. In a listing of all clients, busy clients are marked and clients with no current config are skipped. Invalid arguments exit 2.", positionals: []posSpec{optionalClient}, flags: []flagSpec{jsonFlag}, run: runConfigDiff, example: "acm config diff codex"},
 					{name: "save", summary: "Write unsaved changes into the config or the base.", positionals: []posSpec{clientPos}, flags: []flagSpec{{name: "to", value: "config|base|all", help: "Save into the config, the base, or both."}, yes}, run: runConfigSave, example: "acm config save codex --to config"},
 					{name: "discard", summary: "Put the live files back to the last written values.", positionals: []posSpec{clientPos}, flags: []flagSpec{yes}, run: runConfigDiscard, example: "acm config discard codex"},
 					{name: "backups", summary: "List switch backups and removed configs.", note: "Newest first. acm keeps the newest 20 switch backups per client; removed configs are kept. To restore, copy files back by hand.", positionals: []posSpec{optionalClient}, flags: []flagSpec{jsonFlag}, run: runConfigBackups, example: "acm config backups codex"},

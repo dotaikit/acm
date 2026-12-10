@@ -50,6 +50,7 @@ var clients = []client{
 type cli struct {
 	home   string
 	binary string
+	proxy  *fixtureProxy
 }
 
 func main() {
@@ -75,10 +76,10 @@ func run() {
 		}
 	}
 	enableChildReaping()
-	defer finishChildren()
 
 	fmt.Println("summary_ms\tcase\tn\tmin\tmedian\tp95\tp99\tmax\tmedian_target\tp95_target\tfixture_p95_target\tverdict")
 	if binary == "" && len(os.Args) > 1 {
+		defer finishChildren()
 		if len(os.Args) != 2 || !runHarnessProbe(os.Args[1]) {
 			panic("usage: performance [--binary <path>|--probe-delay|--probe-pipe]")
 		}
@@ -90,9 +91,23 @@ func run() {
 	root, err = filepath.Abs(root)
 	must(err)
 	defer os.RemoveAll(root)
-	acm := cli{home: filepath.Join(root, "home"), binary: filepath.Join(root, "acm")}
-	populated := cli{home: filepath.Join(root, "populated-home"), binary: acm.binary}
-	missing := cli{home: filepath.Join(root, "missing-client-home"), binary: acm.binary}
+	var proxy *fixtureProxy
+	if binary != "" {
+		proxy = newFixtureProxy()
+		defer proxy.server.Close()
+		defer func() {
+			if err := proxy.check(); err != nil {
+				fmt.Fprintln(os.Stderr, err)
+				failed = true
+			}
+		}()
+		proxy.guard = guardNetwork(proxy.server.Listener.Addr().(*net.TCPAddr).Port, proxy.reject)
+		defer proxy.guard.close()
+	}
+	defer finishChildren()
+	acm := cli{home: filepath.Join(root, "home"), binary: filepath.Join(root, "acm"), proxy: proxy}
+	populated := cli{home: filepath.Join(root, "populated-home"), binary: acm.binary, proxy: proxy}
+	missing := cli{home: filepath.Join(root, "missing-client-home"), binary: acm.binary, proxy: proxy}
 	must(os.Mkdir(acm.home, 0o700))
 	must(os.Mkdir(missing.home, 0o700))
 	must(os.Mkdir(populated.home, 0o700))
@@ -101,9 +116,15 @@ func run() {
 	if binary != "" {
 		stageBinary(binary, acm.binary)
 		result := acm.execute("", nil, "version")
+		if proxy.check() != nil {
+			return
+		}
 		result.expect("read binary version", 0, result.stdout, "acm ")
 		versionText = strings.TrimSpace(result.stdout)
 		release = fixtureReleaseVersion(versionText)
+		digest, err := os.ReadFile(acm.binary)
+		must(err)
+		fmt.Printf("binary\t%s\tsha256=%x\n", versionText, sha256.Sum256(digest))
 	} else {
 		build := exec.Command("go", "build", "-trimpath", "-ldflags=-s -w -X acm/internal/core.Version=0.1.0", "-o", acm.binary, "./cmd/acm")
 		build.Env = append(os.Environ(), "HOME="+acm.home, "CGO_ENABLED=0", "GOTOOLCHAIN=local", "GOPROXY=off")
@@ -128,6 +149,7 @@ func run() {
 	measure("config list", fixtureReadBudget, func() time.Duration {
 		return acm.run("config list", "", nil, 0, []string{"codex", "claude", "gemini", "grok"}, "config", "list")
 	})
+	measureReadCases(acm, "", "a")
 	for _, c := range clients {
 		measureClient(acm, missing, c)
 	}
@@ -284,6 +306,7 @@ func measurePopulated(acm cli) {
 	measure("populated config list", fixtureReadBudget, func() time.Duration {
 		return acm.run("populated config list", "", nil, 0, []string{"codex", "claude", "gemini", "grok", "config-19"}, "config", "list")
 	})
+	measureReadCases(acm, "populated ", "config-19")
 	for _, c := range clients {
 		restore := editLiveModel(acm, c, "config-19-model")
 		// account-19 is the current config here, so the client diff covers it.
@@ -294,6 +317,15 @@ func measurePopulated(acm cli) {
 		restore()
 		measureSwitch(acm, c, "populated "+c.id+" config use", "config-19", "a")
 	}
+}
+
+func measureReadCases(acm cli, prefix, current string) {
+	measure(prefix+"config status", readBudget, func() time.Duration {
+		return acm.run(prefix+"config status", "", nil, 0, []string{"codex", "claude", "gemini", "grok", current}, "config", "status")
+	})
+	measure(prefix+"client list", fixtureReadBudget, func() time.Duration {
+		return acm.run(prefix+"client list", "", nil, 0, []string{"codex", "claude", "gemini", "grok", "1.0.0"}, "client", "list")
+	})
 }
 
 func measureClient(acm, missing cli, c client) {

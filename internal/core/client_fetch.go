@@ -84,7 +84,21 @@ func fetchManagedArchiveWithContext(ctx context.Context, id, version, dest strin
 	if command.Err != nil {
 		return command.Err
 	}
-	setNPMProcessGroup(command)
+	logs, err := os.MkdirTemp("", "acm-npm-logs-")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(logs)
+	for _, entry := range os.Environ() {
+		key, _, _ := strings.Cut(entry, "=")
+		switch strings.ToLower(key) {
+		case "npm_config_logs_dir", "npm_config_logs_max":
+			continue
+		}
+		command.Env = append(command.Env, entry)
+	}
+	command.Env = append(command.Env, "npm_config_logs_dir="+logs, "npm_config_logs_max=0")
+	setChildProcessGroup(command)
 	// Leave stdout and stderr connected to the null device. Lifecycle scripts
 	// can print credentials, and descendants can keep inherited pipes open.
 	if err = command.Start(); err == nil {

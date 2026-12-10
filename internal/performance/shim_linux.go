@@ -61,7 +61,7 @@ type shimFixture struct {
 
 func measureShims(acm cli, root string) {
 	var mode, requests, cancelled atomic.Int32
-	env, closeServer := localHTTPSFixture(root, registryHost, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	env, closeServer := localHTTPSFixture(acm.proxy, root, registryHost, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		requests.Add(1)
 		switch mode.Load() {
 		case 1:
@@ -256,7 +256,7 @@ func (fixture shimFixture) launch(acm cli, wrapped bool) terminalResult {
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = slave, slave, slave
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true, Setctty: true}
 	start := time.Now()
-	must(cmd.Start())
+	must(acm.start(cmd))
 	slave.Close()
 	read := make(chan terminalResult, 1)
 	go func() { read <- readTerminal(master, start, cmd.Process.Pid, original) }()

@@ -423,7 +423,7 @@ func TestSchemaFetchIsOnlySchemaUpdate(t *testing.T) {
 	}
 	stdout.Reset()
 	stderr.Reset()
-	if code := RunWithOptions([]string{"schema", "update", "claude"}, &stdout, &stderr, options); code != 0 || stderr.String() != "acm: running schema command: cat schema.json\n" {
+	if code := RunWithOptions([]string{"schema", "update", "claude"}, &stdout, &stderr, options); code != 0 || stderr.String() != "acm: running schema command\n" {
 		t.Fatalf("command update = %d %q %q", code, stdout.String(), stderr.String())
 	}
 	stderr.Reset()

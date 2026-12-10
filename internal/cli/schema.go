@@ -1,24 +1,23 @@
 package cli
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"net/http"
-	"os/exec"
 
 	"acm/internal/core"
 )
 
 // schemaRuntime fetches schemas for 'acm schema update', the only command
-// that fetches them. HTTP requests time out after core.MetadataTimeout. A
-// command source is printed on stderr before it runs.
+// that fetches them. Both HTTP and command sources have deadlines and caps.
 func schemaRuntime(options Options, stderr io.Writer) core.SchemaRuntime {
 	if options.Schema.Get != nil || options.Schema.Command != nil {
 		runtime := options.Schema
 		if runtime.Command != nil {
 			run := runtime.Command
 			runtime.Command = func(line string) (string, error) {
-				fmt.Fprintln(stderr, "acm: running schema command: "+line)
+				fmt.Fprintln(stderr, "acm: running schema command")
 				return run(line)
 			}
 		}
@@ -32,20 +31,18 @@ func schemaRuntime(options Options, stderr io.Writer) core.SchemaRuntime {
 				return nil, "", err
 			}
 			defer response.Body.Close()
-			body, err := io.ReadAll(io.LimitReader(response.Body, 16<<20))
+			if response.StatusCode != http.StatusOK {
+				return nil, "", fmt.Errorf("schema request returned HTTP %d", response.StatusCode)
+			}
+			body, err := io.ReadAll(io.LimitReader(response.Body, core.SchemaSizeLimit+1))
 			if err != nil {
 				return nil, "", err
-			}
-			if response.StatusCode != http.StatusOK {
-				return nil, "", fmt.Errorf("GET %s returned %s", url, response.Status)
 			}
 			return body, response.Header.Get("ETag"), nil
 		},
 		Command: func(line string) (string, error) {
-			fmt.Fprintln(stderr, "acm: running schema command: "+line)
-			command := exec.Command("sh", "-c", line)
-			out, err := command.Output()
-			return string(out), err
+			fmt.Fprintln(stderr, "acm: running schema command")
+			return core.RunSchemaCommand(context.Background(), line)
 		},
 	}
 }

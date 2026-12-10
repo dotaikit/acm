@@ -10,7 +10,7 @@ import (
 )
 
 func formatErrorLine(text string) string {
-	text = strings.TrimSpace(text)
+	text = strings.TrimSpace(core.RedactURLs(text))
 	text = strings.TrimPrefix(text, "acm: error: ")
 	text = strings.TrimPrefix(text, "acm: ")
 	text = strings.TrimPrefix(text, "error: ")
@@ -29,9 +29,12 @@ func publicErrorText(err error) string {
 	}
 	var failure *core.SwitchFailure
 	if errors.As(err, &failure) && failure != nil {
-		return failure.Text
+		return core.RedactURLs(failure.Text)
 	}
-	text := err.Error()
+	text := core.RedactURLs(err.Error())
+	if core.HasErrorShape(text) {
+		return text
+	}
 	if errors.Is(err, core.ErrNPMInstall) {
 		return text
 	}
@@ -120,6 +123,8 @@ func explainClientExec(err error, action string) error {
 	for _, part := range parts {
 		text := part.Error()
 		switch {
+		case core.HasErrorShape(text):
+			out = append(out, part)
 		case errors.Is(part, core.ErrNoClientVersionChecked):
 			out = append(out, errors.New(text+". Managed versions were kept. Check the npm registry connection, then retry 'acm client "+action+"'"))
 		case errors.Is(part, core.ErrNoInstalledClientToCheck):
@@ -133,11 +138,7 @@ func explainClientExec(err error, action string) error {
 		case networkFailed(text):
 			out = append(out, fmt.Errorf("the network request failed while trying to %s. Nothing was installed. Check the network connection, then retry, or pin a version with 'acm client pin <client> <version>'", action))
 		default:
-			if core.HasErrorShape(text) {
-				out = append(out, part)
-			} else {
-				out = append(out, fmt.Errorf("%w. The active version was kept. Check the cause and retry 'acm client %s'. Run 'acm client list' for the active version", part, action))
-			}
+			out = append(out, fmt.Errorf("%w. The active version was kept. Check the cause and retry 'acm client %s'. Run 'acm client list' for the active version", part, action))
 		}
 	}
 	return errors.Join(out...)
