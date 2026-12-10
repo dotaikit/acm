@@ -1,8 +1,18 @@
 # acm maturity scorecard
 
-Last updated 2026-12-10 (round 17 host L2). Confirmed on 2026-12-06: the target for all seven dimensions is L4.
+Last updated 2026-12-10 (round 20 host L2). Confirmed on 2026-12-06: the target for all seven dimensions is L4.
 
-The product as a whole is L2: all seven dimensions are L2. Reliability rose in round 15, when a restart drill on the author's macOS machine met the restart check (the author accepted a macOS restart as that evidence; a Linux restart is not measured). Round 13 and round 15 evidence comes from the published `0.1.0-pre.5` and `0.1.0-pre.6` installed on the author's machines on 2026-12-10; operations keeps its dated 2026-12-09 uninstall and rollback drill. No client was started, and evidence records hold no config bodies, names, endpoints, or keys. Round 17 rechecked the levels on the published `0.1.0-pre.7`. The fourth expert review agreed that every dimension stays L2 and found the defects listed under Round 17 open gaps, which block a commercial release.
+The product as a whole is L2: all seven dimensions are L2. Reliability rose in round 15, when a restart drill on the author's macOS machine met the restart check (the author accepted a macOS restart as that evidence; a Linux restart is not measured). Round 13 and round 15 evidence comes from the published `0.1.0-pre.5` and `0.1.0-pre.6` installed on the author's machines on 2026-12-10; operations keeps its dated 2026-12-09 uninstall and rollback drill. No client was started, and evidence records hold no config bodies, names, endpoints, or keys. Round 17 rechecked the levels on the published `0.1.0-pre.7`. The fourth expert review agreed that every dimension stays L2 and found the defects listed under Round 17 open gaps, which block a commercial release. Rounds 18 and 19 fixed them and a macOS launch hang, and round 20 rechecked the levels on the published `0.1.0-pre.9`. The fifth expert review agreed that every dimension stays L2 and found the defects listed under Round 20 open gaps, which block the first formal release.
+
+## Round 20 environment
+
+| Item | Value |
+| --- | --- |
+| Linux host | Author's Linux machine, load average about 2.6–3.1. Self-updated pre.7 → pre.8 (105.0 s, download 102.1 s) and pre.8 → pre.9 (98.5 s, download 98.0 s, post upgrade 43.7 ms) on the saved `pre` channel with `acm upgrade --yes --timing`; `acm.old` is pre.8; shims rewritten by pre.9. Executable SHA-256 `7ffb07e5018b00e676b2f93394d4b334f2df958fe1eb0e6269c3e8017fcbaef2` |
+| macOS | The author confirmed that an interactive shim launch starts without a key press on pre.9 |
+| Backups | As in round 13, before each upgrade; manifest compared after the pass, nothing restored |
+| Host timer | `go run ./internal/performance --binary ~/.local/bin/acm` at the pre.9 commit, exit 0, 77 of 77 targets |
+| Docker | Round 18 and round 19 gates: default suite, race, vet, gofmt, five cross-builds, and both timer modes with no failing target |
 
 ## Round 17 environment
 
@@ -103,7 +113,7 @@ Gaps:
 | L1 | Claude is compared by identity. A sparse patch does not match live files that have a key. Several configs with the same identity are disambiguated by the active record | Met. `TestClaudeIdentityIgnoresSparsePatch`, `TestClaudeAPIKeyHelperIsIdentity`, and `TestDuplicateAccountUsesActiveRecord` passed |
 | L1 | A Claude switch follows `settings.json` in the saved config and rewrites a conflicting old patch first | Met. `TestClaudeSwitchRewritesConflictingPatchFromSettings` passed |
 | L1 | Compare the target, the last applied record, and the live files. On a conflict, stop before writing. A cancelled switch writes nothing | Met. `TestBaselineStaysWhenSnapshotChanges`, `TestThreeWaySwitchKeepsLiveOrStops`, `TestSwitchDiffApplyAndConflictConfirm`, and `TestStackEditStopsWhenLiveAlsoChanged` passed. With an unsaved model edit, `acm config use codex work` exited 2, said nothing was changed, and named `--save` or `--discard` |
-| L2 | One real switch on the author's machine matches the rules above | **Met on 2026-12-10.** On the live Gemini files with installed pre.5: the first switch to an imported copy of the live config wrote nothing (no backup line; `.env` inode and mtime unchanged). Switching to a second config changed exactly the tracked fields (`GEMINI_API_KEY`, `GEMINI_MODEL` added, `GOOGLE_GEMINI_BASE_URL` removed, `model.name`) and nothing else. Switching back left `.env` and `settings.json` byte-identical to the starting hashes without repair, and `config diff` showed no changes. On pre.4 the same round trip had added a blank line; that was fixed in round 13. Repeated on installed pre.6 and again on pre.7 with a placeholder config: `.env` changed exactly `GEMINI_API_KEY`, `GEMINI_MODEL` (added), and `GOOGLE_GEMINI_BASE_URL` (removed), `settings.json` changed only `model.name`, and switching back was byte-identical with no key text in the switch record. |
+| L2 | One real switch on the author's machine matches the rules above | **Met on 2026-12-10.** On the live Gemini files with installed pre.5: the first switch to an imported copy of the live config wrote nothing (no backup line; `.env` inode and mtime unchanged). Switching to a second config changed exactly the tracked fields (`GEMINI_API_KEY`, `GEMINI_MODEL` added, `GOOGLE_GEMINI_BASE_URL` removed, `model.name`) and nothing else. Switching back left `.env` and `settings.json` byte-identical to the starting hashes without repair, and `config diff` showed no changes. On pre.4 the same round trip had added a blank line; that was fixed in round 13. Repeated on installed pre.6 and again on pre.7 with a placeholder config: `.env` changed exactly `GEMINI_API_KEY`, `GEMINI_MODEL` (added), and `GOOGLE_GEMINI_BASE_URL` (removed), `settings.json` changed only `model.name`, and switching back was byte-identical with no key text in the switch record. On pre.9 a placeholder Codex config created with `--endpoint-file` and `--api-key-stdin` switched in and back in 33–34 ms with `auth.json` and `config.toml` byte-identical afterwards. |
 | L3 | Core correctness has automated tests, known gaps are written down, and another user gets the same result | Tests partly met. Another user not measured |
 | L4 | Failure modes are handled and measured against written targets | Not met. There is no written quality target beyond the tests |
 | L5 | Measured continuously, regressions caught automatically | Not met |
@@ -168,7 +178,7 @@ Gaps:
 | L1 | Upgrade refuses a bad checksum and a plaintext asset or redirect, and a failed upgrade does not print the fixture URL | Met. `TestUpgradeRejectsChecksumMismatch`, `TestUpgradeRejectsNonHTTPSAssetAndRedirect`, and `TestRunUpgradeFailureStagesPreserveBinaryAndRedactURLs` passed. A loopback curl walkthrough also rejected a downgrade to HTTP. |
 | L1 | Client install writes under the acm prefix, and npm arguments do not include a global install | Met. `TestManagedClientInstallStaysInsideAcmPrefix`, `TestNPMPrefixArgsStayInsideAcmPrefix` |
 | L1 | Client self-update is turned off, and a newer version only prints a notice | Met. `TestManagedLaunchDisablesClientSelfUpdate`, `TestClientPromptReportsNewerVersionWithoutInstalling` |
-| L2 | On the author's machine, permissions of saved config files and the channel file have been checked, and the check record does not contain config bodies | **Met on 2026-12-10.** `~/.acm/configs`: 13 directories 0700, 25 files 0600; `applied`: directories 0700, files 0600; `backups` 0700; `update.json` 0600; the live credential files of all four clients 0600. The record holds modes and counts only. After the pre.5 upgrade alone, `~/.acm`, `bin`, `clients`, and `libexec` went from 0775 to 0755 and the four active client version trees had no group- or other-writable entry (2,138 such entries before). Older inactive version trees kept their old modes until round 14: on pre.6 an `acm upgrade` repaired them (1,069 entries) and named the four exposed versions. `update.json` 0600 again on pre.6 and pre.7 (pre.7: configs 13 directories 0700 and 25 files 0600, applied 5 and 13, live credential files 0600); the macOS pre.6 drill found `~/.acm` 0700, configs and applied directories 0700 and files 0600. |
+| L2 | On the author's machine, permissions of saved config files and the channel file have been checked, and the check record does not contain config bodies | **Met on 2026-12-10.** `~/.acm/configs`: 13 directories 0700, 25 files 0600; `applied`: directories 0700, files 0600; `backups` 0700; `update.json` 0600; the live credential files of all four clients 0600. The record holds modes and counts only. After the pre.5 upgrade alone, `~/.acm`, `bin`, `clients`, and `libexec` went from 0775 to 0755 and the four active client version trees had no group- or other-writable entry (2,138 such entries before). Older inactive version trees kept their old modes until round 14: on pre.6 an `acm upgrade` repaired them (1,069 entries) and named the four exposed versions. `update.json` 0600 again on pre.6 and pre.7 (pre.7: configs 13 directories 0700 and 25 files 0600, applied 5 and 13, live credential files 0600); the macOS pre.6 drill found `~/.acm` 0700, configs and applied directories 0700 and files 0600. On pre.9 the Codex `auth.json` stayed 0600 through a placeholder switch and back; `libexec/npm-bin` is 0700 and holds only the generated wrapper; `config show` text and JSON print `key: set` and endpoint path shape only. |
 | L3 | Core security paths have automated tests, and known gaps are written down | Tests partly met. Signatures, host permissions, and an independent operator not measured |
 | L4 | Updates are signed, and someone other than the author can follow the written steps without pasting a key into a conversation | Not met. The workflow verifies the draft assets before publishing and ships SHA-256 checksums. Signed provenance remains G5. |
 | L5 | Measured continuously, regressions caught automatically | Not met |
@@ -282,7 +292,7 @@ The timer builds acm at synthetic version `0.1.0`, with a temporary HOME, stand-
 | Level | Checkable statement | 2026-12-09 |
 | --- | --- | --- |
 | L1 | In the stated container and fixtures, sample each core command at least 20 times. Read p95 ≤ 100 ms. Switch and non-interactive create p95 ≤ 300 ms. Local upgrade check p95 ≤ 1,000 ms. Fixture p95 ≤ 50 ms for the applicable switch, list, diff, show, and create cases in both HOMEs | Met. The final solo run used 25 samples for those cases and passed every target. |
-| L2 | The author remeasures with the acm installed on this machine. Read p95 ≤ 100 ms. Switch, create, create when not installed, and checksum failure p95 ≤ 300 ms | **Met on 2026-12-10.** Host timer on a staged copy of installed pre.5 (see Round 13 environment), load average 59.9 to 60.3: highest read p95 9.7 ms (populated config list; config status 5.1, client list 5.3); highest switch or create p95 32.7 ms (populated Gemini config use); create when not installed 7.2 ms; upgrade checksum mismatch 18.8 ms. All 73 targets met, including the 50 ms fixture caps. Installed pre.6 at load about 2: 76 of 76 targets; highest read p95 5.2 ms; switch 40.7 ms (Codex, under the 50 ms cap); create 26.3 ms; create when not installed 2.1 ms; checksum mismatch 9.0 ms; `client run` with an npm-sized tree 11.1 ms. Installed pre.7 at load about 4.6: 76 of 76; read p95 5.9 ms; switch 45.2 ms and create 46.2 ms (under the 50 ms cap with little headroom); create when not installed 2.0 ms; checksum mismatch 12.3 ms. |
+| L2 | The author remeasures with the acm installed on this machine. Read p95 ≤ 100 ms. Switch, create, create when not installed, and checksum failure p95 ≤ 300 ms | **Met on 2026-12-10.** Host timer on a staged copy of installed pre.5 (see Round 13 environment), load average 59.9 to 60.3: highest read p95 9.7 ms (populated config list; config status 5.1, client list 5.3); highest switch or create p95 32.7 ms (populated Gemini config use); create when not installed 7.2 ms; upgrade checksum mismatch 18.8 ms. All 73 targets met, including the 50 ms fixture caps. Installed pre.6 at load about 2: 76 of 76 targets; highest read p95 5.2 ms; switch 40.7 ms (Codex, under the 50 ms cap); create 26.3 ms; create when not installed 2.1 ms; checksum mismatch 9.0 ms; `client run` with an npm-sized tree 11.1 ms. Installed pre.7 at load about 4.6: 76 of 76; read p95 5.9 ms; switch 45.2 ms and create 46.2 ms (under the 50 ms cap with little headroom); create when not installed 2.0 ms; checksum mismatch 12.3 ms. Installed pre.9 at load about 2.6–3.1: 77 of 77; read p95 4.9 ms; switch 41.7 ms (populated Gemini); create 25.4 ms; create when not installed 1.8 ms; checksum mismatch 9.0 ms; shim registry overhead 5.2 ms. |
 | L3 | An independent operator remeasures, at least 20 times per core command and at least 100 pairs per managed client's `~/.acm/bin` entry and cache state. Fresh cache median ≤ 10 ms and p95 ≤ 25 ms. Missing and expired cache median ≤ 20 ms and p95 ≤ 50 ms | Container fixtures met the targets. Independent operation remains unmeasured. |
 | L4 | An independent operator checks failures. An upgrade query with no response prompts within ≤ 1.5 s and exits within ≤ 11 s. A download cancels after 5 s with no progress. Not installed, checksum failure, and unsaved-edit cancel meet their p95 caps | Container fixtures met the targets. Independent operation and the fixed updater against a real release remain unmeasured. |
 | L5 | Measured continuously, regressions caught automatically, capacity and cost planned | Not met. The revised release workflow logs an advisory performance run in Docker after the tests. The README requires a passing solo measurement on the release candidate before publishing. |
@@ -355,9 +365,27 @@ The solo `go run ./internal/performance` run started after the other checks fini
 | G7 · B16 · Native Windows managed clients | Managed client install, update, and launch still need Windows-aware npm invocation, executable validation, and native shims. | Windows managed-client feature round. Use fixture packages in an isolated home to verify native install, `client run`, PATH shim launch, and prior-version preservation on failed update. |
 | G7 · C6 · Launcher start probe | Activation checks executable containment. It still needs a startup check for fresh and reused launchers. | Client-update reliability round. Add a bounded, client-appropriate startup or version probe before activation. Verify that an unusable or wrong-version candidate yields a failed row and leaves the prior shim runnable. |
 
+### Round 20 open gaps
+
+From the fifth expert review (2026-12-10). Rounds 18 and 19 closed U2, U4, U6, U8, and most of the round 17 minors; the rest of U1, U3, U5, U7, and U9 carries into the rows below. The user chose to fix all of these in round 21, together with a CLI output standard modelled on marlo.
+
+| Gap | Open work |
+| --- | --- |
+| W1 · Endpoint display | Short opaque path segments that a relay uses as credentials reach `config show`, `diff`, and schema output; loopback HTTP schema sources accept path credentials. Decision: show only known API path words, mask the rest |
+| W2 · Credential TOML mode | Grok `config.toml` (API key) and Codex `config.toml` (credential endpoint) keep 0644; byte-identical credential files skip mode repair |
+| W3 · First-switch durability | A new `applied/<client>` directory entry is not synced before the first live write |
+| W4 · Terminal query write | The query write blocks before the deadline starts; typed input during the probe is consumed |
+| W5 · Wrapper staging | Refresh stages temporary files inside `npm-bin`; an interrupted refresh blocks every managed launch |
+| W6 · Node engine | Install and activation do not check the Node version a client requires |
+| W7 · Rollback block | The README rollback needs the live binary for `__prepare-rollback`; a broken live binary blocks rollback; `candidate` is overwritten |
+| W8 · Rosetta at latest | An amd64 install already at the latest version never moves to arm64 |
+| W9–W15 · Minor | pre.7 placement indices, `upgrade --json` silent branches, help and message wording, echo restore on SIGINT, wrapper PATH loop, recovery and registry wording, Windows switching and relaunch docs |
+| O1–O8 · Output standard | `docs/cli.md`, display-width rows, aligned records, sentence-case outcomes, cancel exits 0, `-j`, control-character sanitising, output contract test |
+| Deferred | Distribution gate for the formal release (r22); Rosetta → arm64 on a real upgrade (next pre-release on the Mac); items under Open gaps and the round 17 deferrals |
+
 ### Round 17 open gaps
 
-From the fourth expert review (2026-12-10). Round 16 closed the round 15 gaps S1–S9 and their minors apart from the follow-ups below. The user chose to fix all of these in round 18.
+From the fourth expert review (2026-12-10). Round 16 closed the round 15 gaps S1–S9 and their minors apart from the follow-ups below. The user chose to fix all of these in round 18. Status after round 20: U2, U4, U6, U8 closed; U1, U3, U5, U7, U9 continue as W7, W1, W5, W2, W9.
 
 | Gap | Open work |
 | --- | --- |
@@ -383,11 +411,11 @@ From the fourth expert review (2026-12-10). Round 16 closed the round 15 gaps S1
 
 ## Next round
 
-**r18 · Round 17 review findings.**
+**r21 · Round 20 review findings and output standard.**
 
-- Fix U1–U9 and the minors, ship a pre-release, repeat the host checks they touch, and rerun the review.
+- Fix W1–W15 and O1–O8, ship a pre-release, repeat the host checks they touch (including the Rosetta → arm64 move on the Mac), and rerun the review.
 
-**r19 · First formal release.**
+**r22 · First formal release.**
 
 - Squash-merge to `main` and publish the first formal release. Record the hosted Latest marking, both package jobs, and the public bootstrap from the default branch. Use native PowerShell, Homebrew, and Scoop for the platform walkthroughs.
 - Track B1 and A20 in the operations follow-ups, B16 in the Windows managed-client feature round, and C6 in the client-update reliability round. G5 remains a user decision.
@@ -425,5 +453,8 @@ From the fourth expert review (2026-12-10). Round 16 closed the round 15 gaps S1
 | 2026-12-10 | r15-host-l2 | Published `0.1.0-pre.6` on the author's Linux and macOS machines | Linux self-update, host checks, and timer; macOS fresh install and restart drill. Reliability rises to L2 and the product to L2. The third review found S1–S9 for round 16. |
 | 2026-12-10 | r16-review-fixes | Plan dated 2026-12-10, status done | Fixed the third review's findings S1–S9 and its minors; one validation revision (URL paths kept with secret-like segments masked, lossless JSON keys, bounded reinstall copies). Docker gates passed with 76 targets. Published as `0.1.0-pre.7`. |
 | 2026-12-10 | r17-host-l2 | Published `0.1.0-pre.7` on the author's Linux machine | Self-update in 23 s, phase timings, inactive version removal, endpoint display, a changed-content switch, modes, launch paths, and the host timer. All dimensions stay L2. The fourth review found U1–U9 for round 18. |
+| 2026-12-10 | r18-review-fixes | Plan dated 2026-12-10, status done | Fixed U1–U9 and the minors. Docker gates passed; both timer modes 77 of 77. Published as `0.1.0-pre.8`. |
+| 2026-12-10 | r19-launch-query-fix | Plan dated 2026-12-10, status done | Fixed a macOS hang before every interactive launch (terminal query read on a shared descriptor) and the Rosetta architecture choice in the installer and updater. Docker gates passed. Published as `0.1.0-pre.9`. |
+| 2026-12-10 | r20-host-l2 | Published `0.1.0-pre.9` on the author's Linux machine; launch confirmed on macOS | Self-update pre.7 → pre.8 → pre.9, launch paths, endpoint display, credential mode round trip, and the host timer (77 of 77). All dimensions stay L2. The fifth review found W1–W15 for round 21, with the output standard. |
 
 Conclusions through round 9 follow the earlier scorecard and plan summaries. Round 10 follows its host and Docker evidence. Round 11 follows its offline Docker evidence and review dispositions.
