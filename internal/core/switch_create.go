@@ -268,9 +268,15 @@ func writeSwitchFiles(home, destDir string, files map[string][]byte) error {
 		return err
 	}
 	for name, data := range files {
-		if err := writePrivateFile(filepath.Join(tmp, name), data); err != nil {
+		if err := replaceFileAtomic(filepath.Join(tmp, name), data, 0o600); err != nil {
 			return err
 		}
 	}
-	return os.Rename(tmp, destDir)
+	if err := syncSwitchDirChain(home, tmp); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp, destDir); err != nil {
+		return err
+	}
+	return syncSwitchParent(destDir)
 }

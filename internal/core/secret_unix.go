@@ -20,7 +20,7 @@ func readHiddenFile(file *os.File) (string, error) {
 	fd := int(file.Fd())
 	saved, err := getTermios(fd)
 	if err != nil {
-		return readPlainLine(file)
+		return "", err
 	}
 	hidden := *saved
 	hidden.Lflag &^= syscall.ECHO

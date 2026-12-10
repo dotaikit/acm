@@ -9,7 +9,6 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
-	"path/filepath"
 	"slices"
 	"strings"
 
@@ -222,7 +221,7 @@ func runClientRun(_, stderr io.Writer, options Options, call *parsed) int {
 		}
 		return 0
 	}
-	env = core.PrependPath(env, filepath.Join(home, ".acm", "libexec"))
+	env = core.PrependPath(env, core.NpmWrapperDir(home))
 	if extra := core.ManagedClientEnv(id, nil); len(extra) > 0 {
 		env = append(env, extra...)
 	}
@@ -410,7 +409,7 @@ func runConfigStatus(stdout, stderr io.Writer, options Options, call *parsed) in
 		statuses = []core.SwitchStatus{status}
 	}
 	code = busyCode(client, statuses)
-	if client != "" && statuses[0].State == core.StateProblem {
+	if client != "" && (statuses[0].State == core.StateProblem || statuses[0].State == core.StateMissingConfig) {
 		code = 1
 	}
 	if call.boolFlag("json") {
@@ -481,12 +480,7 @@ func runConfigCreate(stdout, stderr io.Writer, options Options, call *parsed) in
 	if code != 0 {
 		return code
 	}
-	var fields createFields
-	fields.description, fields.provided.description = call.flag("description")
-	fields.endpoint, fields.provided.endpoint = call.flag("endpoint")
-	fields.model, fields.provided.model = call.flag("model")
-	fields.keyStdin = call.boolFlag("api-key-stdin")
-	return createConfig(home, call.arg(0), call.arg(1), fields, call.node, stdout, stderr, options)
+	return createConfig(home, call, stdout, stderr, options)
 }
 
 func runConfigImport(stdout, stderr io.Writer, options Options, call *parsed) int {
@@ -516,7 +510,9 @@ func runConfigEdit(stdout, stderr io.Writer, options Options, call *parsed) int 
 	if value, ok := call.flag("description"); ok {
 		edit.Description = &value
 	}
-	if value, ok := call.flag("endpoint"); ok {
+	if value, ok, code := readEndpoint(options, stderr, call); code != 0 {
+		return code
+	} else if ok {
 		edit.Endpoint = &value
 	}
 	if value, ok := call.flag("model"); ok {
@@ -524,7 +520,7 @@ func runConfigEdit(stdout, stderr io.Writer, options Options, call *parsed) int 
 	}
 	readKey := call.boolFlag("api-key-stdin")
 	if edit.Description == nil && edit.Endpoint == nil && edit.Model == nil && !readKey {
-		writeUsageError(stderr, call.node, "nothing to change: give --description, --endpoint, --model, or --api-key-stdin")
+		writeUsageError(stderr, call.node, "nothing to change: give --description, --endpoint, --endpoint-stdin, --endpoint-file, --model, or --api-key-stdin")
 		return 2
 	}
 	return editConfig(home, call.arg(0), call.arg(1), edit, readKey, useChoice{}.fromCall(call), stdout, stderr, options)

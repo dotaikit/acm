@@ -131,12 +131,17 @@ func TestPowerShellWritableAncestorWarningContract(t *testing.T) {
 		"::ContainerInherit",
 		"return $Parent",
 		"$Origin = Find-InheritedGrantOrigin $Directory $Rule $Write $ACLCache",
+		"Get-Item -LiteralPath $Directory -Force -ErrorAction Stop",
+		"} catch [System.Management.Automation.ItemNotFoundException] {\n            continue\n        } catch {\n            Write-Warning",
 		"$Quoted = $Origin.Replace",
 		"icacls '$Quoted' /remove:g '*$Trustee'",
 	} {
 		if !strings.Contains(helpers, statement) {
 			t.Errorf("ACL audit lacks %q", statement)
 		}
+	}
+	if strings.Contains(helpers, "[IO.Directory]::Exists($Directory)") {
+		t.Fatal("the ancestor audit must distinguish a missing directory from an access failure")
 	}
 	if strings.Contains(helpers, "chmod") || !strings.Contains(installer, "Warn-WritableAncestors $InstallDir") {
 		t.Fatal("the installer must invoke the audit with Windows permission guidance")

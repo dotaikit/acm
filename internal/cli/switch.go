@@ -3,6 +3,7 @@ package cli
 import (
 	"fmt"
 	"io"
+	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -29,31 +30,23 @@ func (choice useChoice) fromCall(call *parsed) useChoice {
 	return choice
 }
 
-// createFields holds the create flags and which of them were given.
-type createFields struct {
-	description string
-	endpoint    string
-	model       string
-	provided    createProvided
-	keyStdin    bool
-}
-
 type createProvided struct {
 	description bool
 	endpoint    bool
 	model       bool
 }
 
-func createConfig(home, client, name string, fields createFields, node *cmdNode, stdout, stderr io.Writer, options Options) int {
+func createConfig(home string, call *parsed, stdout, stderr io.Writer, options Options) int {
+	client, name := call.arg(0), call.arg(1)
 	if code := requireInstalledClient(home, client, stderr); code != 0 {
 		return code
 	}
 	interactive := canPrompt(options, stderr)
 	if name == "" && !interactive {
-		writeUsageError(stderr, node, "missing <name>")
+		writeUsageError(stderr, call.node, "missing <name>")
 		return 2
 	}
-	if !fields.keyStdin && !interactive {
+	if !call.boolFlag("api-key-stdin") && !interactive {
 		return needAnswer(stderr, "the API key needs an answer", "--api-key-stdin")
 	}
 	if name == "" {
@@ -71,10 +64,15 @@ func createConfig(home, client, name string, fields createFields, node *cmdNode,
 			return 2
 		}
 	}
-	description, endpoint, model := fields.description, fields.endpoint, fields.model
+	endpoint, providedEndpoint, code := readEndpoint(options, stderr, call)
+	if code != 0 {
+		return code
+	}
+	description, providedDescription := call.flag("description")
+	model, providedModel := call.flag("model")
 	if interactive {
-		var code int
-		description, endpoint, model, code = promptCreateFields(client, description, endpoint, model, fields.provided, options, stderr)
+		provided := createProvided{description: providedDescription, endpoint: providedEndpoint, model: providedModel}
+		description, endpoint, model, code = promptCreateFields(client, description, endpoint, model, provided, options, stderr)
 		if code != 0 {
 			return code
 		}
@@ -106,6 +104,48 @@ func readAPIKey(options Options, stderr io.Writer, interactive bool) (string, in
 		return "", 1
 	}
 	return key, 0
+}
+
+const maxEndpointBytes = 64 << 10
+
+func readEndpoint(options Options, stderr io.Writer, call *parsed) (string, bool, int) {
+	var endpoint string
+	var err error
+	if path, ok := call.flag("endpoint-file"); ok {
+		file, openErr := os.Open(path)
+		if openErr != nil {
+			return "", true, printCLIError(stderr, openErr)
+		}
+		defer file.Close()
+		var data []byte
+		data, err = io.ReadAll(io.LimitReader(file, maxEndpointBytes+3))
+		endpoint = strings.TrimSuffix(strings.TrimSuffix(string(data), "\n"), "\r")
+	} else if call.boolFlag("endpoint-stdin") {
+		endpoint, err = readEndpointLine(options.Stdin, stderr, canPrompt(options, stderr))
+	} else {
+		value, ok := call.flag("endpoint")
+		return value, ok, 0
+	}
+	if err != nil || len(endpoint) > maxEndpointBytes || strings.ContainsAny(endpoint, "\r\n\x00") {
+		fmt.Fprintln(stderr, formatErrorLine("could not read the endpoint. Nothing was changed. Give the endpoint on one line (up to 64 KiB)"))
+		return "", true, 1
+	}
+	return strings.TrimSpace(endpoint), true, 0
+}
+
+func readEndpointLine(input io.Reader, stderr io.Writer, prompt bool) (string, error) {
+	if prompt {
+		fmt.Fprint(stderr, "endpoint: ")
+		defer fmt.Fprintln(stderr)
+	}
+	if file, ok := input.(*os.File); ok && isTerminalFile(file) {
+		if !core.SecretInputHidden(file) {
+			return "", fmt.Errorf("could not disable terminal echo")
+		}
+		return core.ReadSecretLine(file)
+	}
+	// Leave the next line available for --api-key-stdin or another prompt.
+	return readPromptLine(io.LimitReader(input, maxEndpointBytes+2))
 }
 
 func editConfig(home, client, name string, edit core.SwitchEdit, readKey bool, choice useChoice, stdout, stderr io.Writer, options Options) int {
@@ -174,7 +214,7 @@ func promptCreateFields(client, description, endpoint, model string, provided cr
 		description, err = promptCreateLine(options.Stdin, stderr, "description: ")
 	}
 	if err == nil && askEndpoint {
-		endpoint, err = promptCreateLine(options.Stdin, stderr, "endpoint: ")
+		endpoint, err = readEndpointLine(options.Stdin, stderr, true)
 	}
 	if err == nil && askModel {
 		model, err = promptCreateLine(options.Stdin, stderr, "model: ")

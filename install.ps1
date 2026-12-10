@@ -360,13 +360,15 @@ function Warn-WritableAncestors($Path) {
     $ACLCache = @{}
     $Reported = @{}
     foreach ($Directory in $Parents) {
-        if (-not [IO.Directory]::Exists($Directory)) { continue }
         try {
-            $Item = Get-Item -LiteralPath $Directory -ErrorAction Stop
+            $Item = Get-Item -LiteralPath $Directory -Force -ErrorAction Stop
+        } catch [System.Management.Automation.ItemNotFoundException] {
+            continue
         } catch {
             Write-Warning "Could not inspect '$Directory'. Review its permissions with icacls."
             continue
         }
+        if (-not $Item.PSIsContainer) { continue }
         if ($Item.Attributes -band [IO.FileAttributes]::ReparsePoint) { break }
         $Rules = Read-AncestorAccessRules $Directory $ACLCache
         $Writable = @($Rules | Where-Object {

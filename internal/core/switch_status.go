@@ -15,6 +15,8 @@ const (
 	StateCurrent SwitchState = "current"
 	// StateUnknown: saved configs exist, but no record says which is current.
 	StateUnknown SwitchState = "unknown"
+	// StateMissingConfig: the applied record names a missing saved directory.
+	StateMissingConfig SwitchState = "missing config"
 	// StateNotImported: no config is saved for the client.
 	StateNotImported SwitchState = "not imported"
 	// StateNotConfigured: configs exist, but the live files are missing.
@@ -66,6 +68,8 @@ func (s SwitchStatus) Word() string {
 		return s.Name
 	case StateProblem:
 		return "error: " + s.Problem
+	case StateMissingConfig:
+		return s.Problem
 	default:
 		return string(s.State)
 	}
@@ -158,6 +162,13 @@ func switchStatus(home string, spec switchClientSpec) (SwitchStatus, error) {
 	if err := stackEnter(home, spec); err != nil {
 		return status, err
 	}
+	name := stackCurrentName(home, spec.id)
+	if name != "" && !stackConfigExists(home, spec, name) {
+		status.State = StateMissingConfig
+		status.Name = name
+		status.Problem = "saved config " + name + " is missing. Restore it or run 'acm config use " + spec.id + " <name>' to switch to another saved config."
+		return status, nil
+	}
 	missing, err := switchLiveMissing(home, spec)
 	if err != nil {
 		return status, err
@@ -182,10 +193,8 @@ func switchStatus(home string, spec switchClientSpec) (SwitchStatus, error) {
 			return status, err
 		}
 	}
-	if name := stackCurrentName(home, spec.id); name != "" {
-		if _, ok := findSwitchConfig(home, spec, name); ok {
-			return stackStatus(home, spec, name)
-		}
+	if name != "" {
+		return stackStatus(home, spec, name)
 	}
 	if stackIsDetached(home, spec.id) {
 		status.State = StateDetached

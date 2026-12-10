@@ -133,9 +133,12 @@ func runUpgradeCommand(stdout, stderr io.Writer, options Options, call *parsed) 
 		timings[phase] = float64(elapsed) / float64(time.Millisecond)
 	}
 	writeUpgradeJSON := func(output upgradeJSON) int {
-		output.Timings = make(map[string]float64, len(phases))
-		for _, phase := range phases {
-			output.Timings[phase] = timings[phase]
+		output.Timings = timings
+		if output.Error == "" {
+			output.Timings = make(map[string]float64, len(phases))
+			for _, phase := range phases {
+				output.Timings[phase] = timings[phase]
+			}
 		}
 		return writeJSON(stdout, output)
 	}
@@ -163,6 +166,20 @@ func runUpgradeCommand(stdout, stderr io.Writer, options Options, call *parsed) 
 	if pre {
 		channel = "pre"
 	}
+	failed := func(err error, result core.UpgradeResult) int {
+		if asJSON {
+			output := upgradeToJSON(result, "failed")
+			if output.Current == "" {
+				output.Current = core.Version
+			}
+			if output.Channel == "" {
+				output.Channel = channel
+			}
+			output.Error = publicErrorText(err)
+			writeUpgradeJSON(output)
+		}
+		return upgradeFailed(report, err, checkOnly, pre)
+	}
 	reportRecovery := func(err error) bool {
 		var recovery *core.UpgradeRecoveryError
 		if !errors.As(err, &recovery) {
@@ -170,7 +187,7 @@ func runUpgradeCommand(stdout, stderr io.Writer, options Options, call *parsed) 
 		}
 		report(formatErrorLine(recovery.Error()))
 		if asJSON {
-			writeUpgradeJSON(upgradeJSON{Current: core.Version, Channel: channel, Status: "recovery pending", Recovery: recovery.Path})
+			writeUpgradeJSON(upgradeJSON{Current: core.Version, Channel: channel, Status: "recovery pending", Recovery: recovery.Path, Error: publicErrorText(err)})
 		}
 		return true
 	}
@@ -178,12 +195,12 @@ func runUpgradeCommand(stdout, stderr io.Writer, options Options, call *parsed) 
 		if reportRecovery(recoveryErr) {
 			return 1
 		}
-		return upgradeFailed(report, recoveryErr, checkOnly, pre)
+		return failed(recoveryErr, core.UpgradeResult{})
 	}
 	if !pre {
 		saved, err := core.ReadUpdateChannel(homeDir(options))
 		if err != nil {
-			return upgradeFailed(report, err, checkOnly, false)
+			return failed(err, core.UpgradeResult{})
 		}
 		channel = saved
 		if channel == "" {
@@ -217,7 +234,7 @@ func runUpgradeCommand(stdout, stderr io.Writer, options Options, call *parsed) 
 		if reportRecovery(err) {
 			return 1
 		}
-		return upgradeFailed(report, err, checkOnly, pre)
+		return failed(err, check)
 	}
 	goos := upgradeOptions.GOOS
 	if goos == "" {
@@ -238,10 +255,12 @@ func runUpgradeCommand(stdout, stderr io.Writer, options Options, call *parsed) 
 		if !checkOnly && check.AlreadyLatest {
 			if home := homeDir(options); home != "" {
 				start := time.Now()
-				reportPackageRepairs(home, diagnostics)
 				if _, err := core.RefreshShims(home); err != nil {
 					exitCode = printCLIError(diagnostics, err)
 				}
+				ctx, cancel := context.WithTimeout(context.Background(), packageAuditBudget)
+				reportPackageRepairs(ctx, home, diagnostics)
+				cancel()
 				recordPhase("post_upgrade", time.Since(start))
 			}
 		}
@@ -296,7 +315,10 @@ func runUpgradeCommand(stdout, stderr io.Writer, options Options, call *parsed) 
 			fmt.Fprintln(stderr, "acm: hint: this acm is installed by a package manager; run the upgrade command above.")
 			return 0
 		}
-		return upgradeFailed(report, err, false, pre)
+		if result.CurrentVersion == "" {
+			result = check
+		}
+		return failed(err, result)
 	}
 	exitCode := 0
 	if err != nil {
@@ -310,6 +332,9 @@ func runUpgradeCommand(stdout, stderr io.Writer, options Options, call *parsed) 
 			shims = "failed"
 			exitCode = 1
 		}
+		if options.Upgrade.RefreshShims == nil {
+			auditPackagesAfterUpgrade(result.Executable, diagnostics, options)
+		}
 		recordPhase("post_upgrade", time.Since(start))
 	}
 	if asJSON {
@@ -319,6 +344,9 @@ func runUpgradeCommand(stdout, stderr io.Writer, options Options, call *parsed) 
 		}
 		output := upgradeToJSON(result, state)
 		output.Shims = shims
+		if err != nil {
+			output.Error = publicErrorText(err)
+		}
 		return max(exitCode, writeUpgradeJSON(output))
 	}
 	if result.Updated {
@@ -335,11 +363,7 @@ func refreshShimsAfterUpgrade(executable string, stderr io.Writer, options Optio
 		refresh = func(executable string) error {
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 			defer cancel()
-			command := exec.CommandContext(ctx, executable, "__refresh-shims")
-			if options.Home != "" {
-				command.Env = append(os.Environ(), "HOME="+options.Home)
-			}
-			command.Stdout = io.Discard
+			command := upgradeHandoff(ctx, executable, "__refresh-shims", options)
 			command.Stderr = stderr
 			return command.Run()
 		}
@@ -351,6 +375,29 @@ func refreshShimsAfterUpgrade(executable string, stderr io.Writer, options Optio
 	return true
 }
 
+const packageAuditBudget = 3 * time.Second
+
+func upgradeHandoff(ctx context.Context, executable, action string, options Options) *exec.Cmd {
+	command := exec.CommandContext(ctx, executable, action)
+	if options.Home != "" {
+		command.Env = append(os.Environ(), "HOME="+options.Home)
+	}
+	return command
+}
+
+func auditPackagesAfterUpgrade(executable string, stderr io.Writer, options Options) {
+	ctx, cancel := context.WithTimeout(context.Background(), packageAuditBudget+time.Second)
+	defer cancel()
+	command := upgradeHandoff(ctx, executable, "__audit-client-packages", options)
+	var output strings.Builder
+	command.Stderr = &output
+	command.WaitDelay = 100 * time.Millisecond
+	if err := command.Run(); err != nil {
+		fmt.Fprintln(&output, "acm: warning: could not finish checking managed packages. Run 'acm upgrade' again to retry the package audit.")
+	}
+	io.WriteString(stderr, output.String())
+}
+
 // runRefreshShims is 'acm __refresh-shims', run by 'acm upgrade' with the new
 // binary.
 func runRefreshShims(_, stderr io.Writer, options Options, _ *parsed) int {
@@ -358,15 +405,36 @@ func runRefreshShims(_, stderr io.Writer, options Options, _ *parsed) int {
 	if code != 0 {
 		return code
 	}
-	reportPackageRepairs(home, stderr)
 	if _, err := core.RefreshShims(home); err != nil {
 		return printCLIError(stderr, err)
 	}
 	return 0
 }
 
-func reportPackageRepairs(home string, stderr io.Writer) {
-	warnings, err := core.RepairClientPackages(home)
+func runPrepareRollback(_, stderr io.Writer, options Options, _ *parsed) int {
+	home, code := needHome(options, stderr)
+	if code != 0 {
+		return code
+	}
+	if err := core.PrepareClientRollback(home); err != nil {
+		return printCLIError(stderr, err)
+	}
+	return 0
+}
+
+func runAuditClientPackages(_, stderr io.Writer, options Options, _ *parsed) int {
+	home, code := needHome(options, stderr)
+	if code != 0 {
+		return code
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), packageAuditBudget)
+	defer cancel()
+	reportPackageRepairs(ctx, home, stderr)
+	return 0
+}
+
+func reportPackageRepairs(ctx context.Context, home string, stderr io.Writer) {
+	warnings, err := core.RepairClientPackages(ctx, home)
 	for _, warning := range warnings {
 		fmt.Fprintln(stderr, "acm: warning: "+core.RedactURLs(warning))
 	}

@@ -9,7 +9,7 @@ import (
 
 const urlScheme = "[A-Za-z][A-Za-z0-9+.-]*://"
 
-var urlInOutput = regexp.MustCompile(urlScheme + "[^\\s\"<>\\\\`{}]+")
+var urlInOutput = regexp.MustCompile(urlScheme + "[^\\s\"<>\\\\`]+")
 var adjacentURL = regexp.MustCompile("[,;'()\\[\\]]" + urlScheme)
 var urlCredentialPrefix = regexp.MustCompile(`^(?:(?i:sk[-_]|key[-_]|token[-_=:]|gh[opusr]_|github_pat_|xox[baprs]-|bot[0-9]+:)|(?i:token)[A-Z0-9]).`)
 
@@ -86,10 +86,27 @@ func redactURL(text string) string {
 		return "[redacted URL]"
 	}
 	segments := strings.Split(u.EscapedPath(), "/")
+	credentialSlot := false
 	for i, escaped := range segments {
 		segment, _ := url.PathUnescape(escaped)
-		if segment == "[redacted]" || looksLikeURLCredential(segment) {
+		name, _, hasParams := strings.Cut(segment, ";")
+		redact := name == "[redacted]" || looksLikeURLCredential(name)
+		// An escaped slash can also separate a credential slot from its value.
+		for _, part := range strings.Split(name, "/") {
+			redact = redact || credentialSlot
+			switch strings.ToLower(part) {
+			case "token", "key", "api-key", "apikey", "secret", "auth", "password":
+				credentialSlot = true
+			default:
+				if part != "" {
+					credentialSlot = false
+				}
+			}
+		}
+		if redact && name != "" {
 			segments[i] = "[redacted]"
+		} else if hasParams {
+			segments[i] = url.PathEscape(name) + ";[redacted]"
 		}
 	}
 	public := (&url.URL{Scheme: u.Scheme, Host: u.Host}).String() + strings.Join(segments, "/")

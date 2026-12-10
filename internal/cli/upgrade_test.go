@@ -308,6 +308,22 @@ func TestRunUpgradeFailureStagesPreserveBinaryAndRedactURLs(t *testing.T) {
 			if code != 1 || stderr.String() != want {
 				t.Fatal("incorrect exit code or upgrade diagnostic")
 			}
+			stdout.Reset()
+			stderr.Reset()
+			code = RunWithOptions([]string{"upgrade", "--yes", "--json"}, &stdout, &stderr, Options{
+				Home:    home,
+				Upgrade: UpgradeOptions{APIBaseURL: server.URL, GOOS: "linux", GOARCH: "amd64", Executable: path, Client: server.Client()},
+			})
+			var result upgradeJSON
+			if code != 1 || json.Unmarshal(stdout.Bytes(), &result) != nil || result.Status != "failed" ||
+				result.Error != tc.message || result.Timings["release_lookup"] <= 0 {
+				t.Fatalf("JSON failure = %d, %s", code, &stdout)
+			}
+			_, measuredDownload := result.Timings["download"]
+			_, measuredVerification := result.Timings["verification"]
+			if measuredDownload != (tc.stage != "query") || measuredVerification != (tc.stage == "verification") {
+				t.Fatalf("completed phases for %s = %v", tc.stage, result.Timings)
+			}
 			if text := stdout.String() + stderr.String(); strings.Contains(text, canary) || strings.Contains(text, "://") {
 				t.Fatal("upgrade printed URL data")
 			}
@@ -333,16 +349,21 @@ func TestRunUpgradeChannelRepairAndNetworkRetry(t *testing.T) {
 		Home:    home,
 		Upgrade: UpgradeOptions{Client: &http.Client{Transport: failingUpgradeTransport{}}},
 	}
-	if code := RunWithOptions([]string{"upgrade", "--check", "--json"}, &stdout, &stderr, options); code != 1 || stdout.Len() != 0 ||
+	var result upgradeJSON
+	if code := RunWithOptions([]string{"upgrade", "--check", "--json"}, &stdout, &stderr, options); code != 1 ||
+		json.Unmarshal(stdout.Bytes(), &result) != nil || result.Status != "failed" || result.Error != "invalid update channel settings" || len(result.Timings) != 0 ||
 		stderr.String() != "acm: error: invalid update channel settings. Current version kept. Reset the channel with 'acm upgrade channel stable' or 'acm upgrade channel pre'.\n" {
 		t.Fatalf("saved channel error, exit %d, stderr %q", code, stderr.String())
 	}
+	stdout.Reset()
 	stderr.Reset()
 	if code := RunWithOptions([]string{"upgrade", "channel", "pre"}, &stdout, &stderr, options); code != 0 || stderr.Len() != 0 {
 		t.Fatalf("channel repair, exit %d, stderr %q", code, stderr.String())
 	}
 	stdout.Reset()
-	if code := RunWithOptions([]string{"upgrade", "--check", "--pre", "--json"}, &stdout, &stderr, options); code != 1 || stdout.Len() != 0 ||
+	result = upgradeJSON{}
+	if code := RunWithOptions([]string{"upgrade", "--check", "--pre", "--json"}, &stdout, &stderr, options); code != 1 ||
+		json.Unmarshal(stdout.Bytes(), &result) != nil || result.Status != "failed" || result.Channel != "pre" || result.Timings["release_lookup"] <= 0 ||
 		stderr.String() != "acm: error: release query failed: fetch releases: network request failed. Current version kept. Check the network connection, then retry 'acm upgrade --check --pre'.\n" {
 		t.Fatalf("network error, exit %d, stderr %q", code, stderr.String())
 	}

@@ -76,14 +76,22 @@ func measureShims(acm cli, root string) {
 	defer closeServer()
 
 	managed := filepath.Join(acm.home, ".acm", "bin")
-	libexec := filepath.Join(acm.home, ".acm", "libexec")
 	managedPath := managed + ":" + acm.path()
-	clientPath := libexec + ":" + managedPath
 
 	for _, c := range clients {
+		wrapperDir := core.NpmWrapperDir(acm.home)
+		if acm.proxy != nil {
+			// Published older binaries generate shims with the original
+			// libexec PATH entry. Match their layout in --binary mode.
+			shim, err := os.ReadFile(filepath.Join(managed, c.id))
+			must(err)
+			if strings.Contains(string(shim), `export PATH="$managed/libexec:$PATH"`) {
+				wrapperDir = filepath.Dir(wrapperDir)
+			}
+		}
 		direct, err := core.ManagedClientBinary(acm.home, c.id)
 		must(err)
-		managedFixture := shimFixture{id: c.id, entry: "bin", direct: direct, path: managedPath, resolvedPath: clientPath, env: env}
+		managedFixture := shimFixture{id: c.id, entry: "bin", direct: direct, path: managedPath, resolvedPath: wrapperDir + ":" + managedPath, env: env}
 		if c.id == "codex" {
 			probeRegistry(acm, managedFixture, &mode, &requests, &cancelled)
 		}

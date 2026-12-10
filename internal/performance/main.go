@@ -348,6 +348,9 @@ func measurePopulated(acm cli) {
 		})
 		restore()
 		measureSwitch(acm, c, "populated "+c.id+" config use", "config-19", "a")
+		if c.id == "codex" {
+			measureCreate(acm, c, "populated codex create")
+		}
 	}
 }
 
@@ -384,20 +387,28 @@ func measureClient(acm, missing cli, c client) {
 	})
 	restore()
 
-	created := filepath.Join(acm.home, ".acm", "configs", c.id, "created")
-	args := []string{"config", "create", c.id, "created", "--model", "fixture-model", "--api-key-stdin"}
-	measure(c.id+" create", fixtureWriteBudget, func() time.Duration {
-		duration := acm.run(c.id+" create", "fixture-input-created\n", nil, 0, []string{"created " + c.id + "/created"}, args...)
-		verifyAccount(acm, c, "created", false)
-		must(os.RemoveAll(created))
-		return duration
-	})
+	measureCreate(acm, c, c.id+" create")
 	before = treeDigest(missing.home)
 	measure(c.id+" create missing client", fixtureWriteBudget, func() time.Duration {
-		duration := missing.run(c.id+" create missing client", "", nil, 1, []string{"is not installed", "acm client install " + c.id}, args...)
+		duration := missing.run(c.id+" create missing client", "", nil, 1, []string{"is not installed", "acm client install " + c.id}, createFixtureArgs(c)...)
 		if treeDigest(missing.home) != before {
 			panic(c.id + " missing client changed the fixture HOME")
 		}
+		return duration
+	})
+}
+
+func createFixtureArgs(c client) []string {
+	return []string{"config", "create", c.id, "created", "--model", "fixture-model", "--api-key-stdin"}
+}
+
+func measureCreate(acm cli, c client, label string) {
+	created := filepath.Join(acm.home, ".acm", "configs", c.id, "created")
+	args := createFixtureArgs(c)
+	measure(label, fixtureWriteBudget, func() time.Duration {
+		duration := acm.run(label, "fixture-input-created\n", nil, 0, []string{"created " + c.id + "/created"}, args...)
+		verifyAccount(acm, c, "created", false)
+		must(os.RemoveAll(created))
 		return duration
 	})
 }

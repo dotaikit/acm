@@ -718,8 +718,16 @@ func stackPush(home string, spec switchClientSpec, config SwitchConfig, state st
 			projected[path] = data
 		}
 	}
-	if err := os.MkdirAll(liveDir, 0o700); err != nil {
-		return "", err
+	mkdirErr := os.Mkdir(liveDir, 0o700)
+	if mkdirErr != nil && !errors.Is(mkdirErr, os.ErrExist) {
+		return "", mkdirErr
+	}
+	if mkdirErr == nil || state.Name == "" {
+		// Also sync on a first switch retry, when the directory may be
+		// present after a failed attempt to make its creation durable.
+		if err := syncSwitchParent(liveDir); err != nil {
+			return "", err
+		}
 	}
 	snap, err := snapshotSwitchFiles(paths)
 	if err != nil {
@@ -943,6 +951,14 @@ func pendingStackRecovery(client string, err error) error {
 		"The recovery journal was kept", "Fix the cause, then run 'acm config status "+client+"' to finish recovery")
 }
 
+func removalJournalError(client string, err error) error {
+	var syncErr switchSyncError
+	if errors.As(err, &syncErr) {
+		return pendingStackRecovery(client, err)
+	}
+	return err
+}
+
 func readStackJournal(home, client string) (stackJournal, error) {
 	path := filepath.Join(switchAppliedDir(home, client), stackJournalDir+".json")
 	data, err := os.ReadFile(path)
@@ -1138,6 +1154,9 @@ func settleStackJournal(home string, spec switchClientSpec) error {
 	if journal.Remove != "" {
 		return recoverStackRemoval(home, spec, journal)
 	}
+	if err := stackJournalEnvError(home, spec, journal); err != nil {
+		return err
+	}
 	if journal.RenameTo != "" {
 		if err := recoverStackRename(home, spec, journal); err != nil {
 			return pendingStackRecovery(spec.id, err)
@@ -1163,9 +1182,6 @@ func settleStackJournal(home string, spec switchClientSpec) error {
 		// any live bytes. Its name record still needs to be finished.
 		fallthrough
 	case journalReached:
-		if stackJournalEnvError(home, spec, journal) != nil {
-			return unfinishedSwitch(spec.id)
-		}
 		if journal.Next.Name != "" {
 			if _, ok := findSwitchConfig(home, spec, journal.Next.Name); !ok {
 				return unfinishedSwitch(spec.id)
@@ -1214,6 +1230,9 @@ func brokenStackJournal(home string, spec switchClientSpec) (stackJournal, bool,
 	if err != nil {
 		return stackJournal{}, false, err
 	}
+	if err := stackJournalEnvError(home, spec, journal); err != nil {
+		return stackJournal{}, false, err
+	}
 	if journal.Remove != "" {
 		if journal.Inactive {
 			return stackJournal{}, false, nil
@@ -1231,18 +1250,41 @@ func brokenStackJournal(home string, spec switchClientSpec) (stackJournal, bool,
 	if kind == journalSame {
 		return stackJournal{}, false, nil
 	}
-	if kind == journalReached && stackJournalEnvError(home, spec, journal) == nil &&
-		(journal.Next.Name == "" || stackConfigExists(home, spec, journal.Next.Name)) {
+	if kind == journalReached && (journal.Next.Name == "" || stackConfigExists(home, spec, journal.Next.Name)) {
 		return stackJournal{}, false, nil
 	}
 	return journal, true, nil
 }
 
 func stackJournalEnvError(home string, spec switchClientSpec, journal stackJournal) error {
-	if spec.id == "gemini" {
-		path := filepath.Join(home, spec.liveDir, ".env")
-		if data, ok := journal.Files[path]; ok {
-			return validateProjectedEnv(path, []byte(data), journal.Next.customSet())
+	if spec.id != "gemini" {
+		return nil
+	}
+	files, state := journal.Files, journal.Next
+	if journal.Rollback {
+		files = journal.Before
+		if journal.Previous != nil {
+			state = *journal.Previous
+		}
+	}
+	path := filepath.Join(home, spec.liveDir, ".env")
+	custom := state.customSet()
+	if journal.Remove != "" {
+		// Legacy removal journals did not copy custom fields into Next.
+		if applied, err := loadStackState(home, spec.id); err == nil {
+			for _, id := range applied.Custom {
+				custom[id] = true
+			}
+		}
+	}
+	for file, data := range files {
+		if filepath.Clean(file) != path {
+			continue
+		}
+		if err := validateProjectedEnv(path, []byte(data), custom); err != nil {
+			journalPath := filepath.Join(switchAppliedDir(home, spec.id), stackJournalDir+".json")
+			return fail(1, "recovery would publish an unsafe .env: "+err.Error(),
+				"The live files and saved config were kept", "Move "+journalPath+" aside to stop this recovery and keep the live files")
 		}
 	}
 	return nil
@@ -1298,6 +1340,9 @@ func stackRecoverSwitch(home string, spec switchClientSpec, journal stackJournal
 		return "", err
 	}
 	journal.Rollback = true
+	if err := stackJournalEnvError(home, spec, journal); err != nil {
+		return "", err
+	}
 	if err := writeStackJournal(home, spec.id, journal); err != nil {
 		return "", err
 	}
@@ -1308,6 +1353,9 @@ func stackRecoverSwitch(home string, spec switchClientSpec, journal stackJournal
 }
 
 func finishStackRollback(home string, spec switchClientSpec, journal stackJournal) error {
+	if err := stackJournalEnvError(home, spec, journal); err != nil {
+		return err
+	}
 	if err := refuseGrokRunning(home, spec); err != nil {
 		return err
 	}
@@ -1444,7 +1492,7 @@ func stackRemove(home string, spec switchClientSpec, config SwitchConfig, state 
 	if err != nil {
 		return err
 	}
-	journal := stackJournal{Remove: config.Name, Preimage: map[string]string{}, Files: map[string]string{}, KeepLive: state.Adopted, Config: configHash, Backup: backup}
+	journal := stackJournal{Remove: config.Name, Preimage: map[string]string{}, Files: map[string]string{}, KeepLive: state.Adopted, Config: configHash, Backup: backup, Next: stackState{Custom: state.Custom}}
 	var paths []string
 	for _, file := range spec.files {
 		if len(writes[file]) == 0 {
@@ -1482,7 +1530,7 @@ func stackRemove(home string, spec switchClientSpec, config SwitchConfig, state 
 		return err
 	}
 	if err := writeStackJournal(home, spec.id, journal); err != nil {
-		return err
+		return removalJournalError(spec.id, err)
 	}
 	if err := applyStackRemoval(home, spec, journal); err != nil {
 		var syncErr switchSyncError
@@ -1510,6 +1558,9 @@ func stagedStackConfig(dir string) string {
 
 func applyStackRemoval(home string, spec switchClientSpec, journal stackJournal) error {
 	dir := switchConfigDir(home, spec.id, journal.Remove)
+	if err := prepareRemovalBackup(home, journal.Backup); err != nil {
+		return err
+	}
 	if pathIsDir(dir) {
 		if err := makeAcmDir(home, dir); err != nil {
 			return err
@@ -1609,14 +1660,14 @@ func RemovedConfigDir(home, client, name string, at time.Time) string {
 // source means an earlier run already moved it.
 func keepRemovedConfig(home, dir, backup string) error {
 	if _, err := os.Lstat(dir); errors.Is(err, os.ErrNotExist) {
-		return errors.Join(syncSwitchParent(dir), syncSwitchParent(backup))
+		return errors.Join(syncSwitchParent(dir), syncSwitchDirChain(home, filepath.Dir(backup)))
 	} else if err != nil {
 		return err
 	}
 	if err := makeAcmDir(home, dir); err != nil {
 		return err
 	}
-	if err := makeAcmDir(home, filepath.Dir(backup)); err != nil {
+	if err := prepareRemovalBackup(home, backup); err != nil {
 		return err
 	}
 	if err := os.Rename(dir, backup); err != nil {
@@ -1625,7 +1676,21 @@ func keepRemovedConfig(home, dir, backup string) error {
 	return errors.Join(syncSwitchParent(dir), syncSwitchParent(backup))
 }
 
+func prepareRemovalBackup(home, backup string) error {
+	if backup == "" {
+		return nil
+	}
+	parent := filepath.Dir(backup)
+	if err := makeAcmDir(home, parent); err != nil {
+		return err
+	}
+	return syncSwitchDirChain(home, parent)
+}
+
 func recoverStackRemoval(home string, spec switchClientSpec, journal stackJournal) error {
+	if err := stackJournalEnvError(home, spec, journal); err != nil {
+		return err
+	}
 	if ValidateScopedName("config", journal.Remove) != nil {
 		return invalidJournal(home, spec.id, "removal")
 	}
@@ -1643,12 +1708,18 @@ func recoverStackRemoval(home string, spec switchClientSpec, journal stackJourna
 	if err := syncStackFileParents(journal.Files); err != nil {
 		return pendingStackRecovery(spec.id, err)
 	}
-	journal.Files = remaining
-	if len(journal.Files) > 0 {
+	if len(remaining) > 0 {
 		if err := refuseGrokRunning(home, spec); err != nil {
 			return err
 		}
 	}
+	if journal.Backup == "" {
+		journal.Backup = RemovedConfigDir(home, spec.id, journal.Remove, time.Now())
+		if err := writeStackJournal(home, spec.id, journal); err != nil {
+			return pendingStackRecovery(spec.id, err)
+		}
+	}
+	journal.Files = remaining
 	dir := switchConfigDir(home, spec.id, journal.Remove)
 	staged := stagedStackConfig(dir)
 	stagedExists := pathIsDir(staged)
@@ -1674,6 +1745,9 @@ func recoverStackRemoval(home string, spec switchClientSpec, journal stackJourna
 	// only when it matches the journal; otherwise it is a new config and the
 	// journal is stale.
 	if (stagedExists && nameExists) || (nameExists && !sameConfig) || (!stagedExists && !nameExists && !sameConfig) {
+		if err := prepareRemovalBackup(home, journal.Backup); err != nil {
+			return pendingStackRecovery(spec.id, err)
+		}
 		if err := writeRemovalFiles(journal); err != nil {
 			return pendingStackRecovery(spec.id, err)
 		}
@@ -1714,7 +1788,7 @@ func finishInactiveRemoval(home string, spec switchClientSpec, journal stackJour
 		}
 	} else if err != nil {
 		return pendingStackRecovery(spec.id, err)
-	} else if err := errors.Join(syncSwitchParent(dir), syncSwitchParent(journal.Backup)); err != nil {
+	} else if err := errors.Join(syncSwitchParent(dir), syncSwitchDirChain(home, filepath.Dir(journal.Backup))); err != nil {
 		return pendingStackRecovery(spec.id, err)
 	}
 	if err := removeStackJournal(home, spec.id); err != nil {

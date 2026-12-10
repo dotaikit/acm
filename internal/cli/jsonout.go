@@ -69,6 +69,7 @@ type upgradeJSON struct {
 	Shims          string             `json:"shims"`
 	Rollback       string             `json:"rollback"`
 	Recovery       string             `json:"recovery"`
+	Error          string             `json:"error,omitempty"`
 	Timings        map[string]float64 `json:"timings_ms"`
 }
 

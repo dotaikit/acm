@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -68,7 +69,7 @@ func restoreSwitchFiles(files []switchFileSnapshot) error {
 			}
 		} else {
 			mode := file.mode
-			if mode == 0 {
+			if mode == 0 || clientCredentialFile(file.path) {
 				mode = 0o600
 			}
 			err = writeFileAtomic(file.path, file.data, mode)
@@ -95,6 +96,26 @@ func syncSwitchParent(path string) error {
 		return switchSyncError{errors.New("could not sync " + dir + ": " + err.Error())}
 	}
 	return nil
+}
+
+// Sync the directory and each parent entry up to and including home.
+// Replays do this even for existing directories: a previous process may
+// have created an entry and stopped before its parent was synced.
+func syncSwitchDirChain(home, dir string) error {
+	home, dir = filepath.Clean(home), filepath.Clean(dir)
+	rel, err := filepath.Rel(home, dir)
+	if err != nil || !filepath.IsLocal(rel) {
+		return fmt.Errorf("directory %q is outside %q", dir, home)
+	}
+	for {
+		if err := syncSwitchDirectory(dir); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return switchSyncError{fmt.Errorf("could not sync %s: %w", dir, err)}
+		}
+		if dir == home {
+			return nil
+		}
+		dir = filepath.Dir(dir)
+	}
 }
 
 func removeSwitchPath(path string) error {
@@ -158,7 +179,7 @@ func backupLiveSwitchFiles(home, client string, files []string) (string, error) 
 	if stage == "" {
 		return "", nil
 	}
-	if err := syncSwitchParent(filepath.Join(stage, "entry")); err != nil {
+	if err := syncSwitchDirChain(home, stage); err != nil {
 		return "", err
 	}
 	if err := os.Rename(stage, dir); err != nil {
@@ -209,10 +230,6 @@ func stackAbsorbRefresh(home string, spec switchClientSpec) error {
 	if err != nil || state.Name == "" {
 		return nil
 	}
-	config, ok := findSwitchConfig(home, spec, state.Name)
-	if !ok {
-		return nil
-	}
 	changed := false
 	for _, file := range spec.files {
 		if !stackWholeFile(spec.id, file) {
@@ -234,6 +251,10 @@ func stackAbsorbRefresh(home string, spec switchClientSpec) error {
 		liveKeys, _ := jsonObject(live)
 		if missingJSONKeys(seenKeys, liveKeys) {
 			continue
+		}
+		config, ok := findSwitchConfig(home, spec, state.Name)
+		if !ok {
+			return nil
 		}
 		// The record cannot rebuild the refreshed file, so it is copied
 		// to the switch backups before it is written back to the config.
@@ -355,7 +376,13 @@ func backupConfigFile(home, client, name, path string) (string, error) {
 		return "", err
 	}
 	dir := filepath.Join(home, ".acm", "backups", "configs", client, name, time.Now().UTC().Format("20060102T150405.000000000Z"))
-	if err := writeAcmFile(home, filepath.Join(dir, filepath.Base(path)), data, 0o600); err != nil {
+	if err := makeAcmDir(home, dir); err != nil {
+		return "", err
+	}
+	if err := replaceFileAtomic(filepath.Join(dir, filepath.Base(path)), data, 0o600); err != nil {
+		return "", err
+	}
+	if err := syncSwitchDirChain(home, dir); err != nil {
 		return "", err
 	}
 	return dir, nil
@@ -529,10 +556,24 @@ func replaceFileAtomic(path string, data []byte, mode os.FileMode) error {
 // clientFileMode keeps the permissions of a file acm rewrites; a file acm
 // creates is private (0600).
 func clientFileMode(path string) os.FileMode {
+	if clientCredentialFile(path) {
+		return 0o600
+	}
 	if info, err := os.Stat(path); err == nil && info.Mode().IsRegular() {
 		return info.Mode().Perm()
 	}
 	return 0o600
+}
+
+func clientCredentialFile(path string) bool {
+	switch filepath.Base(path) {
+	case "auth.json", ".credentials.json", "credentials.json", ".env", "oauth_creds.json":
+		return true
+	case "settings.json":
+		return filepath.Base(filepath.Dir(path)) == ".claude"
+	default:
+		return false
+	}
 }
 
 func writeClientFile(path string, data []byte) error {

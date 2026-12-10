@@ -214,8 +214,13 @@ func InstallUpgrade(ctx context.Context, options UpgradeOptions, result UpgradeR
 	start = time.Now()
 	expected, err := checksumFor(checksums.Bytes(), result.AssetName)
 	verificationElapsed := time.Since(start)
+	verificationFinished := err != nil
 	if options.PhaseComplete != nil {
-		defer func() { options.PhaseComplete("verification", verificationElapsed) }()
+		defer func() {
+			if verificationFinished {
+				options.PhaseComplete("verification", verificationElapsed)
+			}
+		}()
 	}
 	if err != nil {
 		return UpgradeResult{}, fmt.Errorf("%w: %w", ErrUpgradeVerification, err)
@@ -234,6 +239,7 @@ func InstallUpgrade(ctx context.Context, options UpgradeOptions, result UpgradeR
 		return UpgradeResult{}, fmt.Errorf("%w (archive): %w", ErrUpgradeDownload, err)
 	}
 	cancelDownload()
+	verificationFinished = true
 	start = time.Now()
 	actual := hex.EncodeToString(hash.Sum(nil))
 	if actual != expected {

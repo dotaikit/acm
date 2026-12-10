@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/netip"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -252,8 +253,13 @@ func ValidateSchemaSourceURL(location string) error {
 	if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") {
 		return errors.New("schema source must be a valid HTTP or HTTPS URL")
 	}
-	if u.Scheme == "http" && (u.User != nil || u.RawQuery != "" || u.ForceQuery || strings.Contains(location, "#")) {
-		return errors.New("schema sources with credentials require HTTPS")
+	if u.Scheme == "http" {
+		host := u.Hostname()
+		ip, _ := netip.ParseAddr(host)
+		loopback := strings.EqualFold(strings.TrimSuffix(host, "."), "localhost") || ip.Unmap().IsLoopback()
+		if !loopback || u.User != nil || u.RawQuery != "" || u.ForceQuery || strings.Contains(location, "#") {
+			return errors.New("schema sources require HTTPS except for loopback HTTP without URL credentials")
+		}
 	}
 	return nil
 }

@@ -251,7 +251,13 @@ func SwitchAdd(home, client, name, description, fromDir string) (string, error) 
 	if err := writePrivateFile(filepath.Join(tmp, switchMetaFile), append(meta, '\n')); err != nil {
 		return "", err
 	}
+	if err := syncSwitchDirChain(home, tmp); err != nil {
+		return "", err
+	}
 	if err := os.Rename(tmp, destDir); err != nil {
+		return "", err
+	}
+	if err := syncSwitchParent(destDir); err != nil {
 		return "", err
 	}
 	return fmt.Sprintf("added %s/%s", spec.id, name), nil
@@ -319,7 +325,7 @@ func SwitchRemoveAt(home, client, name string, at time.Time) (string, error) {
 	}
 	journal = stackJournal{Remove: name, Inactive: true, Config: hash, Backup: backup}
 	if err := writeStackJournal(home, spec.id, journal); err != nil {
-		return "", err
+		return "", removalJournalError(spec.id, err)
 	}
 	if err := finishInactiveRemoval(home, spec, journal); err != nil {
 		return "", err
@@ -555,10 +561,7 @@ func listSwitchConfigs(home string, spec switchClientSpec) ([]SwitchConfig, erro
 		if !entry.IsDir() || strings.HasPrefix(entry.Name(), ".") {
 			continue
 		}
-		config := SwitchConfig{Name: entry.Name(), Dir: filepath.Join(dir, entry.Name())}
-		if meta, err := readSwitchMeta(filepath.Join(config.Dir, switchMetaFile)); err == nil {
-			config.Description = RedactURLs(meta.Description)
-		}
+		config := readSwitchConfig(dir, entry.Name())
 		byName[config.Name] = config
 	}
 	var ordered []SwitchConfig
@@ -585,16 +588,25 @@ func listSwitchConfigs(home string, spec switchClientSpec) ([]SwitchConfig, erro
 }
 
 func findSwitchConfig(home string, spec switchClientSpec, name string) (SwitchConfig, bool) {
-	configs, err := listSwitchConfigs(home, spec)
+	dir := switchClientDir(home, spec.id)
+	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return SwitchConfig{}, false
 	}
-	for _, config := range configs {
-		if config.Name == name {
-			return config, true
+	for _, entry := range entries {
+		if entry.Name() == name && entry.IsDir() && !strings.HasPrefix(name, ".") {
+			return readSwitchConfig(dir, name), true
 		}
 	}
 	return SwitchConfig{}, false
+}
+
+func readSwitchConfig(parent, name string) SwitchConfig {
+	config := SwitchConfig{Name: name, Dir: filepath.Join(parent, name)}
+	if meta, err := readSwitchMeta(filepath.Join(config.Dir, switchMetaFile)); err == nil {
+		config.Description = RedactURLs(meta.Description)
+	}
+	return config
 }
 
 func switchLiveMissing(home string, spec switchClientSpec) (bool, error) {

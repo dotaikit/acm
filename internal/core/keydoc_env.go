@@ -148,14 +148,33 @@ func envQuoteCloses(value string) bool {
 func rememberEnvLines(live string, updates map[string]string, positions map[string]envLinePosition) map[string]envLinePosition {
 	lines := envPhysicalLines(live)
 	anchors := make([]string, len(lines))
+	present := map[string]string{}
 	for i, line := range lines {
 		anchors[i] = envAnchor(line)
+		if key, ok := envAssignmentName(line); ok {
+			present[key] = envLineEnding(line)
+		}
 	}
-	for i, line := range lines {
-		if key, ok := envAssignmentName(line); ok && updates[key] == deletedAccountKey {
-			if _, known := positions[key]; !known {
-				positions[key] = envLinePosition{Index: i, Ending: envLineEnding(line), Before: anchors[:i], After: anchors[i+1:]}
-			}
+	var absent []string
+	for key := range positions {
+		if _, ok := present[key]; !ok {
+			absent = append(absent, key)
+		}
+	}
+	// Reconstruct the layout of previously removed lines before recording
+	// the positions of assignments that survived until this switch.
+	sortEnvRestore(absent, positions)
+	for _, key := range absent {
+		index := envRestoreIndex(anchors, positions[key])
+		anchors = append(anchors, "")
+		copy(anchors[index+1:], anchors[index:])
+		anchors[index] = "key:" + key
+	}
+	for i, anchor := range anchors {
+		key, assignment := strings.CutPrefix(anchor, "key:")
+		ending, liveAssignment := present[key]
+		if _, known := positions[key]; assignment && liveAssignment && !known && updates[key] == deletedAccountKey {
+			positions[key] = envLinePosition{Index: i, Ending: ending, Before: anchors[:i], After: anchors[i+1:]}
 		}
 	}
 	return positions
@@ -172,10 +191,10 @@ func envLineDigest(line string) string {
 	return "sha256:" + stackBytesHash([]byte(line))
 }
 
-func envRestoreIndex(lines []string, position envLinePosition) int {
+func envRestoreIndex(layout []string, position envLinePosition) int {
 	// Older records have only the original index.
 	if len(position.Before) == 0 && len(position.After) == 0 {
-		return min(max(position.Index, 0), len(lines))
+		return min(max(position.Index, 0), len(layout))
 	}
 	remembered := map[string]int{}
 	for _, anchors := range [][]string{position.Before, position.After} {
@@ -183,11 +202,8 @@ func envRestoreIndex(lines []string, position envLinePosition) int {
 			remembered[anchor]++
 		}
 	}
-	layout := make([]string, len(lines))
 	current := map[string]int{}
-	for i, line := range lines {
-		anchor := envAnchor(line)
-		layout[i] = anchor
+	for i, anchor := range layout {
 		if _, exists := current[anchor]; exists {
 			current[anchor] = -1
 		} else {
@@ -198,7 +214,7 @@ func envRestoreIndex(lines []string, position envLinePosition) int {
 	// Use an unambiguous line to locate the group, then match its adjacent
 	// context. Repeated lines can preserve spacing within a group.
 	rememberedLines := len(position.Before) + len(position.After)
-	bestIndex, bestDistance, bestIsKey := len(lines), rememberedLines+1, false
+	bestIndex, bestDistance, bestIsKey := len(layout), rememberedLines+1, false
 	consider := func(anchors []string, start, step int) {
 		foundKey, foundLine := false, false
 		for i := start; i >= 0 && i < len(anchors) && !(foundKey && foundLine); i -= step {
@@ -307,13 +323,7 @@ func projectEnvLines(live []byte, updates map[string]string, positions map[strin
 	if len(restore) == 0 {
 		return renderEnvDoc(live, writes, deletes)
 	}
-	sort.Slice(restore, func(i, j int) bool {
-		left, right := positions[restore[i]], positions[restore[j]]
-		if left.Index == right.Index {
-			return restore[i] < restore[j]
-		}
-		return left.Index < right.Index
-	})
+	sortEnvRestore(restore, positions)
 	// Place returning lines against the surviving layout before adding new keys.
 	added := map[string]string{}
 	for key, value := range writes {
@@ -323,9 +333,13 @@ func projectEnvLines(live []byte, updates map[string]string, positions map[strin
 		}
 	}
 	lines := envPhysicalLines(string(renderEnvDoc(live, writes, deletes)))
+	layout := make([]string, len(lines))
+	for i, line := range lines {
+		layout[i] = envAnchor(line)
+	}
 	for _, key := range restore {
 		position := positions[key]
-		index := envRestoreIndex(lines, position)
+		index := envRestoreIndex(layout, position)
 		ending := position.Ending
 		if ending == "" {
 			// The assignment was the final line. Keep it unterminated.
@@ -342,6 +356,19 @@ func projectEnvLines(live []byte, updates map[string]string, positions map[strin
 		lines = append(lines, "")
 		copy(lines[index+1:], lines[index:])
 		lines[index] = updates[key] + ending
+		layout = append(layout, "")
+		copy(layout[index+1:], layout[index:])
+		layout[index] = "key:" + key
 	}
 	return renderEnvDoc([]byte(strings.Join(lines, "")), added, nil)
+}
+
+func sortEnvRestore(keys []string, positions map[string]envLinePosition) {
+	sort.Slice(keys, func(i, j int) bool {
+		left, right := positions[keys[i]], positions[keys[j]]
+		if left.Index == right.Index {
+			return keys[i] < keys[j]
+		}
+		return left.Index < right.Index
+	})
 }

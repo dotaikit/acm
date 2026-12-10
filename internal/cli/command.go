@@ -215,7 +215,9 @@ func buildCommands() *cmdNode {
 	yes := flagSpec{name: "yes", alias: "y", help: "Answer yes to the confirmation."}
 	jsonFlag := flagSpec{name: "json", help: "Print the result as JSON."}
 	description := flagSpec{name: "description", value: "text", help: "Set the config description."}
-	endpoint := flagSpec{name: "endpoint", value: "url", help: "Set the API endpoint."}
+	endpoint := flagSpec{name: "endpoint", value: "url", help: "Set the API endpoint.", conflicts: []string{"endpoint-stdin", "endpoint-file"}}
+	endpointStdin := flagSpec{name: "endpoint-stdin", help: "Read the API endpoint from one line of standard input."}
+	endpointFile := flagSpec{name: "endpoint-file", value: "path", help: "Read the API endpoint from a file containing one line."}
 	model := flagSpec{name: "model", value: "name", help: "Set the model."}
 	apiKey := flagSpec{name: "api-key-stdin", help: "Read the API key from standard input."}
 	keep := flagSpec{name: "keep-live", help: "Keep live values that differ from the config.", conflicts: []string{"take-config"}}
@@ -295,9 +297,9 @@ func buildCommands() *cmdNode {
 					{name: "status", summary: "Show the current config.", note: "Finishes any pending recovery before reporting the state. A named client in the busy or error state exits 1. Listing all clients includes those states and exits 0.", positionals: []posSpec{optionalClient}, flags: []flagSpec{jsonFlag}, run: runConfigStatus, example: "acm config status codex"},
 					{name: "use", summary: "Overlay a saved config on the live files.", usage: "acm config use <client> [name] [--save | --discard] [--keep-live | --take-config]", positionals: []posSpec{clientPos, {name: "name"}}, flags: []flagSpec{save, discard, keep, take}, run: runConfigUse, example: "acm config use codex work"},
 					{name: "show", summary: "Show a saved config.", positionals: []posSpec{clientPos, namePos}, flags: []flagSpec{jsonFlag}, run: runConfigShow, example: "acm config show codex work"},
-					{name: "create", summary: "Create a config from an API key.", positionals: []posSpec{clientPos, {name: "name"}}, flags: []flagSpec{description, endpoint, model, apiKey}, run: runConfigCreate, example: "acm config create codex work --model demo"},
+					{name: "create", summary: "Create a config from an API key.", positionals: []posSpec{clientPos, {name: "name"}}, flags: []flagSpec{description, endpoint, endpointStdin, endpointFile, model, apiKey}, run: runConfigCreate, example: "acm config create codex work --model demo"},
 					{name: "import", summary: "Import a config from the live files or a directory.", positionals: []posSpec{clientPos, namePos}, flags: []flagSpec{description, {name: "from", value: "dir", help: "Import from this directory instead of the live files."}}, run: runConfigImport, example: "acm config import codex work"},
-					{name: "edit", summary: "Change a saved config.", usage: "acm config edit <client> <name> [--description <text>] [--endpoint <url>] [--model <name>] [--api-key-stdin] [--keep-live | --take-config]", positionals: []posSpec{clientPos, namePos}, flags: []flagSpec{description, endpoint, model, apiKey, keep, take}, run: runConfigEdit, example: "acm config edit codex work --description desk"},
+					{name: "edit", summary: "Change a saved config.", usage: "acm config edit <client> <name> [--description <text>] [--endpoint <url> | --endpoint-stdin | --endpoint-file <path>] [--model <name>] [--api-key-stdin] [--keep-live | --take-config]", positionals: []posSpec{clientPos, namePos}, flags: []flagSpec{description, endpoint, endpointStdin, endpointFile, model, apiKey, keep, take}, run: runConfigEdit, example: "acm config edit codex work --description desk"},
 					{name: "rename", summary: "Rename a saved config.", positionals: []posSpec{clientPos, {name: "old", required: true}, {name: "new", required: true}}, run: runConfigRename, example: "acm config rename codex work desk"},
 					{name: "remove", summary: "Remove a saved config.", positionals: []posSpec{clientPos, namePos}, flags: []flagSpec{yes}, run: runConfigRemove, example: "acm config remove codex work"},
 					{name: "diff", summary: "Show unsaved changes.", note: "--json writes one object to stdout, including an error field on failure. Exit 0 means the diff was read, even if there are changes. Exit 1 means a read failed or the named client is busy or has no current config. In a listing of all clients, busy clients are marked and clients with no current config are skipped. Invalid arguments exit 2.", positionals: []posSpec{optionalClient}, flags: []flagSpec{jsonFlag}, run: runConfigDiff, example: "acm config diff codex"},
@@ -341,6 +343,8 @@ func buildCommands() *cmdNode {
 			{name: "__npm-guard", summary: "Exit status for the npm wrapper.", hidden: true, passthrough: true, run: runClientNpmUpgrade, example: "acm __npm-guard -- install"},
 			{name: "__refresh-notice", summary: "Refresh a client update notice.", hidden: true, positionals: []posSpec{clientPos}, run: runClientRefreshNotice, example: "acm __refresh-notice codex"},
 			{name: "__refresh-shims", summary: "Rewrite the client shims.", hidden: true, run: runRefreshShims, example: "acm __refresh-shims"},
+			{name: "__audit-client-packages", summary: "Check managed client packages.", hidden: true, run: runAuditClientPackages},
+			{name: "__prepare-rollback", summary: "Prepare managed client selectors for binary rollback.", hidden: true, run: runPrepareRollback},
 			{name: "__install-lock", summary: "Take the install lock on the inherited descriptor.", hidden: true, run: runInstallLock, example: "acm __install-lock"},
 			{name: "__complete", summary: "Print suggestions for the shell.", hidden: true, rawArgs: true, run: runComplete},
 		},

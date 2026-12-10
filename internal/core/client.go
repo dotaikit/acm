@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strings"
 	"time"
 )
@@ -397,7 +398,10 @@ func ClientEnvLine(home string) string {
 
 var managedVersionPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._+-]*(~[0-9]+)?$`)
 
-const reinstallTargetSeparator = "~"
+// The underscore is outside SemVer, and older acm launchers accept it in
+// directory names. Keep reading selectors written by pre.7.
+const reinstallTargetSeparator = "._acm-"
+const legacyReinstallTargetSeparator = "~"
 
 func safeManagedVersionDir(version string) bool {
 	name := strings.ToLower(version)
@@ -406,7 +410,10 @@ func safeManagedVersionDir(version string) bool {
 }
 
 func managedVersionFromTarget(target string) string {
-	version, _, _ := strings.Cut(target, reinstallTargetSeparator)
+	version, _, _ := strings.Cut(target, legacyReinstallTargetSeparator)
+	if base, generation, found := strings.Cut(version, reinstallTargetSeparator); found && generation != "" && numericIdentifier(generation) {
+		version = base
+	}
 	return version
 }
 
@@ -420,13 +427,20 @@ func managedInstallTarget(home, id, version, current string) (string, error) {
 	}
 	// ReadDir sorts by name. The last published generation is preferred
 	// over the original directory when selecting an inactive version.
+	legacy := version
 	for i := len(entries) - 1; i >= 0; i-- {
 		entry := entries[i]
-		if entry.IsDir() && strings.HasPrefix(entry.Name(), version+reinstallTargetSeparator) && safeManagedVersionDir(entry.Name()) {
-			return entry.Name(), nil
+		name := entry.Name()
+		if entry.IsDir() && name != version && managedVersionFromTarget(name) == version && safeManagedVersionDir(name) {
+			if !strings.Contains(name, legacyReinstallTargetSeparator) {
+				return name, nil
+			}
+			if legacy == version {
+				legacy = name
+			}
 		}
 	}
-	return version, nil
+	return legacy, nil
 }
 
 func installManagedVersion(home string, spec ManagedClient, version string, runtime ClientRuntime, expectedCurrent string, expectedPin *string, reinstall bool) (bool, error) {
@@ -558,8 +572,19 @@ func publishActiveReinstall(home string, spec ManagedClient, version, candidate,
 	if err := os.Chmod(binary, 0o755); err != nil {
 		return err
 	}
-	if err := syncManagedPackage(candidate); err != nil {
+	target, err := publishManagedGeneration(home, spec, version, candidate, step)
+	if err != nil {
 		return err
+	}
+	if err := pruneOlderManagedCopies(home, spec, target, previous); err != nil {
+		return fmt.Errorf("activated %s %s. Older package cleanup failed (%w)", spec.ID, version, err)
+	}
+	return nil
+}
+
+func publishManagedGeneration(home string, spec ManagedClient, version, candidate string, step func(string)) (string, error) {
+	if err := syncManagedPackage(candidate); err != nil {
+		return "", err
 	}
 	parent := filepath.Dir(currentLink(home, spec.ID))
 	suffix := strings.TrimPrefix(filepath.Base(filepath.Dir(candidate)), ".install-")
@@ -568,21 +593,100 @@ func publishActiveReinstall(home string, spec ManagedClient, version, candidate,
 		step("staged")
 	}
 	if err := os.Rename(candidate, filepath.Join(parent, target)); err != nil {
-		return err
+		return "", err
 	}
 	if step != nil {
 		step("published")
 	}
 	if err := syncUpgradeDirectory(parent); err != nil {
-		return err
+		return "", err
 	}
-	if err := activateManagedVersion(home, spec, target, step); err != nil {
-		return err
-	}
-	if err := pruneOlderManagedCopies(home, spec, target, previous); err != nil {
-		return fmt.Errorf("activated %s %s. Older package cleanup failed (%w)", spec.ID, version, err)
+	return target, activateManagedVersion(home, spec, target, step)
+}
+
+// PrepareClientRollback makes pre.7's selected generation names readable
+// by older launchers while preserving the selected package and pin.
+func PrepareClientRollback(home string) error {
+	for _, spec := range managedClientSpecs() {
+		target, err := currentManagedTarget(home, spec.ID)
+		if err != nil {
+			return err
+		}
+		if strings.Contains(target, legacyReinstallTargetSeparator) {
+			if err := normalizeRollbackSelector(home, spec); err != nil {
+				return fmt.Errorf("could not prepare %s for binary rollback: %w", spec.ID, err)
+			}
+		}
 	}
 	return nil
+}
+
+func normalizeRollbackSelector(home string, spec ManagedClient) error {
+	lock, err := lockClientVersion(home, spec.ID)
+	if err != nil {
+		return err
+	}
+	defer lock.Close()
+	target, err := currentManagedTarget(home, spec.ID)
+	if err != nil || !strings.Contains(target, legacyReinstallTargetSeparator) {
+		return err
+	}
+	source := versionDir(home, spec.ID, target)
+	if err := checkManagedVersion(source, nil); err != nil {
+		return err
+	}
+	sourceRoot, err := filepath.EvalSymlinks(source)
+	if err != nil {
+		return err
+	}
+	stage, err := os.MkdirTemp(filepath.Dir(source), ".install-")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(stage)
+	candidate := filepath.Join(stage, "version")
+	// npm trees are immutable once published. The original selector stays
+	// on the complete tree until the new directory and link are durable.
+	if err := filepath.WalkDir(sourceRoot, func(path string, entry os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(sourceRoot, path)
+		if err != nil {
+			return err
+		}
+		dest := filepath.Join(candidate, rel)
+		switch {
+		case entry.IsDir():
+			return os.Mkdir(dest, 0o700)
+		case entry.Type()&os.ModeSymlink != 0:
+			resolved, err := filepath.EvalSymlinks(path)
+			if err != nil {
+				return err
+			}
+			target, err := filepath.Rel(sourceRoot, resolved)
+			if err != nil || !filepath.IsLocal(target) {
+				return fmt.Errorf("managed link %q resolves outside its package", path)
+			}
+			link, err := filepath.Rel(filepath.Dir(dest), filepath.Join(candidate, target))
+			if err != nil {
+				return err
+			}
+			return os.Symlink(link, dest)
+		default:
+			return os.Link(path, dest)
+		}
+	}); err != nil {
+		return err
+	}
+	if err := checkManagedVersion(candidate, nil); err != nil {
+		return err
+	}
+	if _, err := managedLauncher(candidate, spec.Binary); err != nil {
+		return err
+	}
+	_, err = publishManagedGeneration(home, spec, managedVersionFromTarget(target), candidate, nil)
+	return err
 }
 
 // The install lock covers activation and pruning. Keep the just-replaced
@@ -600,6 +704,20 @@ func pruneOlderManagedCopies(home string, spec ManagedClient, current, previous 
 	if err != nil {
 		return err
 	}
+	// Match managedInstallTarget's preference for generations published
+	// with the rollback-compatible spelling.
+	generationRank := func(name string) int {
+		if managedVersionFromTarget(name) == name {
+			return 0
+		}
+		if strings.Contains(name, legacyReinstallTargetSeparator) {
+			return 1
+		}
+		return 2
+	}
+	sort.SliceStable(entries, func(i, j int) bool {
+		return generationRank(entries[i].Name()) < generationRank(entries[j].Name())
+	})
 	retained := map[string]string{managedVersionFromTarget(current): current}
 	var failures error
 	removed := false
@@ -798,6 +916,11 @@ func PrepareClientLaunch(home, id string) error {
 		return fail(1, "could not refresh the managed launcher: "+err.Error(),
 			"Nothing was run", "Repair the path or run 'acm client install "+id+" --reinstall'")
 	}
+	if entries, err := os.ReadDir(NpmWrapperDir(home)); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return managedTreeFailure(id, NpmWrapperDir(home), err)
+	} else if err == nil && (len(entries) != 1 || entries[0].Name() != "npm") {
+		return managedTreeFailure(id, NpmWrapperDir(home), errors.New("must contain only the managed npm wrapper"))
+	}
 	return nil
 }
 
@@ -834,13 +957,14 @@ func refreshShimsFor(home, id string) ([]string, error) {
 	if !installed {
 		return wrote, failures
 	}
-	path := npmWrapperPath(home)
-	changed, err := refreshGeneratedFile(home, path, npmWrapper())
-	if err != nil {
-		return wrote, errors.Join(failures, err)
-	}
-	if changed {
-		wrote = append(wrote, path)
+	for _, path := range []string{npmWrapperPath(home), filepath.Join(NpmWrapperDir(home), "npm")} {
+		changed, err := refreshGeneratedFile(home, path, npmWrapper())
+		if err != nil {
+			return wrote, errors.Join(failures, err)
+		}
+		if changed {
+			wrote = append(wrote, path)
+		}
 	}
 	return wrote, failures
 }
@@ -857,7 +981,7 @@ func repairManagedPaths(home, id string) error {
 
 func managedLaunchDirs(home, id string) []string {
 	root := filepath.Join(home, ".acm")
-	paths := []string{root, filepath.Join(root, "bin"), filepath.Join(root, "libexec"), filepath.Join(root, "clients")}
+	paths := []string{root, filepath.Join(root, "bin"), filepath.Join(root, "libexec"), NpmWrapperDir(home), filepath.Join(root, "clients")}
 	if id != "" {
 		paths = append(paths, filepath.Dir(currentLink(home, id)))
 	}
@@ -870,12 +994,15 @@ func repairManagedVersion(dir string) error {
 	})
 }
 
-// RepairClientPackages repairs every installed version and reports which
+// RepairClientPackages repairs installed versions and reports which
 // trees had writable entries before repair.
-func RepairClientPackages(home string) ([]string, error) {
+func RepairClientPackages(ctx context.Context, home string) ([]string, error) {
 	var warnings []string
 	var failures error
 	for _, spec := range managedClientSpecs() {
+		if err := ctx.Err(); err != nil {
+			return warnings, errors.Join(failures, err)
+		}
 		if err := repairManagedPaths(home, spec.ID); err != nil {
 			failures = errors.Join(failures, err)
 			continue
@@ -887,9 +1014,13 @@ func RepairClientPackages(home string) ([]string, error) {
 			failures = errors.Join(failures, err)
 			continue
 		}
-		lock, err := lockClientVersion(home, spec.ID)
+		lock, acquired, err := tryLockFile(filepath.Join(parent, ".install.lock"))
 		if err != nil {
 			failures = errors.Join(failures, err)
+			continue
+		}
+		if !acquired {
+			failures = errors.Join(failures, fmt.Errorf("%s: another acm command is publishing a client version. Run 'acm upgrade' again to retry the package audit", spec.ID))
 			continue
 		}
 		current, err := currentManagedTarget(home, spec.ID)
@@ -917,7 +1048,7 @@ func RepairClientPackages(home string) ([]string, error) {
 				continue
 			}
 			exposed := false
-			err := checkManagedVersion(filepath.Join(parent, target), func(path string, mode os.FileMode) error {
+			err := checkManagedVersionContext(ctx, filepath.Join(parent, target), func(path string, mode os.FileMode) error {
 				exposed = true
 				return os.Chmod(path, mode&^0o022)
 			})
@@ -961,6 +1092,11 @@ func RemoveInactiveClientVersion(home, id, target string) error {
 		return fail(1, id+" "+target+" is active", nothingChanged, "Reinstall it with 'acm client install "+id+" --reinstall --version "+managedVersionFromTarget(target)+"'")
 	}
 	path := versionDir(home, id, target)
+	if _, err := os.Lstat(path); errors.Is(err, os.ErrNotExist) {
+		return fail(1, id+" "+target+" is not installed", nothingChanged, "Check the selected package with 'acm client list "+id+"'")
+	} else if err != nil {
+		return err
+	}
 	if err := os.RemoveAll(path); err != nil {
 		return err
 	}
@@ -968,7 +1104,14 @@ func RemoveInactiveClientVersion(home, id, target string) error {
 }
 
 func checkManagedVersion(dir string, repair func(string, os.FileMode) error) error {
+	return checkManagedVersionContext(context.Background(), dir, repair)
+}
+
+func checkManagedVersionContext(ctx context.Context, dir string, repair func(string, os.FileMode) error) error {
 	return filepath.WalkDir(dir, func(path string, entry os.DirEntry, err error) error {
+		if cancelErr := ctx.Err(); cancelErr != nil {
+			return cancelErr
+		}
 		if err != nil {
 			return err
 		}
@@ -1112,7 +1255,17 @@ bad=$(find "$root" \( ! -user "$(id -u)" -o -perm -0020 -o -perm -0002 -o ! \( -
 target="$root/%s"
 [ -f "$target" ] && [ -x "$target" ] || refuse "$target"
 PATH=$saved_path
-export PATH="$managed/libexec:$PATH"
+wrapper_dir="$managed/libexec/npm-bin"
+safe_dir "$wrapper_dir"
+for entry in "$wrapper_dir"/* "$wrapper_dir"/.[!.]* "$wrapper_dir"/..?*; do
+  [ -e "$entry" ] || [ -L "$entry" ] || continue
+  [ "$entry" = "$wrapper_dir/npm" ] || refuse "$entry"
+done
+[ -f "$wrapper_dir/npm" ] && [ ! -L "$wrapper_dir/npm" ] && [ -O "$wrapper_dir/npm" ] || refuse "$wrapper_dir/npm"
+PATH=/usr/bin:/bin
+safe_modes "$wrapper_dir" "$wrapper_dir/npm"
+cmp -s "$wrapper" "$wrapper_dir/npm" || refuse "$wrapper_dir/npm"
+export PATH="$wrapper_dir:$saved_path"
 `, spec.ID, spec.Binary)
 	block := shimBlock(spec)
 	switch spec.ID {
@@ -1194,8 +1347,15 @@ func npmWrapperPath(home string) string {
 	return filepath.Join(home, ".acm", "libexec", "npm")
 }
 
+func NpmWrapperDir(home string) string {
+	return filepath.Join(home, ".acm", "libexec", "npm-bin")
+}
+
 func writeNpmWrapper(home string) error {
-	return writeGeneratedFile(home, npmWrapperPath(home), npmWrapper())
+	if err := writeGeneratedFile(home, npmWrapperPath(home), npmWrapper()); err != nil {
+		return err
+	}
+	return writeGeneratedFile(home, filepath.Join(NpmWrapperDir(home), "npm"), npmWrapper())
 }
 
 // npmWrapper is ~/.acm/libexec/npm. It asks 'acm __npm-guard' whether npm

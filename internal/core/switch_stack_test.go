@@ -2674,7 +2674,7 @@ func TestSwitchKeepsClientFileMode(t *testing.T) {
 		if info.Mode().Perm() != 0o644 {
 			t.Fatalf("after %s config.toml mode = %v", name, info.Mode().Perm())
 		}
-		if info, err := os.Stat(filepath.Join(live, "auth.json")); err != nil || info.Mode().Perm() != 0o644 {
+		if info, err := os.Stat(filepath.Join(live, "auth.json")); err != nil || info.Mode().Perm() != 0o600 {
 			t.Fatalf("after %s auth.json = %v, %v", name, info, err)
 		}
 	}
