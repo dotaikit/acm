@@ -71,7 +71,7 @@ func RunWithOptions(args []string, stdout, stderr io.Writer, options Options) in
 		var perr *parseError
 		if errorsAs(err, &perr) {
 			writeUsageError(stderr, perr.node, perr.what)
-			writeDiffUsageJSON(stdout, args)
+			writeDiffUsageJSON(stdout, call)
 			return 2
 		}
 		return printCLIError(stderr, err)
@@ -81,30 +81,23 @@ func RunWithOptions(args []string, stdout, stderr io.Writer, options Options) in
 		return 0
 	}
 	if code := checkArguments(call, stderr); code != 0 {
-		writeDiffUsageJSON(stdout, args)
+		writeDiffUsageJSON(stdout, call)
 		return code
 	}
 	if len(call.node.path) > 0 && call.node.path[0] == "client" &&
 		!(len(call.node.path) == 2 && call.node.path[1] == "update" && call.boolFlag("check")) {
-		if code := refreshShims(stderr, options); code != 0 {
-			return code
+		if len(call.node.path) == 2 && (call.node.path[1] == "run" || call.node.path[1] == "list") {
+			refreshShims(stderr, options, call.arg(0))
+		} else {
+			refreshShims(stderr, options, "")
 		}
 	}
 	return call.node.run(stdout, stderr, options, call)
 }
 
-func writeDiffUsageJSON(stdout io.Writer, args []string) {
-	if len(args) < 3 || args[0] != "config" || args[1] != "diff" {
-		return
-	}
-	for _, arg := range args[2:] {
-		if arg == "--" {
-			return
-		}
-		if arg == "--json" {
-			writeJSON(stdout, diffListJSON{Clients: []diffJSON{}, Error: "invalid arguments"})
-			return
-		}
+func writeDiffUsageJSON(stdout io.Writer, call *parsed) {
+	if call.boolFlag("json") && call.node.commandPath() == "acm config diff" {
+		writeJSON(stdout, diffListJSON{Clients: []diffJSON{}, Error: "invalid arguments"})
 	}
 }
 
@@ -184,6 +177,26 @@ func runUpgradeCommand(stdout, stderr io.Writer, options Options, call *parsed) 
 		ProgressInterval: options.Upgrade.progressInterval,
 		QueryPending:     func() { queryReport("acm: checking the published version…") },
 	}
+	repairPackages := func() int {
+		if checkOnly {
+			return 0
+		}
+		home := homeDir(options)
+		for _, warning := range core.WritableExecutableAncestors(home, options.Upgrade.Executable) {
+			report("acm: warning: " + warning)
+		}
+		if home == "" {
+			return 0
+		}
+		warnings, err := core.RepairClientPackages(home)
+		for _, warning := range warnings {
+			report("acm: warning: " + warning)
+		}
+		if err != nil {
+			return printCLIError(diagnostics, err)
+		}
+		return 0
+	}
 	if file, ok := stderr.(*os.File); ok && isTerminalFile(file) {
 		upgradeOptions.DownloadPending = func(name string) {
 			report("acm: downloading " + name + "…")
@@ -209,7 +222,7 @@ func runUpgradeCommand(stdout, stderr io.Writer, options Options, call *parsed) 
 	}
 	status := upgradeCheckStatus(check)
 	if checkOnly || check.AlreadyLatest || check.PackageManager != "" {
-		exitCode := 0
+		exitCode := repairPackages()
 		if !checkOnly && check.AlreadyLatest {
 			if home := homeDir(options); home != "" {
 				if _, err := core.RefreshShims(home); err != nil {
@@ -252,6 +265,9 @@ func runUpgradeCommand(stdout, stderr io.Writer, options Options, call *parsed) 
 	}
 
 	install := options.Upgrade.install
+	if code := repairPackages(); code != 0 {
+		return code
+	}
 	if install == nil {
 		install = core.InstallUpgrade
 	}

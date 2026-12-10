@@ -16,6 +16,7 @@ var ErrNoClientVersionChecked = errors.New("could not read the latest version fo
 var ErrNoInstalledClientToCheck = errors.New("no installed clients were available to check")
 
 var ErrClientUpdateChanged = errors.New("client state changed during update")
+var ErrClientVersionResolution = errors.New("npm could not resolve the requested version")
 
 type ClientRuntime struct {
 	LookPath func(string) (string, error)
@@ -56,6 +57,14 @@ func ManagedClientInstalled(home, id string) (bool, error) {
 }
 
 func InstallManagedClient(home, id, version string, runtime ClientRuntime) (string, error) {
+	return installClient(home, id, version, runtime, false)
+}
+
+func ReinstallManagedClient(home, id, version string, runtime ClientRuntime) (string, error) {
+	return installClient(home, id, version, runtime, true)
+}
+
+func installClient(home, id, version string, runtime ClientRuntime, reinstall bool) (string, error) {
 	spec, ok := knownManagedClient(id)
 	if !ok {
 		return "", unknownClient(id)
@@ -79,7 +88,7 @@ func InstallManagedClient(home, id, version string, runtime ClientRuntime) (stri
 		}
 		version = latest
 	}
-	alreadyInstalled, err := installManagedVersion(home, spec, version, runtime, "", expectedPin)
+	alreadyInstalled, err := installManagedVersion(home, spec, version, runtime, "", expectedPin, reinstall)
 	if err != nil {
 		return "", err
 	}
@@ -194,13 +203,13 @@ func UpdateClients(home, id string, checkOnly bool, runtime ClientRuntime) ([]Cl
 			out = append(out, ClientUpdate{Client: spec.ID, State: "update", Current: current, Target: target})
 			continue
 		}
-		if _, err := installManagedVersion(home, spec, target, runtime, current, &pinned); err != nil {
+		if _, err := installManagedVersion(home, spec, target, runtime, current, &pinned, false); err != nil {
 			if active, readErr := currentManagedVersion(home, spec.ID); readErr == nil {
 				current = active
 			}
 			out = append(out, ClientUpdate{Client: spec.ID, State: "update failed", Current: current, Target: target})
 			err = fmt.Errorf("update %s: %w", spec.ID, err)
-			if pinned != "" && !errors.Is(err, ErrClientUpdateChanged) && !errors.Is(err, context.Canceled) {
+			if pinned != "" && errors.Is(err, ErrClientVersionResolution) {
 				err = fmt.Errorf("%w. The active version was kept. Run 'acm client pin %s <version>' or 'acm client unpin %s', then retry", err, spec.ID, spec.ID)
 			}
 			failed = errors.Join(failed, err)
@@ -226,7 +235,8 @@ type ClientInfo struct {
 	Installed bool
 	Version   string
 	// Path is another binary of the same name found on PATH, if any.
-	Path string
+	Path    string
+	Problem string
 }
 
 func ListManagedClients(home string, runtime ClientRuntime) ([]string, error) {
@@ -251,17 +261,37 @@ func (info ClientInfo) Lines() []string {
 	if info.Path != "" {
 		lines = append(lines, fmt.Sprintf("%s\tpath\t%s", info.Client, info.Path))
 	}
+	if info.Problem != "" {
+		lines = append(lines, info.Client+"\terror\t"+info.Problem)
+	}
 	return lines
 }
 
 func ManagedClientInfos(home string, runtime ClientRuntime) ([]ClientInfo, error) {
+	return ManagedClientInfosFor(home, "", runtime)
+}
+
+func ManagedClientInfosFor(home, id string, runtime ClientRuntime) ([]ClientInfo, error) {
 	var out []ClientInfo
 	for _, spec := range managedClientSpecs() {
+		if id != "" && spec.ID != id {
+			continue
+		}
 		current, err := currentManagedVersion(home, spec.ID)
 		if err != nil {
-			return nil, err
+			out = append(out, ClientInfo{Client: spec.ID, Problem: managedTreeFailure(spec.ID, currentLink(home, spec.ID), err).Error()})
+			continue
 		}
 		info := ClientInfo{Client: spec.ID, Installed: current != "", Version: current}
+		if current != "" {
+			_, err := managedActiveLauncher(home, spec, current)
+			if err == nil && id != "" {
+				err = checkManagedVersion(versionDir(home, id, current), nil)
+			}
+			if err != nil {
+				info.Problem = managedTreeFailure(spec.ID, currentLink(home, spec.ID), err).Error()
+			}
+		}
 		if runtime.LookPath != nil {
 			path, err := runtime.LookPath(spec.Binary)
 			if err == nil && path != "" && !clientPathsEqual(path, shimPath(home, spec.ID)) {
@@ -285,6 +315,20 @@ func PinManagedClient(home, id, version string) error {
 		return err
 	}
 	defer lock.Close()
+	current, err := currentManagedVersion(home, id)
+	if err != nil {
+		return err
+	}
+	for _, candidate := range []string{current, version} {
+		if safeManagedVersionDir(candidate) {
+			if err := repairManagedVersion(versionDir(home, id, candidate)); err != nil && !errors.Is(err, os.ErrNotExist) {
+				return err
+			}
+		}
+		if current == version {
+			break
+		}
+	}
 	return writePrivateFile(pinPath(home, id), []byte(version+"\n"))
 }
 
@@ -314,22 +358,32 @@ func ManagedClientBinary(home, id string) (string, error) {
 	}
 	version, err := currentManagedVersion(home, id)
 	if err != nil {
-		return "", err
+		return "", managedTreeFailure(id, currentLink(home, id), err)
 	}
 	if version == "" {
 		return "", fail(1, spec.ID+" is not installed", nothingChanged, "Run 'acm client install "+spec.ID+"'")
 	}
-	// Legacy installations may still have a selector as their version name.
-	// Accept a safe local component here so they can run until reinstalled.
-	if !safeManagedVersionDir(version) {
-		return "", fmt.Errorf("%s: current does not name a managed version directory", id)
-	}
 	dir := versionDir(home, spec.ID, version)
-	path, err := managedLauncher(dir, spec.Binary)
+	path, err := managedActiveLauncher(home, spec, version)
 	if err != nil {
 		return filepath.Join(dir, spec.Binary), err
 	}
+	if err := checkManagedVersion(dir, nil); err != nil {
+		return path, err
+	}
 	return path, nil
+}
+
+func managedActiveLauncher(home string, spec ManagedClient, version string) (string, error) {
+	if !safeManagedVersionDir(version) {
+		return "", errors.New("current does not name a managed version directory")
+	}
+	return managedLauncher(versionDir(home, spec.ID, version), spec.Binary)
+}
+
+func managedTreeFailure(id, path string, err error) error {
+	return fail(1, fmt.Sprintf("could not validate managed path %q (%v)", path, err),
+		"Nothing was run", "Repair the path or run 'acm client install "+id+" --reinstall'")
 }
 
 func ClientEnvLine(home string) string {
@@ -344,7 +398,7 @@ func safeManagedVersionDir(version string) bool {
 		!strings.HasSuffix(version, ".") && name != "current" && name != "current.tmp" && name != "pin"
 }
 
-func installManagedVersion(home string, spec ManagedClient, version string, runtime ClientRuntime, expectedCurrent string, expectedPin *string) (bool, error) {
+func installManagedVersion(home string, spec ManagedClient, version string, runtime ClientRuntime, expectedCurrent string, expectedPin *string, reinstall bool) (bool, error) {
 	if err := validateManagedVersion(version); err != nil {
 		return false, err
 	}
@@ -355,7 +409,7 @@ func installManagedVersion(home string, spec ManagedClient, version string, runt
 	}
 	var candidate string
 	keepStage := false
-	if _, err := managedLauncher(dest, spec.Binary); errors.Is(err, os.ErrNotExist) {
+	if _, err := managedLauncher(dest, spec.Binary); reinstall || errors.Is(err, os.ErrNotExist) {
 		if runtime.Fetch == nil {
 			return false, fmt.Errorf("%s: no release package can be written into the acm prefix", spec.ID)
 		}
@@ -411,8 +465,8 @@ func installManagedVersion(home string, spec ManagedClient, version string, runt
 		}
 	}
 	binary, err := managedLauncher(dest, spec.Binary)
-	alreadyInstalled := err == nil && current == version
-	if errors.Is(err, os.ErrNotExist) && candidate != "" {
+	alreadyInstalled := err == nil && current == version && !reinstall
+	if (reinstall || errors.Is(err, os.ErrNotExist)) && candidate != "" {
 		// Move an incomplete directory made by an older acm aside so it can
 		// be restored if publication fails.
 		previous := filepath.Join(filepath.Dir(candidate), "incomplete")
@@ -546,15 +600,28 @@ func writeGeneratedFile(home, path, body string) error {
 // content differs from what this acm generates. A shim is managed when its
 // client is installed. It returns the paths it rewrote.
 func RefreshShims(home string) ([]string, error) {
+	return refreshShimsFor(home, "")
+}
+
+func RefreshClientShim(home, id string) ([]string, error) {
+	return refreshShimsFor(home, id)
+}
+
+func refreshShimsFor(home, id string) ([]string, error) {
 	var wrote []string
-	if err := repairManagedPaths(home); err != nil {
+	if err := repairManagedPaths(home, id); err != nil {
 		return nil, err
 	}
 	installed := false
+	var failures error
 	for _, spec := range managedClientSpecs() {
+		if id != "" && spec.ID != id {
+			continue
+		}
 		current, err := currentManagedVersion(home, spec.ID)
 		if err != nil {
-			return wrote, err
+			failures = errors.Join(failures, err)
+			continue
 		}
 		if current == "" {
 			continue
@@ -563,57 +630,36 @@ func RefreshShims(home string) ([]string, error) {
 		path := shimPath(home, spec.ID)
 		changed, err := refreshGeneratedFile(home, path, clientShim(spec))
 		if err != nil {
-			return wrote, err
+			failures = errors.Join(failures, err)
+			continue
 		}
 		if changed {
 			wrote = append(wrote, path)
 		}
 	}
 	if !installed {
-		return wrote, nil
+		return wrote, failures
 	}
 	path := npmWrapperPath(home)
 	changed, err := refreshGeneratedFile(home, path, npmWrapper())
 	if err != nil {
-		return wrote, err
+		return wrote, errors.Join(failures, err)
 	}
 	if changed {
 		wrote = append(wrote, path)
 	}
-	return wrote, nil
+	return wrote, failures
 }
 
 // Repair existing paths before looking at current links or reading shims.
-func repairManagedPaths(home string) error {
+func repairManagedPaths(home, id string) error {
 	root := filepath.Join(home, ".acm")
 	paths := []string{root, filepath.Join(root, "bin"), filepath.Join(root, "libexec"), filepath.Join(root, "clients")}
-	for _, spec := range managedClientSpecs() {
-		paths = append(paths, filepath.Dir(currentLink(home, spec.ID)))
+	if id != "" {
+		paths = append(paths, filepath.Dir(currentLink(home, id)))
 	}
 	for _, path := range paths {
 		if err := tightenManagedDir(path); err != nil && !errors.Is(err, os.ErrNotExist) {
-			return err
-		}
-	}
-	for _, spec := range managedClientSpecs() {
-		current, err := currentManagedVersion(home, spec.ID)
-		if err != nil {
-			return err
-		}
-		if current == "" {
-			continue
-		}
-		if !safeManagedVersionDir(current) {
-			return fmt.Errorf("%s: current does not name a managed version directory", spec.ID)
-		}
-		dir := versionDir(home, spec.ID, current)
-		if err := repairManagedVersion(dir); err != nil {
-			if errors.Is(err, os.ErrNotExist) {
-				continue
-			}
-			return err
-		}
-		if _, err := managedLauncher(dir, spec.Binary); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
 		}
 	}
@@ -621,6 +667,64 @@ func repairManagedPaths(home string) error {
 }
 
 func repairManagedVersion(dir string) error {
+	return checkManagedVersion(dir, func(path string, mode os.FileMode) error {
+		return os.Chmod(path, mode&^0o022)
+	})
+}
+
+// RepairClientPackages repairs every installed version and reports which
+// trees had writable entries before repair.
+func RepairClientPackages(home string) ([]string, error) {
+	var warnings []string
+	var failures error
+	for _, spec := range managedClientSpecs() {
+		if err := repairManagedPaths(home, spec.ID); err != nil {
+			failures = errors.Join(failures, err)
+			continue
+		}
+		parent := filepath.Dir(currentLink(home, spec.ID))
+		if _, err := os.Lstat(parent); errors.Is(err, os.ErrNotExist) {
+			continue
+		} else if err != nil {
+			failures = errors.Join(failures, err)
+			continue
+		}
+		lock, err := lockClientVersion(home, spec.ID)
+		if err != nil {
+			failures = errors.Join(failures, err)
+			continue
+		}
+		entries, err := os.ReadDir(parent)
+		if err != nil {
+			failures = errors.Join(failures, err)
+			_ = lock.Close()
+			continue
+		}
+		for _, entry := range entries {
+			version := entry.Name()
+			if !entry.IsDir() || !safeManagedVersionDir(version) {
+				continue
+			}
+			exposed := false
+			err := checkManagedVersion(filepath.Join(parent, version), func(path string, mode os.FileMode) error {
+				exposed = true
+				return os.Chmod(path, mode&^0o022)
+			})
+			if exposed {
+				command := "acm client install " + spec.ID + " --reinstall"
+				if validateManagedVersion(version) == nil {
+					command += " --version " + version
+				}
+				warnings = append(warnings, fmt.Sprintf("%s %s had group- or other-writable package entries. Reinstall with '%s'.", spec.ID, version, command))
+			}
+			failures = errors.Join(failures, err)
+		}
+		_ = lock.Close()
+	}
+	return warnings, failures
+}
+
+func checkManagedVersion(dir string, repair func(string, os.FileMode) error) error {
 	return filepath.WalkDir(dir, func(path string, entry os.DirEntry, err error) error {
 		if err != nil {
 			return err
@@ -635,16 +739,15 @@ func repairManagedVersion(dir string) error {
 		switch {
 		case info.IsDir(), info.Mode().IsRegular():
 			if info.Mode()&0o022 != 0 {
-				return os.Chmod(path, info.Mode()&^0o022)
+				if repair != nil {
+					return repair(path, info.Mode())
+				}
+				return fmt.Errorf("managed path %q is group- or other-writable", path)
 			}
 		case info.Mode()&os.ModeSymlink != 0:
 			resolved, err := filepath.EvalSymlinks(path)
-			if errors.Is(err, os.ErrNotExist) {
-				// An optional package entry may be absent.
-				return nil
-			}
 			if err != nil {
-				return err
+				return fmt.Errorf("managed symlink %q: %w", path, err)
 			}
 			root, err := filepath.EvalSymlinks(dir)
 			if err != nil {
@@ -711,30 +814,36 @@ export PATH="$here/../libexec:$PATH"
 fi
 `, ClientShimNoticeEnv, spec.ID)
 	fallback := fmt.Sprintf(`refuse() {
-  echo "acm: error: invalid managed %s launcher. Reinstall with 'acm client install %s'." >&2
+  echo "acm: error: invalid managed path $1. Repair it or run 'acm client install %s --reinstall'." >&2
   exit 126
 }
 client="$here/../clients/%s"
-version=$(readlink "$client/current") || refuse
+version=$(readlink "$client/current") || refuse "$client/current"
 case "$version" in
-  ""|[!A-Za-z0-9]*|*[!A-Za-z0-9._+-]*|*..*|*.|[Cc][Uu][Rr][Rr][Ee][Nn][Tt]|[Cc][Uu][Rr][Rr][Ee][Nn][Tt].[Tt][Mm][Pp]|[Pp][Ii][Nn]) refuse ;;
+  ""|[!A-Za-z0-9]*|*[!A-Za-z0-9._+-]*|*..*|*.|[Cc][Uu][Rr][Rr][Ee][Nn][Tt]|[Cc][Uu][Rr][Rr][Ee][Nn][Tt].[Tt][Mm][Pp]|[Pp][Ii][Nn]) refuse "$client/current" ;;
 esac
-[ ! -L "$client/$version" ] || refuse
-root=$(CDPATH= cd -P -- "$client/$version" && pwd -P) || refuse
-target="$root/%s"
-links=0
-while :; do
-  parent=$(CDPATH= cd -P -- "${target%%/*}" && pwd -P) || refuse
-  case "$parent" in "$root"|"$root/"*) ;; *) refuse ;; esac
-  target="$parent/${target##*/}"
-  [ -L "$target" ] || break
-  links=$((links + 1))
-  [ "$links" -le 40 ] || refuse
-  next=$(readlink "$target") || refuse
-  case "$next" in /*) target="$next" ;; *) target="$parent/$next" ;; esac
+[ -L "$client/current" ] && [ -O "$client/current" ] || refuse "$client/current"
+for path in "$here/.." "$here/../clients" "$client" "$client/$version"; do
+  [ -d "$path" ] && [ ! -L "$path" ] && [ -O "$path" ] || refuse "$path"
 done
-[ -f "$target" ] && [ -x "$target" ] || refuse
-`, spec.ID, spec.ID, spec.ID, spec.Binary)
+root=$(CDPATH= cd -P -- "$client/$version" && pwd -P) || refuse "$client/$version"
+bad=$(find "$root" \( ! -user "$(id -u)" -o -perm -0020 -o -perm -0002 -o ! \( -type f -o -type d \) \) \
+  -exec sh -c '
+    root=$1
+    shift
+    for path do
+      if [ -L "$path" ] && [ -O "$path" ]; then
+        if resolved=$(realpath "$path" 2>/dev/null) && [ -e "$resolved" ]; then
+          case "$resolved" in "$root"|"$root/"*) continue ;; esac
+        fi
+      fi
+      echo "$path"
+    done
+  ' sh "$root" {} +) || refuse "$root"
+[ -z "$bad" ] || refuse "$bad"
+target="$root/%s"
+[ -f "$target" ] && [ -x "$target" ] || refuse "$target"
+`, spec.ID, spec.ID, spec.Binary)
 	block := shimBlock(spec)
 	switch spec.ID {
 	case "codex":

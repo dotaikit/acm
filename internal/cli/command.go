@@ -3,6 +3,7 @@ package cli
 import (
 	"fmt"
 	"io"
+	"strconv"
 	"strings"
 
 	"acm/internal/core"
@@ -271,8 +272,8 @@ func buildCommands() *cmdNode {
 				name: "client", summary: "Install and update the clients acm manages.",
 				clients: true,
 				children: []*cmdNode{
-					{name: "list", summary: "List installed clients.", flags: []flagSpec{jsonFlag}, run: runClientList, example: "acm client list"},
-					{name: "install", summary: "Install a client under ~/.acm.", note: "Uses the saved pin or looks up the latest version on the npm registry. Run 'acm client list' to check what is installed locally.", positionals: []posSpec{clientPos}, run: runClientInstall, example: "acm client install codex"},
+					{name: "list", summary: "List installed clients.", note: "Give a client name to validate its active package tree.", positionals: []posSpec{optionalClient}, flags: []flagSpec{jsonFlag}, run: runClientList, example: "acm client list"},
+					{name: "install", summary: "Install a client under ~/.acm.", note: "Uses the saved pin or looks up the latest version on the npm registry. Run 'acm client list' to check what is installed locally.", positionals: []posSpec{clientPos}, flags: []flagSpec{{name: "version", value: "version", help: "Install this exact version."}, {name: "reinstall", help: "Fetch a fresh copy even if the version already exists."}}, run: runClientInstall, example: "acm client install codex"},
 					{name: "update", summary: "Update an installed client, or every installed client.", positionals: []posSpec{optionalClient}, flags: []flagSpec{{name: "check", help: "Only check for newer versions."}, jsonFlag}, run: runClientUpdateCommand, example: "acm client update --check"},
 					{name: "pin", summary: "Pin a client to a version.", positionals: []posSpec{clientPos, {name: "version", required: true}}, run: runClientPin, example: "acm client pin codex 1.2.3"},
 					{name: "unpin", summary: "Remove a client's pin.", positionals: []posSpec{clientPos}, run: runClientUnpin, example: "acm client unpin codex"},
@@ -289,7 +290,7 @@ func buildCommands() *cmdNode {
 				clients: true,
 				children: []*cmdNode{
 					{name: "list", summary: "List saved configs.", positionals: []posSpec{optionalClient}, flags: []flagSpec{jsonFlag}, run: runConfigList, example: "acm config list codex"},
-					{name: "status", summary: "Show the current config.", note: "A named client in the busy or error state exits 1. Listing all clients includes those states and exits 0.", positionals: []posSpec{optionalClient}, flags: []flagSpec{jsonFlag}, run: runConfigStatus, example: "acm config status codex"},
+					{name: "status", summary: "Show the current config.", note: "Finishes any pending recovery before reporting the state. A named client in the busy or error state exits 1. Listing all clients includes those states and exits 0.", positionals: []posSpec{optionalClient}, flags: []flagSpec{jsonFlag}, run: runConfigStatus, example: "acm config status codex"},
 					{name: "use", summary: "Overlay a saved config on the live files.", usage: "acm config use <client> [name] [--save | --discard] [--keep-live | --take-config]", positionals: []posSpec{clientPos, {name: "name"}}, flags: []flagSpec{save, discard, keep, take}, run: runConfigUse, example: "acm config use codex work"},
 					{name: "show", summary: "Show a saved config.", positionals: []posSpec{clientPos, namePos}, flags: []flagSpec{jsonFlag}, run: runConfigShow, example: "acm config show codex work"},
 					{name: "create", summary: "Create a config from an API key.", positionals: []posSpec{clientPos, {name: "name"}}, flags: []flagSpec{description, endpoint, model, apiKey}, run: runConfigCreate, example: "acm config create codex work --model demo"},
@@ -322,10 +323,12 @@ func buildCommands() *cmdNode {
 						name: "source", summary: "Set where a schema is fetched from.",
 						positionals: []posSpec{clientPos},
 						flags: []flagSpec{
-							{name: "url", value: "url", help: "Fetch the schema from this URL.", oneOf: true, conflicts: []string{"command"}},
-							{name: "command", value: "command", help: "Run this command; its output is the schema.", oneOf: true, conflicts: []string{"url"}},
+							{name: "url", value: "url", help: "Fetch from this URL. Use --url-file or --url-stdin for credentials.", oneOf: true, conflicts: []string{"command", "url-file", "url-stdin"}},
+							{name: "command", value: "command", help: "Run this command; its output is the schema.", oneOf: true, conflicts: []string{"url", "url-file", "url-stdin"}},
+							{name: "url-file", value: "path", help: "Read a URL containing credentials from a file.", oneOf: true, conflicts: []string{"url", "command", "url-stdin"}},
+							{name: "url-stdin", help: "Read a URL containing credentials from standard input.", oneOf: true, conflicts: []string{"url", "command", "url-file"}},
 						},
-						usage:   "acm schema source <client> --url <url> | --command <command>",
+						usage:   "acm schema source <client> --url <url> | --url-file <path> | --url-stdin | --command <command>",
 						run:     runSchemaSource,
 						example: "acm schema source codex --url https://example.test/schema.json",
 					},
@@ -392,6 +395,7 @@ func parsePath(node *cmdNode, args []string, help bool) (*parsed, error) {
 func parseAt(node *cmdNode, args []string) (*parsed, error) {
 	call := &parsed{node: node, flags: map[string]string{}}
 	var positionals []string
+	var flagError error
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
 		if arg == "--" {
@@ -409,10 +413,16 @@ func parseAt(node *cmdNode, args []string) (*parsed, error) {
 		if isFlagToken(arg) {
 			name, value, extra, err := takeFlag(node, args, i)
 			if err != nil {
-				return nil, err
+				if node.commandPath() != "acm config diff" {
+					return nil, err
+				}
+				if flagError == nil {
+					flagError = err
+				}
+				continue
 			}
 			if _, exists := call.flags[name]; exists {
-				return nil, &parseError{node: node, what: fmt.Sprintf("flag --%s was given twice", name)}
+				return call, &parseError{node: node, what: fmt.Sprintf("flag --%s was given twice", name)}
 			}
 			call.flags[name] = value
 			i += extra
@@ -420,16 +430,15 @@ func parseAt(node *cmdNode, args []string) (*parsed, error) {
 		}
 		if len(positionals) == 0 && len(call.flags) == 0 && !call.help {
 			if child := node.child(arg); child != nil {
-				sub, err := parseAt(child, args[i+1:])
-				if err != nil {
-					return nil, err
-				}
-				return sub, nil
+				return parseAt(child, args[i+1:])
 			}
 		}
 		positionals = append(positionals, arg)
 	}
 	call.positionals = positionals
+	if flagError != nil {
+		return call, flagError
+	}
 	if call.help {
 		if len(positionals) > 0 && len(call.flags) == 0 {
 			if child := node.child(positionals[0]); child != nil {
@@ -439,7 +448,7 @@ func parseAt(node *cmdNode, args []string) (*parsed, error) {
 		return call, nil
 	}
 	if err := validateParsed(call); err != nil {
-		return nil, err
+		return call, err
 	}
 	return call, nil
 }
@@ -457,7 +466,14 @@ func takeFlag(node *cmdNode, args []string, index int) (name, value string, extr
 	name = spec.name
 	if spec.value == "" {
 		if hasInline {
-			return "", "", 0, &parseError{node: node, what: fmt.Sprintf("flag --%s does not take a value", name)}
+			if name != "json" {
+				return "", "", 0, &parseError{node: node, what: fmt.Sprintf("flag --%s does not take a value", name)}
+			}
+			enabled, err := strconv.ParseBool(inline)
+			if err != nil {
+				return "", "", 0, &parseError{node: node, what: "flag --json needs a boolean value"}
+			}
+			return name, strconv.FormatBool(enabled), 0, nil
 		}
 		return name, "true", 0, nil
 	}

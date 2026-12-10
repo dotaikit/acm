@@ -280,6 +280,29 @@ secure_install_directory() {
 	chmod go-w "$dir" || fail "could not secure managed directory $dir"
 }
 
+warn_writable_ancestors() (
+	[ -n "${HOME:-}" ] || exit 0
+	home_dir=$(CDPATH= cd -P -- "$HOME" && pwd -P) || exit 0
+	dir=$1
+	while [ ! -d "$dir" ]; do
+		dir=$(dirname -- "$dir")
+	done
+	dir=$(CDPATH= cd -P -- "$dir" && pwd -P) || exit 0
+	case "$dir" in
+		"$home_dir"|"$home_dir"/*) ;;
+		*) exit 0 ;;
+	esac
+	while :; do
+		if [ -n "$(find "$dir" -prune \( -perm -0020 -o -perm -0002 \) -print)" ]; then
+			quoted=$(printf '%s' "$dir" | sed "s/'/'\\\\''/g")
+			printf "acm install: warning: %s is group- or other-writable. Run chmod go-w '%s'.\n" "$dir" "$quoted" >&2
+		fi
+		[ "$dir" != "$home_dir" ] || break
+		dir=$(dirname -- "$dir")
+	done
+)
+
+warn_writable_ancestors "$install_dir"
 secure_install_directory "$install_dir"
 [ -w "$install_dir" ] || fail "${install_dir} is not writable"
 target="$install_dir/acm"

@@ -259,6 +259,13 @@ func schemaVersion(data []byte) string {
 }
 
 func writeSchemaFile(home, id, version string, data []byte) error {
+	base, _, _ := strings.Cut(strings.ToUpper(version), ".")
+	reserved := base == "CON" || base == "PRN" || base == "AUX" || base == "NUL" ||
+		(len(base) == 4 && (strings.HasPrefix(base, "COM") || strings.HasPrefix(base, "LPT")) && base[3] >= '0' && base[3] <= '9')
+	if ValidateScopedName("schema version", version) != nil || reserved ||
+		strings.EqualFold(version, "source") || strings.HasSuffix(version, ".") || len(version) > 240 {
+		return errors.New("schema version is not a safe cache filename")
+	}
 	return writeAcmFile(home, filepath.Join(home, ".acm", "schema", id, version+".json"), append(bytesTrim(data), '\n'), 0o600)
 }
 

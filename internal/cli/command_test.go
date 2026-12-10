@@ -133,7 +133,7 @@ func TestVerbHelpDescribesEveryFlag(t *testing.T) {
 			for _, flag := range node.flags {
 				line := ""
 				for _, candidate := range strings.Split(text, "\n") {
-					if strings.Contains(candidate, "--"+flag.name) && strings.HasPrefix(candidate, "  ") && !strings.HasPrefix(candidate, "  acm ") {
+					if strings.Contains(candidate, "--"+flag.name+" ") && strings.HasPrefix(candidate, "  ") && !strings.HasPrefix(candidate, "  acm ") {
 						line = candidate
 					}
 				}

@@ -394,9 +394,16 @@ func accountDisplayValue(file, key, raw string) string {
 		}
 	default:
 		var decoded any
-		if json.Unmarshal([]byte(raw), &decoded) == nil {
-			if text, ok := decoded.(string); ok {
+		decoder := json.NewDecoder(strings.NewReader(raw))
+		decoder.UseNumber()
+		if decoder.Decode(&decoded) == nil {
+			switch text := decoded.(type) {
+			case string:
 				value = text
+			case []any, map[string]any:
+				if data, err := json.Marshal(redactJSONValues(decoded)); err == nil {
+					return displayAccountValue(string(data))
+				}
 			}
 		}
 	}

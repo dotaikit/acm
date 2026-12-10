@@ -307,6 +307,40 @@ function New-PrivateStateDirectory($Path) {
     }
 }
 
+function Warn-WritableAncestors($Path) {
+    $HomeDir = [IO.Path]::GetFullPath($HOME).TrimEnd('\', '/')
+    $Directory = [IO.Path]::GetFullPath($Path).TrimEnd('\', '/')
+    $Comparison = [StringComparison]::OrdinalIgnoreCase
+    $Trusted = @([Security.Principal.WindowsIdentity]::GetCurrent().User.Value, 'S-1-5-18', 'S-1-5-32-544')
+    $Write = [Security.AccessControl.FileSystemRights]::WriteData -bor
+        [Security.AccessControl.FileSystemRights]::AppendData -bor
+        [Security.AccessControl.FileSystemRights]::DeleteSubdirectoriesAndFiles -bor
+        [Security.AccessControl.FileSystemRights]::Delete -bor
+        [Security.AccessControl.FileSystemRights]::ChangePermissions -bor
+        [Security.AccessControl.FileSystemRights]::TakeOwnership
+    $Parents = @()
+    while ($Directory.Equals($HomeDir, $Comparison) -or $Directory.StartsWith("$HomeDir\", $Comparison)) {
+        $Parents += $Directory
+        if ($Directory.Equals($HomeDir, $Comparison)) { break }
+        $Directory = [IO.Path]::GetDirectoryName($Directory)
+    }
+    [array]::Reverse($Parents)
+    foreach ($Directory in $Parents) {
+        if (-not [IO.Directory]::Exists($Directory)) { continue }
+        $Item = Get-Item -LiteralPath $Directory
+        if ($Item.Attributes -band [IO.FileAttributes]::ReparsePoint) { break }
+        $Rules = (Get-Acl -LiteralPath $Directory).GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])
+        $Writable = @($Rules | Where-Object {
+            $_.IdentityReference.Value -notin $Trusted -and $_.AccessControlType -eq 'Allow' -and
+                ($_.FileSystemRights -band $Write) -and -not ($_.PropagationFlags -band [Security.AccessControl.PropagationFlags]::InheritOnly)
+        })
+        if ($Writable.Count -eq 0) { continue }
+        $Quoted = $Directory.Replace("'", "''")
+        $Trustees = @($Writable | ForEach-Object { "'*$($_.IdentityReference.Value)'" } | Select-Object -Unique) -join ' '
+        Write-Warning "$Directory grants write access to other identities. Run chmod go-w '$Quoted' on POSIX, or icacls '$Quoted' /remove:g $Trustees on Windows."
+    }
+}
+
 if ($Repo -notmatch '^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$') { Fail "invalid GitHub repository" }
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 
@@ -324,6 +358,7 @@ $ChannelTemp = $null
 $InstallLock = $null
 
 try {
+    Warn-WritableAncestors $InstallDir
     New-PrivateStateDirectory $InstallDir
     $Target = Join-Path $InstallDir "acm.exe"
     if (Test-Path -LiteralPath $Target) {

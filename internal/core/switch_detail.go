@@ -71,10 +71,10 @@ func SwitchShowDetail(home, client, name string) (ConfigDetail, error) {
 		Client:      spec.id,
 		Name:        name,
 		Description: config.Description,
-		Login:       detail.Login,
-		Identity:    detail.Account,
+		Login:       RedactURLs(detail.Login),
+		Identity:    RedactURLs(detail.Account),
 		Endpoint:    displayEndpoint(detail.Endpoint),
-		Model:       detail.Model,
+		Model:       RedactURLs(detail.Model),
 		KeySet:      detail.KeySet,
 		Credentials: detail.Credential,
 		Current:     stackCurrentName(home, spec.id) == name,
@@ -103,21 +103,21 @@ func formatAccountDetail(header string, detail accountDetail) string {
 	var b strings.Builder
 	fmt.Fprintln(&b, header)
 	if detail.Description != "" {
-		fmt.Fprintf(&b, "description: %s\n", detail.Description)
+		fmt.Fprintf(&b, "description: %s\n", RedactURLs(detail.Description))
 	}
 	login := detail.Login
 	if login == "" {
 		login = "not set"
 	}
-	fmt.Fprintf(&b, "login: %s\n", login)
+	fmt.Fprintf(&b, "login: %s\n", RedactURLs(login))
 	if detail.Account != "" {
-		fmt.Fprintf(&b, "identity: %s\n", detail.Account)
+		fmt.Fprintf(&b, "identity: %s\n", RedactURLs(detail.Account))
 	}
 	if detail.Endpoint != "" {
 		fmt.Fprintf(&b, "endpoint: %s\n", displayEndpoint(detail.Endpoint))
 	}
 	if detail.Model != "" {
-		fmt.Fprintf(&b, "model: %s\n", detail.Model)
+		fmt.Fprintf(&b, "model: %s\n", RedactURLs(detail.Model))
 	}
 	state := "not set"
 	if detail.KeySet {

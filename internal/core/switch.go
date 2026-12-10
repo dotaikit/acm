@@ -166,9 +166,6 @@ func SwitchAdd(home, client, name, description, fromDir string) (string, error) 
 	if err := ValidateScopedName("config", name); err != nil {
 		return "", invalidConfigName(name)
 	}
-	if err := stackEnter(home, spec); err != nil {
-		return "", err
-	}
 	destDir := switchConfigDir(home, spec.id, name)
 	if _, err := os.Stat(destDir); err == nil {
 		return "", configExists(spec.id, name)
@@ -219,6 +216,14 @@ func SwitchAdd(home, client, name, description, fromDir string) (string, error) 
 	}
 	if found == 0 {
 		return "", fail(1, "no "+spec.id+" config files were found in "+sourceDir, nothingChanged, "Check the directory, or import from another one with --from <dir>")
+	}
+	if err := stackEnter(home, spec); err != nil {
+		return "", err
+	}
+	if _, err := os.Lstat(destDir); err == nil {
+		return "", configExists(spec.id, name)
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return "", err
 	}
 	if err := makeAcmDir(home, filepath.Dir(destDir)); err != nil {
 		return "", err
@@ -308,7 +313,15 @@ func SwitchRemoveAt(home, client, name string, at time.Time) (string, error) {
 	if (err != nil || state.Name == "") && (readBaselineName(home, spec.id) == name || readActiveName(home, spec.id) == name) {
 		return "", noStackRecord()
 	}
-	if err := keepRemovedConfig(home, destDir, backup); err != nil {
+	hash, err := hashConfigDir(destDir)
+	if err != nil {
+		return "", err
+	}
+	journal = stackJournal{Remove: name, Inactive: true, Config: hash, Backup: backup}
+	if err := writeStackJournal(home, spec.id, journal); err != nil {
+		return "", err
+	}
+	if err := finishInactiveRemoval(home, spec, journal); err != nil {
 		return "", err
 	}
 	return removed, nil
@@ -379,11 +392,11 @@ func SwitchMove(home, client, oldName, newName string) (string, error) {
 	}
 	if renameBeforeRecord != nil {
 		if err := renameBeforeRecord(); err != nil {
-			return "", err
+			return "", pendingStackRecovery(spec.id, err)
 		}
 	}
 	if err := finishStackRename(home, spec, journal); err != nil {
-		return "", err
+		return "", pendingStackRecovery(spec.id, err)
 	}
 	return fmt.Sprintf("renamed %s/%s to %s", spec.id, oldName, newName), nil
 }
@@ -544,7 +557,7 @@ func listSwitchConfigs(home string, spec switchClientSpec) ([]SwitchConfig, erro
 		}
 		config := SwitchConfig{Name: entry.Name(), Dir: filepath.Join(dir, entry.Name())}
 		if meta, err := readSwitchMeta(filepath.Join(config.Dir, switchMetaFile)); err == nil {
-			config.Description = meta.Description
+			config.Description = RedactURLs(meta.Description)
 		}
 		byName[config.Name] = config
 	}

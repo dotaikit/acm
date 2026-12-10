@@ -1,6 +1,7 @@
 package core
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
@@ -89,6 +90,12 @@ func fetchManagedArchiveWithContext(ctx context.Context, id, version, dest strin
 		return err
 	}
 	defer os.RemoveAll(logs)
+	diagnostics, err := os.Create(filepath.Join(logs, "stderr"))
+	if err != nil {
+		return err
+	}
+	defer diagnostics.Close()
+	command.Stderr = diagnostics
 	for _, entry := range os.Environ() {
 		key, _, _ := strings.Cut(entry, "=")
 		switch strings.ToLower(key) {
@@ -99,8 +106,8 @@ func fetchManagedArchiveWithContext(ctx context.Context, id, version, dest strin
 	}
 	command.Env = append(command.Env, "npm_config_logs_dir="+logs, "npm_config_logs_max=0")
 	setChildProcessGroup(command)
-	// Leave stdout and stderr connected to the null device. Lifecycle scripts
-	// can print credentials, and descendants can keep inherited pipes open.
+	// npm diagnostics stay private and outside the package tree. Only known
+	// error identifiers are read back. A file avoids waiting on inherited pipes.
 	if err = command.Start(); err == nil {
 		err = command.Wait()
 	}
@@ -120,11 +127,28 @@ func fetchManagedArchiveWithContext(ctx context.Context, id, version, dest strin
 		}
 		var exit *exec.ExitError
 		if errors.As(err, &exit) {
+			if npmVersionResolutionFailed(diagnostics) {
+				return ErrClientVersionResolution
+			}
 			return fmt.Errorf("%w: %s", ErrNPMInstall, exit.ProcessState)
 		}
 		return fmt.Errorf("%w: could not start npm", ErrNPMInstall)
 	}
 	return linkNPMBin(dest, id)
+}
+
+func npmVersionResolutionFailed(diagnostics *os.File) bool {
+	if _, err := diagnostics.Seek(0, io.SeekStart); err != nil {
+		return false
+	}
+	lines := bufio.NewScanner(io.LimitReader(diagnostics, 64<<10))
+	for lines.Scan() {
+		switch strings.TrimSpace(lines.Text()) {
+		case "npm error code ETARGET", "npm ERR! code ETARGET", "npm error code E404", "npm ERR! code E404":
+			return true
+		}
+	}
+	return false
 }
 
 func npmLatest(ctx context.Context, client *http.Client, pkg string) (string, error) {

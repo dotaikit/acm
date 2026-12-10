@@ -101,6 +101,7 @@ func TestJSONShapesArePinned(t *testing.T) {
 		return stdout.String()
 	}
 	setup("config", "use", "codex", "work")
+	mustWriteFile(t, filepath.Join(home, ".acm", "clients", "codex", "1.0.0", "codex"), "#!/bin/sh\n", 0o755)
 	mustWriteFile(t, filepath.Join(home, ".codex", "config.toml"), "model = \"b\"\n", 0o600)
 	// A removed config gives 'config backups' a row.
 	setup("config", "remove", "codex", "chatgpt")

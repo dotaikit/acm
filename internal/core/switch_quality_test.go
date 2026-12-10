@@ -286,15 +286,17 @@ func TestCodexSwitchRestoresFilesAfterAuthWrite(t *testing.T) {
 			}
 			if test.fail > 0 {
 				calls := 0
-				previous := writeSwitchFile
-				writeSwitchFile = func(path string, data []byte, mode os.FileMode) error {
-					calls++
-					if calls == test.fail {
-						return errors.New("write failed")
+				previous := atomicBeforeRename
+				atomicBeforeRename = func(path string) error {
+					if filepath.Dir(path) == filepath.Join(home, ".codex") {
+						calls++
+						if calls == test.fail {
+							return errors.New("write failed")
+						}
 					}
-					return previous(path, data, mode)
+					return nil
 				}
-				t.Cleanup(func() { writeSwitchFile = previous })
+				t.Cleanup(func() { atomicBeforeRename = previous })
 			}
 			if _, err := ApplySwitch(home, "codex", "apikey"); err == nil {
 				t.Fatal("switch succeeded")

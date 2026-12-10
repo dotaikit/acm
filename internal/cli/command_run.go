@@ -23,19 +23,15 @@ import (
 // refreshShims runs before 'acm client' commands except update --check. A shim that
 // differs from what this acm generates is rewritten. A failure is a warning;
 // the command still runs.
-func refreshShims(stderr io.Writer, options Options) int {
+func refreshShims(stderr io.Writer, options Options, id string) {
 	home := homeDir(options)
 	if home == "" {
-		return 0
+		return
 	}
-	if _, err := core.RefreshShims(home); err != nil {
-		var ownerErr *core.ManagedOwnerError
-		if errors.As(err, &ownerErr) {
-			return printCLIError(stderr, err)
-		}
+	_, err := core.RefreshClientShim(home, id)
+	if err != nil {
 		fmt.Fprintln(stderr, "acm: warning: could not rewrite the client shims: "+publicErrorText(err))
 	}
-	return 0
 }
 
 func runClientList(stdout, stderr io.Writer, options Options, call *parsed) int {
@@ -43,23 +39,28 @@ func runClientList(stdout, stderr io.Writer, options Options, call *parsed) int 
 	if code != 0 {
 		return code
 	}
-	infos, err := core.ManagedClientInfos(home, clientRuntime(options))
+	id := call.arg(0)
+	infos, err := core.ManagedClientInfosFor(home, id, clientRuntime(options))
 	if err != nil {
 		return printCLIError(stderr, err)
+	}
+	exitCode := 0
+	if id != "" && len(infos) > 0 && infos[0].Problem != "" {
+		exitCode = 1
 	}
 	if call.boolFlag("json") {
 		out := clientListJSON{Clients: []clientInfoJSON{}}
 		for _, info := range infos {
-			out.Clients = append(out.Clients, clientInfoJSON{info.Client, info.Installed, info.Version, info.Path})
+			out.Clients = append(out.Clients, clientInfoJSON{info.Client, info.Installed, info.Version, info.Path, core.RedactURLs(info.Problem)})
 		}
-		return writeJSON(stdout, out)
+		return max(exitCode, writeJSON(stdout, out))
 	}
 	for _, info := range infos {
 		for _, line := range info.Lines() {
 			fmt.Fprintln(stdout, line)
 		}
 	}
-	return 0
+	return exitCode
 }
 
 func runClientInstall(stdout, stderr io.Writer, options Options, call *parsed) int {
@@ -71,7 +72,12 @@ func runClientInstall(stdout, stderr io.Writer, options Options, call *parsed) i
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
 	options.clientContext = ctx
-	text, err := core.InstallManagedClient(home, id, "", clientRuntime(options))
+	version, _ := call.flag("version")
+	install := core.InstallManagedClient
+	if call.boolFlag("reinstall") {
+		install = core.ReinstallManagedClient
+	}
+	text, err := install(home, id, version, clientRuntime(options))
 	if err != nil {
 		return printCLIError(stderr, explainClientExec(err, "install "+id))
 	}
@@ -153,13 +159,18 @@ func runClientRun(_, stderr io.Writer, options Options, call *parsed) int {
 	cmdArgs := append([]string{}, call.rest...)
 	path, err := core.ManagedClientBinary(home, id)
 	if err != nil {
+		var ownerErr *core.ManagedOwnerError
+		if errors.As(err, &ownerErr) {
+			fmt.Fprintln(stderr, formatErrorLine(core.JoinSentences(err.Error(), "Nothing was run", "Repair the path or run 'acm client install "+id+" --reinstall'")))
+			return 1
+		}
 		if path != "" {
 			problem := "could not resolve " + path + " (" + strings.TrimSuffix(err.Error(), ".") + ")"
 			if errors.Is(err, fs.ErrNotExist) {
 				fmt.Fprintln(stderr, formatErrorLine(core.JoinSentences(path+" is missing", "Nothing was run", "Reinstall the client with 'acm client install "+id+"'")))
 				return 127
 			}
-			fmt.Fprintln(stderr, formatErrorLine(core.JoinSentences(problem, "Nothing was run", "Reinstall the client with 'acm client install "+id+"'")))
+			fmt.Fprintln(stderr, formatErrorLine(core.JoinSentences(problem, "Nothing was run", "Repair the path or run 'acm client install "+id+" --reinstall'")))
 			return 126
 		}
 		return printCLIError(stderr, err)
@@ -750,8 +761,30 @@ func runSchemaSource(stdout, stderr io.Writer, options Options, call *parsed) in
 	}
 	id := call.arg(0)
 	kind := "url"
-	location, ok := call.flag("url")
-	if !ok {
+	location, directURL := call.flag("url")
+	sourceFile, fromFile := call.flag("url-file")
+	switch {
+	case fromFile || call.boolFlag("url-stdin"):
+		input := options.Stdin
+		if fromFile {
+			file, err := os.Open(sourceFile)
+			if err != nil {
+				return printCLIError(stderr, err)
+			}
+			defer file.Close()
+			input = file
+		}
+		const maxSourceURL = 64 << 10
+		data, err := io.ReadAll(io.LimitReader(input, maxSourceURL+1))
+		if err != nil {
+			return printCLIError(stderr, err)
+		}
+		if len(data) > maxSourceURL || strings.TrimSpace(string(data)) == "" {
+			writeUsageError(stderr, call.node, "give one non-empty URL up to 64 KiB")
+			return 2
+		}
+		location = strings.TrimSpace(string(data))
+	case !directURL:
 		kind = "command"
 		location, _ = call.flag("command")
 	}

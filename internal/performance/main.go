@@ -154,12 +154,44 @@ func run() {
 		measureClient(acm, missing, c)
 	}
 	measurePopulated(populated)
+	measurePackageTrees(acm, root)
 	// The fixtures were installed in-process, so the shims carry this
 	// driver's version line. The binary under test rewrites them once, as
 	// it would after 'acm upgrade', before the launches are timed.
 	acm.run("refresh shims", "", nil, 0, nil, "__refresh-shims")
 	measureShims(acm, root)
 	measureUpgrade(acm, root, versionText, release)
+}
+
+func measurePackageTrees(acm cli, root string) {
+	fixture := acm
+	fixture.home = filepath.Join(root, "npm-tree-home")
+	for _, client := range clients {
+		_, err := core.InstallManagedClient(fixture.home, client.id, "1.0.0", core.ClientRuntime{
+			Fetch: func(id, _ string, dest string) error {
+				for packageIndex := 0; packageIndex < 80; packageIndex++ {
+					dir := filepath.Join(dest, "node_modules", fmt.Sprintf("fixture-package-%03d", packageIndex), "dist")
+					must(os.MkdirAll(dir, 0o755))
+					for fileIndex := 0; fileIndex < 40; fileIndex++ {
+						path := filepath.Join(dir, fmt.Sprintf("module-%02d.js", fileIndex))
+						must(os.WriteFile(path, []byte("export const value = 1;\n"), 0o644))
+					}
+				}
+				return os.WriteFile(filepath.Join(dest, id), []byte("#!/bin/sh\nprintf 'fixture-launch\\n'\n"), 0o755)
+			},
+		})
+		must(err)
+	}
+	fixture.run("npm tree refresh shims", "", nil, 0, nil, "__refresh-shims")
+	measure("npm trees client list", fixtureReadBudget, func() time.Duration {
+		return fixture.run("npm trees client list", "", nil, 0, []string{"codex", "claude", "gemini", "grok", "1.0.0"}, "client", "list")
+	})
+	measure("npm tree client list gemini", fixtureReadBudget, func() time.Duration {
+		return fixture.run("npm tree client list gemini", "", nil, 0, []string{"gemini", "1.0.0"}, "client", "list", "gemini")
+	})
+	measure("npm tree client run", fixtureReadBudget, func() time.Duration {
+		return fixture.run("npm tree client run", "", nil, 0, []string{"fixture-launch"}, "client", "run", "gemini")
+	})
 }
 
 // The shims find acm on PATH, and the upgrade probes must run against a

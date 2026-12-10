@@ -122,7 +122,7 @@ func ConfigBackups(home, client string) ([]ConfigBackup, error) {
 				continue
 			}
 			for _, stamp := range stamps {
-				if !stamp.IsDir() {
+				if !stamp.IsDir() || strings.HasPrefix(stamp.Name(), ".") {
 					continue
 				}
 				add(id, stamp.Name(), "switch", filepath.Join(switchRoot, id, stamp.Name()))

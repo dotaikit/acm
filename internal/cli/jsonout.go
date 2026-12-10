@@ -1,13 +1,17 @@
 package cli
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"io"
+	"regexp"
 	"time"
 
 	"acm/internal/core"
 )
+
+var jsonOutputString = regexp.MustCompile(`"(?:[^"\\]|\\.)*"`)
 
 // JSON output: one object per command on stdout, no color, no arrows. Every
 // key is always present so a consumer can rely on the shape; strings are
@@ -18,6 +22,20 @@ func writeJSON(stdout io.Writer, value any) int {
 	if err != nil {
 		fmt.Fprintln(stdout, "{}")
 		return 1
+	}
+	if bytes.Contains(data, []byte("://")) {
+		data = jsonOutputString.ReplaceAllFunc(data, func(raw []byte) []byte {
+			var value string
+			if !bytes.Contains(raw, []byte("://")) || json.Unmarshal(raw, &value) != nil {
+				return raw
+			}
+			public := core.RedactURLs(value)
+			if public == value {
+				return raw
+			}
+			encoded, _ := json.Marshal(public)
+			return encoded
+		})
 	}
 	fmt.Fprintln(stdout, string(data))
 	return 0
@@ -82,6 +100,7 @@ type clientInfoJSON struct {
 	Installed bool   `json:"installed"`
 	Version   string `json:"version"`
 	Path      string `json:"path"`
+	Problem   string `json:"problem,omitempty"`
 }
 
 type clientUpdateListJSON struct {

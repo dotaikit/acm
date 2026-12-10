@@ -591,6 +591,43 @@ func resolveExecutablePath(executable string) string {
 	return executable
 }
 
+// WritableExecutableAncestors reports writable directories above the
+// executable directory, stopping at the user's home.
+func WritableExecutableAncestors(home, executable string) []string {
+	if home == "" || runtime.GOOS == "windows" {
+		return nil
+	}
+	home, err := filepath.EvalSymlinks(home)
+	if err != nil {
+		return nil
+	}
+	executable = resolveExecutablePath(executable)
+	if executable == "" {
+		return nil
+	}
+	home, errHome := filepath.Abs(home)
+	dir, errDir := filepath.Abs(filepath.Dir(executable))
+	if errHome != nil || errDir != nil {
+		return nil
+	}
+	relative, err := filepath.Rel(home, dir)
+	if err != nil || !filepath.IsLocal(relative) {
+		return nil
+	}
+	var warnings []string
+	for {
+		if info, err := os.Stat(dir); err == nil && info.IsDir() && info.Mode().Perm()&0o022 != 0 {
+			quoted := "'" + strings.ReplaceAll(dir, "'", "'\"'\"'") + "'"
+			warnings = append(warnings, fmt.Sprintf("%s is group- or other-writable. Run chmod go-w %s.", dir, quoted))
+		}
+		if dir == home {
+			break
+		}
+		dir = filepath.Dir(dir)
+	}
+	return warnings
+}
+
 // Capture the identity before callers can reach the upgrade command.
 var processExecutable = snapshotProcessExecutable()
 

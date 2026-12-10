@@ -7,9 +7,9 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
-	"sync"
 	"time"
 )
 
@@ -59,13 +59,13 @@ func restoreSwitchFiles(files []switchFileSnapshot) error {
 	for _, file := range files {
 		var err error
 		if !file.existed {
-			err = os.Remove(file.path)
-			if errors.Is(err, os.ErrNotExist) {
-				err = nil
-			}
+			err = removeSwitchPath(file.path)
 		} else if file.symlink != "" {
-			_ = os.Remove(file.path)
-			err = os.Symlink(file.symlink, file.path)
+			if err = removeSwitchPath(file.path); err == nil {
+				if err = os.Symlink(file.symlink, file.path); err == nil {
+					err = syncSwitchParent(file.path)
+				}
+			}
 		} else {
 			mode := file.mode
 			if mode == 0 {
@@ -80,6 +80,40 @@ func restoreSwitchFiles(files []switchFileSnapshot) error {
 	return first
 }
 
+var syncSwitchDirectory = func(dir string) error {
+	if runtime.GOOS == "windows" {
+		return nil
+	}
+	return syncUpgradeDirectory(dir)
+}
+
+type switchSyncError struct{ error }
+
+func syncSwitchParent(path string) error {
+	dir := filepath.Dir(path)
+	if err := syncSwitchDirectory(dir); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return switchSyncError{errors.New("could not sync " + dir + ": " + err.Error())}
+	}
+	return nil
+}
+
+func removeSwitchPath(path string) error {
+	if err := unlinkSwitchPath(path); err != nil {
+		return err
+	}
+	// Replay must also sync a deletion that happened before an earlier
+	// process could make it durable.
+	return syncSwitchParent(path)
+}
+
+func unlinkSwitchPath(path string) error {
+	err := os.Remove(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	return err
+}
+
 func noteBackup(message, backup string) string {
 	if backup == "" {
 		return message
@@ -89,7 +123,13 @@ func noteBackup(message, backup string) string {
 
 func backupLiveSwitchFiles(home, client string, files []string) (string, error) {
 	dir := filepath.Join(home, ".acm", "backups", "switch", client, time.Now().UTC().Format("20060102T150405.000000000Z"))
-	wrote := false
+	parent := filepath.Dir(dir)
+	stage := ""
+	defer func() {
+		if stage != "" {
+			_ = os.RemoveAll(stage)
+		}
+	}()
 	for _, path := range files {
 		_, err := os.Lstat(path)
 		if errors.Is(err, os.ErrNotExist) {
@@ -102,20 +142,33 @@ func backupLiveSwitchFiles(home, client string, files []string) (string, error) 
 		if err != nil {
 			return "", err
 		}
-		if !wrote {
-			if err := makeAcmDir(home, dir); err != nil {
+		if stage == "" {
+			if err := makeAcmDir(home, parent); err != nil {
 				return "", err
 			}
-			wrote = true
+			stage, err = os.MkdirTemp(parent, ".backup-*")
+			if err != nil {
+				return "", err
+			}
 		}
-		if err := writePrivateFile(filepath.Join(dir, filepath.Base(path)), data); err != nil {
+		if err := replaceFileAtomic(filepath.Join(stage, filepath.Base(path)), data, 0o600); err != nil {
 			return "", err
 		}
 	}
-	if !wrote {
+	if stage == "" {
 		return "", nil
 	}
-	pruneSwitchBackups(filepath.Dir(dir))
+	if err := syncSwitchParent(filepath.Join(stage, "entry")); err != nil {
+		return "", err
+	}
+	if err := os.Rename(stage, dir); err != nil {
+		return "", err
+	}
+	stage = ""
+	if err := syncSwitchParent(dir); err != nil {
+		return "", err
+	}
+	pruneSwitchBackups(parent)
 	return dir, nil
 }
 
@@ -133,13 +186,15 @@ func pruneSwitchBackups(dir string) {
 	}
 	var stamps []string
 	for _, entry := range entries {
-		if entry.IsDir() {
+		if entry.IsDir() && !strings.HasPrefix(entry.Name(), ".") {
 			stamps = append(stamps, entry.Name())
 		}
 	}
 	sort.Strings(stamps)
 	for len(stamps) > switchBackupsKept {
-		_ = os.RemoveAll(filepath.Join(dir, stamps[0]))
+		if os.RemoveAll(filepath.Join(dir, stamps[0])) == nil {
+			_ = syncSwitchParent(filepath.Join(dir, stamps[0]))
+		}
 		stamps = stamps[1:]
 	}
 }
@@ -420,6 +475,15 @@ var atomicBeforeRename func(path string) error
 // syncs it, and renames it over path, so a write stopped at any point leaves
 // either the old file or the new one, never a truncated file.
 func writeFileAtomic(path string, data []byte, mode os.FileMode) error {
+	if err := replaceFileAtomic(path, data, mode); err != nil {
+		return err
+	}
+	return syncSwitchParent(path)
+}
+
+// replaceFileAtomic syncs the file. Callers that write several entries in
+// one directory can sync their parent together before publishing the result.
+func replaceFileAtomic(path string, data []byte, mode os.FileMode) error {
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
@@ -459,63 +523,7 @@ func writeFileAtomic(path string, data []byte, mode os.FileMode) error {
 		return err
 	}
 	cleanup = false
-	syncDirNowOrLater(dir)
 	return nil
-}
-
-// pendingDirSyncs, while a batch runs, collects the directories that
-// received a rename, so each is synced once at the end of the batch instead
-// of once per file.
-var (
-	pendingDirSyncsMu sync.Mutex
-	pendingDirSyncs   map[string]bool
-)
-
-// batchDirSyncs runs write with directory syncs deferred, then syncs each
-// directory that received a rename once, whether or not write failed. Every
-// file is still synced before its rename, so each file is either the old one
-// or the new one after a crash, as with single writes; only the point where
-// the renames become durable moves to the end of the batch. A nested call
-// joins the outer batch.
-func batchDirSyncs(write func() error) error {
-	pendingDirSyncsMu.Lock()
-	if pendingDirSyncs != nil {
-		pendingDirSyncsMu.Unlock()
-		return write()
-	}
-	pendingDirSyncs = map[string]bool{}
-	pendingDirSyncsMu.Unlock()
-	err := write()
-	pendingDirSyncsMu.Lock()
-	dirs := pendingDirSyncs
-	pendingDirSyncs = nil
-	pendingDirSyncsMu.Unlock()
-	for _, dir := range sortedKeys(dirs) {
-		syncDir(dir)
-	}
-	return err
-}
-
-func syncDirNowOrLater(dir string) {
-	pendingDirSyncsMu.Lock()
-	if pendingDirSyncs != nil {
-		pendingDirSyncs[dir] = true
-		pendingDirSyncsMu.Unlock()
-		return
-	}
-	pendingDirSyncsMu.Unlock()
-	syncDir(dir)
-}
-
-// syncDir makes a rename in dir durable. Some systems cannot sync a
-// directory; the rename itself has already happened.
-func syncDir(dir string) {
-	handle, err := os.Open(dir)
-	if err != nil {
-		return
-	}
-	_ = handle.Sync()
-	_ = handle.Close()
 }
 
 // clientFileMode keeps the permissions of a file acm rewrites; a file acm

@@ -593,37 +593,3 @@ func TestSwitchWaitsForLockThenGivesUp(t *testing.T) {
 		t.Fatal(err)
 	}
 }
-
-func TestBatchDirSyncsDefersAndClears(t *testing.T) {
-	dir := t.TempDir()
-	first := filepath.Join(dir, "a", "one")
-	second := filepath.Join(dir, "b", "two")
-	failed := errors.New("stop")
-	err := batchDirSyncs(func() error {
-		if err := writeFileAtomic(first, []byte("1\n"), 0o600); err != nil {
-			return err
-		}
-		// A nested batch joins the outer one.
-		if err := batchDirSyncs(func() error { return writeFileAtomic(second, []byte("2\n"), 0o600) }); err != nil {
-			return err
-		}
-		pendingDirSyncsMu.Lock()
-		got := len(pendingDirSyncs)
-		pendingDirSyncsMu.Unlock()
-		if got != 2 {
-			t.Errorf("pending directory syncs = %d, want 2", got)
-		}
-		return failed
-	})
-	if !errors.Is(err, failed) {
-		t.Fatalf("batch error = %v, want %v", err, failed)
-	}
-	if pendingDirSyncs != nil {
-		t.Fatalf("pending directory syncs left after the batch: %v", pendingDirSyncs)
-	}
-	for path, want := range map[string]string{first: "1\n", second: "2\n"} {
-		if data, err := os.ReadFile(path); err != nil || string(data) != want {
-			t.Errorf("%s = %q, %v; want %q", path, data, err, want)
-		}
-	}
-}

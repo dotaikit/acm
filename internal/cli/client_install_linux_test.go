@@ -29,6 +29,11 @@ func TestUpgradeRepairsLegacyManagedExecutableTree(t *testing.T) {
 	if _, err := core.InstallManagedClient(home, "gemini", "1.0.0", runtime); err != nil {
 		t.Fatal(err)
 	}
+	inactive := filepath.Join(root, "clients", "gemini", "0.9.0", "node_modules", "fixture", "index.js")
+	mustWriteFile(t, inactive, "// fixture\n", 0o644)
+	if err := os.Chmod(inactive, 0o664); err != nil {
+		t.Fatal(err)
+	}
 	if err := filepath.WalkDir(root, func(path string, entry os.DirEntry, err error) error {
 		if err == nil && entry.IsDir() {
 			return os.Chmod(path, 0o775)
@@ -45,10 +50,14 @@ func TestUpgradeRepairsLegacyManagedExecutableTree(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	upgradeDir := filepath.Join(home, "executable")
+	ancestor := filepath.Join(home, "local")
+	upgradeDir := filepath.Join(ancestor, "executable")
 	target := filepath.Join(upgradeDir, "acm")
 	mustWriteFile(t, target, fixtureOldExecutable, 0o755)
 	if err := os.Chmod(upgradeDir, 0o775); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(ancestor, 0o775); err != nil {
 		t.Fatal(err)
 	}
 	// The new process uses the same fixture shim bytes while reporting the
@@ -89,6 +98,12 @@ func TestUpgradeRepairsLegacyManagedExecutableTree(t *testing.T) {
 	if code := RunWithOptions([]string{"upgrade", "--yes"}, &stdout, &stderr, options); code != 0 ||
 		!strings.Contains(stdout.String(), "shims: refreshed") {
 		t.Fatalf("upgrade exit %d, stdout %s, stderr %s", code, &stdout, &stderr)
+	}
+	for _, want := range []string{"chmod go-w '" + ancestor + "'", "gemini 0.9.0 had group-", "gemini 1.0.0 had group-",
+		"acm client install gemini --reinstall --version 0.9.0", "acm client install gemini --reinstall --version 1.0.0"} {
+		if !strings.Contains(stderr.String(), want) {
+			t.Fatalf("upgrade warning lacks %q: %s", want, &stderr)
+		}
 	}
 	if after, err := os.Lstat(shim); err != nil || !os.SameFile(before, after) ||
 		after.Mode() != 0o755 || !bytes.Equal(shimBytes, mustReadCLI(t, shim)) {
@@ -139,7 +154,8 @@ func TestBootstrapSecuresExecutableDirectoryUnderUmask002(t *testing.T) {
 		cmd := exec.Command("sh", "-c", `umask 002; exec sh "$1"`, "fixture", installer)
 		cmd.Env = []string{"HOME=" + home, "PATH=" + filepath.Join(downloads, "bin") + ":/usr/bin:/bin",
 			"ACM_VERSION=v1.2.3", "ACM_CHANNEL=pre", "ACM_COMPLETION=no", "FIXTURE_DOWNLOADS=" + downloads}
-		if out, err := cmd.CombinedOutput(); err != nil {
+		out, err := cmd.CombinedOutput()
+		if err != nil {
 			t.Fatalf("bootstrap legacy=%v: %v: %s", legacy, err, out)
 		}
 		for _, path := range []string{executableDir, filepath.Dir(executableDir), filepath.Join(home, ".acm")} {
@@ -150,6 +166,16 @@ func TestBootstrapSecuresExecutableDirectoryUnderUmask002(t *testing.T) {
 		if info, err := os.Lstat(filepath.Join(executableDir, "acm")); err != nil || info.Mode() != 0o755 {
 			t.Fatalf("bootstrap executable: %v, %v", info, err)
 		}
+	}
+	ancestor := filepath.Dir(executableDir)
+	if err := os.Chmod(ancestor, 0o775); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command("sh", installer)
+	cmd.Env = []string{"HOME=" + home, "PATH=" + filepath.Join(downloads, "bin") + ":/usr/bin:/bin",
+		"ACM_VERSION=v1.2.3", "ACM_CHANNEL=pre", "ACM_COMPLETION=no", "FIXTURE_DOWNLOADS=" + downloads}
+	if out, err := cmd.CombinedOutput(); err != nil || !strings.Contains(string(out), "chmod go-w '"+ancestor+"'") {
+		t.Fatalf("bootstrap with writable ancestor: %v: %s", err, out)
 	}
 }
 
@@ -212,7 +238,7 @@ func TestPinnedClientUpdateNamesPinAndUnpin(t *testing.T) {
 	if err := core.PinManagedClient(home, "gemini", "2.0.0"); err != nil {
 		t.Fatal(err)
 	}
-	runtime.Fetch = func(string, string, string) error { return core.ErrNPMInstall }
+	runtime.Fetch = func(string, string, string) error { return core.ErrClientVersionResolution }
 	var stdout, stderr bytes.Buffer
 	if code := RunWithOptions([]string{"client", "update", "gemini"}, &stdout, &stderr, Options{Home: home, Client: runtime}); code != 1 ||
 		!strings.Contains(stderr.String(), "acm client pin gemini <version>") || !strings.Contains(stderr.String(), "acm client unpin gemini") {
