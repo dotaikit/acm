@@ -300,7 +300,7 @@ func (options UpgradeOptions) withDefaults() UpgradeOptions {
 		options.GOOS = runtime.GOOS
 	}
 	if options.GOARCH == "" {
-		options.GOARCH = runtime.GOARCH
+		options.GOARCH = upgradeGOARCH(options.GOOS)
 	}
 	if options.Client == nil {
 		options.Client = &http.Client{}
@@ -315,6 +315,31 @@ func (options UpgradeOptions) withDefaults() UpgradeOptions {
 		options.Channel = ""
 	}
 	return options
+}
+
+// hostArchProbe reports whether a darwin process is translated and whether
+// the machine can run arm64. Tests set it. Production leaves it nil and
+// reads sysctl.proc_translated and hw.optional.arm64.
+var hostArchProbe func() (translated bool, arm64 bool)
+
+// upgradeGOARCH is the asset architecture. An explicit GOARCH skips this.
+// On darwin, a translated process or an Apple Silicon machine selects arm64
+// so a Rosetta install moves to the native binary. Other systems use the
+// running architecture.
+func upgradeGOARCH(goos string) string {
+	if goos != "darwin" {
+		return runtime.GOARCH
+	}
+	translated, arm64 := false, false
+	if hostArchProbe != nil {
+		translated, arm64 = hostArchProbe()
+	} else {
+		translated, arm64 = probeDarwinHostArch()
+	}
+	if translated || arm64 {
+		return "arm64"
+	}
+	return runtime.GOARCH
 }
 
 func (options UpgradeOptions) validateChannel() error {

@@ -272,3 +272,261 @@ func TestRunPlainKeepsExitCodeWithoutTerminal(t *testing.T) {
 		t.Fatalf("plain = %d %v", code, err)
 	}
 }
+
+// queryReturnMargin is scheduling room after a query that stops at its budget.
+// The read itself does not wait.
+const queryReturnMargin = 200 * time.Millisecond
+
+// TestQueryTerminalSharedDescriptorBudget models a macOS /dev/fd reopen:
+// the read descriptor is a duplicate, so it shares the caller's file
+// description and O_NONBLOCK does not create a private nonblocking mode.
+// The pre.8 read on that descriptor stays blocked for the whole budget.
+// The fixed query returns within the budget plus a small margin, blocking
+// or not, and leaves the caller's termios, flags, and description in place.
+func TestQueryTerminalSharedDescriptorBudget(t *testing.T) {
+	provePre8SharedReadExceedsBudget(t)
+	for _, nonblocking := range []bool{false, true} {
+		name := "blocking"
+		if nonblocking {
+			name = "nonblocking"
+		}
+		t.Run(name, func(t *testing.T) {
+			master, slave := openPTY(t)
+			fd := int(slave.Fd())
+			shared := duplicateSharingDescription(t, fd)
+			defer syscall.Close(shared)
+			if err := syscall.SetNonblock(shared, nonblocking); err != nil {
+				t.Fatal(err)
+			}
+			if nonblocking == (statusFlags(t, fd)&syscall.O_NONBLOCK == 0) {
+				t.Fatal("duplicate did not share file status flags")
+			}
+			snap := snapTTY(t, fd)
+			var kittyOK, alt bool
+			limit := 2*terminalQueryBudget + queryReturnMargin
+			elapsed := withinBudget(t, limit, func() { master.Close() }, func() {
+				_, kittyOK = queryKitty(shared)
+				alt = alternateScreenActive(shared)
+			})
+			if kittyOK {
+				t.Fatal("silent terminal reported kitty flags")
+			}
+			if alt {
+				t.Fatal("silent terminal reported the alternate screen")
+			}
+			if elapsed > limit {
+				t.Fatalf("silent queries took %s", elapsed)
+			}
+			snap.matches(t, fd)
+		})
+	}
+}
+
+func TestQueryTerminalReadsCompleteKittyReply(t *testing.T) {
+	for _, nonblocking := range []bool{false, true} {
+		name := "blocking"
+		if nonblocking {
+			name = "nonblocking"
+		}
+		t.Run(name, func(t *testing.T) {
+			master, slave := openPTY(t)
+			fd := int(slave.Fd())
+			shared := duplicateSharingDescription(t, fd)
+			defer syscall.Close(shared)
+			if err := syscall.SetNonblock(shared, nonblocking); err != nil {
+				t.Fatal(err)
+			}
+			go writeWhenContains(master, []byte("\x1b[?u"), []byte("\x1b[?5u"))
+			snap := snapTTY(t, fd)
+			var flags int
+			var ok bool
+			limit := terminalQueryBudget + queryReturnMargin
+			elapsed := withinBudget(t, limit, func() { master.Close() }, func() {
+				flags, ok = queryKitty(shared)
+			})
+			if !ok || flags != 5 {
+				t.Fatalf("kitty flags = %d, ok %v, after %s", flags, ok, elapsed)
+			}
+			if queued := queuedInput(t, shared); queued != 0 {
+				t.Fatalf("left %d reply bytes unread", queued)
+			}
+			snap.matches(t, fd)
+		})
+	}
+}
+
+// provePre8SharedReadExceedsBudget runs the pre.8 read: non-canonical mode
+// without VMIN=0, and a blocking read on a duplicate of the caller's
+// descriptor. That is the macOS /dev/fd case, where O_NONBLOCK does not
+// apply. The read is still blocked when the budget ends.
+func provePre8SharedReadExceedsBudget(t *testing.T) {
+	t.Helper()
+	master, slave := openPTY(t)
+	fd := int(slave.Fd())
+	if err := syscall.SetNonblock(fd, false); err != nil {
+		t.Fatal(err)
+	}
+	term, err := getTermios(fd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw := *term
+	raw.Lflag &^= syscall.ICANON | syscall.ECHO
+	if raw.Cc[syscall.VMIN] == 0 && raw.Cc[syscall.VTIME] == 0 {
+		t.Fatal("fixture would not block in non-canonical mode")
+	}
+	entered := make(chan struct{})
+	done := make(chan struct{})
+	go func() {
+		pre8SharedRead(fd, entered)
+		close(done)
+	}()
+	select {
+	case <-entered:
+	case <-time.After(time.Second):
+		t.Fatal("pre.8 shared read did not start")
+	}
+	select {
+	case <-done:
+		t.Fatal("pre.8 shared read returned inside the budget")
+	case <-time.After(terminalQueryBudget):
+	}
+	if _, err := master.Write(bytes.Repeat([]byte{1}, 64)); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("pre.8 shared read stayed blocked after input arrived")
+	}
+}
+
+// pre8SharedRead is the pre.8 query read on a descriptor that shares the
+// caller's file description. It does not set VMIN or O_NONBLOCK. entered is
+// closed once that read is about to block.
+func pre8SharedRead(fd int, entered chan struct{}) {
+	saved, err := getTermios(fd)
+	if err != nil {
+		return
+	}
+	temp := *saved
+	temp.Lflag &^= syscall.ICANON | syscall.ECHO
+	if err := setTermios(fd, &temp); err != nil {
+		return
+	}
+	defer setTermios(fd, saved)
+	side, err := syscall.Dup(fd)
+	if err != nil {
+		return
+	}
+	defer syscall.Close(side)
+	_ = syscall.SetNonblock(side, false)
+	close(entered)
+	buf := make([]byte, 8)
+	_, _ = syscall.Read(side, buf)
+}
+
+func duplicateSharingDescription(t *testing.T, fd int) int {
+	t.Helper()
+	shared, err := syscall.Dup(fd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return shared
+}
+
+func writeWhenContains(master *os.File, needle, reply []byte) {
+	buf := make([]byte, 256)
+	var pending []byte
+	for {
+		n, err := master.Read(buf)
+		if n > 0 {
+			pending = append(pending, buf[:n]...)
+			if bytes.Contains(pending, needle) {
+				_, _ = master.Write(reply)
+				return
+			}
+		}
+		if err != nil {
+			return
+		}
+	}
+}
+
+type ttySnap struct {
+	term  syscall.Termios
+	flags int
+	stat  syscall.Stat_t
+}
+
+func snapTTY(t *testing.T, fd int) ttySnap {
+	t.Helper()
+	term, err := getTermios(fd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var stat syscall.Stat_t
+	if err := syscall.Fstat(fd, &stat); err != nil {
+		t.Fatal(err)
+	}
+	return ttySnap{term: *term, flags: statusFlags(t, fd), stat: stat}
+}
+
+func (snap ttySnap) matches(t *testing.T, fd int) {
+	t.Helper()
+	got := snapTTY(t, fd)
+	if got.term != snap.term {
+		t.Fatalf("termios changed: %#v -> %#v", snap.term, got.term)
+	}
+	if got.flags != snap.flags {
+		t.Fatalf("file status flags changed: %#x -> %#x", snap.flags, got.flags)
+	}
+	if got.stat.Dev != snap.stat.Dev || got.stat.Ino != snap.stat.Ino {
+		t.Fatalf("stdin description changed: %d:%d -> %d:%d", snap.stat.Dev, snap.stat.Ino, got.stat.Dev, got.stat.Ino)
+	}
+}
+
+func statusFlags(t *testing.T, fd int) int {
+	t.Helper()
+	flags, err := fileStatusFlags(fd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return flags
+}
+
+func queuedInput(t *testing.T, fd int) int {
+	t.Helper()
+	var n int
+	_, _, errno := syscall.Syscall(syscall.SYS_IOCTL, uintptr(fd), syscall.TIOCINQ, uintptr(unsafe.Pointer(&n)))
+	if errno != 0 {
+		t.Fatal(errno)
+	}
+	return n
+}
+
+func withinBudget(t *testing.T, limit time.Duration, cancel func(), fn func()) time.Duration {
+	t.Helper()
+	done := make(chan struct{})
+	start := time.Now()
+	go func() {
+		defer close(done)
+		fn()
+	}()
+	timer := time.NewTimer(limit)
+	defer timer.Stop()
+	select {
+	case <-done:
+		elapsed := time.Since(start)
+		if elapsed > limit {
+			t.Fatalf("took %s, limit %s", elapsed, limit)
+		}
+		return elapsed
+	case <-timer.C:
+		if cancel != nil {
+			cancel()
+		}
+		t.Fatalf("still running after %s", limit)
+		return limit
+	}
+}

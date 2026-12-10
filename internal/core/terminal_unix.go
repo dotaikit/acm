@@ -99,6 +99,13 @@ func alternateScreenActive(fd int) bool {
 // terminal to the shell. An unread reply stays in the input buffer and appears
 // as typed text, such as 1049;2$y. The query is skipped when this process
 // cannot read the controlling terminal.
+//
+// The read uses a duplicate of fd. That duplicate shares the caller's file
+// description, which is what opening /dev/fd/N does on macOS. O_NONBLOCK is
+// not used: on a shared description it would change the caller's file status
+// flags, and on macOS it does not take effect. Non-canonical VMIN=0 and
+// VTIME=0 make read return immediately on a blocking descriptor, so a silent
+// terminal cannot hold the call past terminalQueryBudget.
 func queryTerminal(fd int, request []byte, ready func([]byte) bool) ([]byte, bool) {
 	if !claimTerminal(fd) {
 		return nil, false
@@ -107,50 +114,87 @@ func queryTerminal(fd int, request []byte, ready func([]byte) bool) ([]byte, boo
 	if err != nil {
 		return nil, false
 	}
-	temp := *saved
-	temp.Lflag &^= syscall.ICANON | syscall.ECHO
-	if err := setTermios(fd, &temp); err != nil {
-		return nil, false
-	}
-	defer setTermios(fd, saved)
-	// A second open has its own file description, so nonblocking reads do not
-	// change the stdin the client and the shell still use.
-	side, err := os.OpenFile("/dev/fd/"+strconv.Itoa(fd), os.O_RDWR|syscall.O_NONBLOCK, 0)
+	flags, err := fileStatusFlags(fd)
 	if err != nil {
 		return nil, false
 	}
-	defer side.Close()
-	sideFD := int(side.Fd())
-	if _, err := syscall.Write(sideFD, request); err != nil {
+	temp := *saved
+	temp.Lflag &^= syscall.ICANON | syscall.ECHO
+	temp.Cc[syscall.VMIN] = 0
+	temp.Cc[syscall.VTIME] = 0
+	if err := setTermios(fd, &temp); err != nil {
+		return nil, false
+	}
+	defer func() {
+		_ = setTermios(fd, saved)
+		_ = setFileStatusFlags(fd, flags)
+	}()
+	side, err := syscall.Dup(fd)
+	if err != nil {
+		return nil, false
+	}
+	defer syscall.Close(side)
+	if _, err := syscall.Write(side, request); err != nil {
 		return nil, false
 	}
 	deadline := time.Now().Add(terminalQueryBudget)
 	buf := make([]byte, 0, 128)
 	tmp := make([]byte, 128)
-	for {
-		if ready != nil && len(buf) > 0 && ready(buf) {
-			return buf, true
+	readChunk := func() bool {
+		for spins := 0; spins < 8; spins++ {
+			n, readErr := syscall.Read(side, tmp)
+			if readErr == syscall.EINTR {
+				continue
+			}
+			if n > 0 {
+				buf = append(buf, tmp[:n]...)
+				return true
+			}
+			return false
 		}
-		if time.Now().After(deadline) {
-			break
-		}
-		n, readErr := syscall.Read(sideFD, tmp)
-		if n > 0 {
-			buf = append(buf, tmp[:n]...)
-			continue
-		}
-		if readErr == syscall.EAGAIN || readErr == syscall.EWOULDBLOCK || readErr == syscall.EINTR {
-			time.Sleep(2 * time.Millisecond)
-			continue
-		}
-		if readErr != nil {
-			break
-		}
+		return false
 	}
-	if ready != nil && ready(buf) {
+	for time.Now().Before(deadline) {
+		if readChunk() {
+			if ready != nil && ready(buf) {
+				return buf, true
+			}
+			continue
+		}
+		remain := time.Until(deadline)
+		if remain <= 0 {
+			break
+		}
+		pause := 2 * time.Millisecond
+		if remain < pause {
+			pause = remain
+		}
+		time.Sleep(pause)
+	}
+	// A reply can arrive during the last pause. One more read does not wait.
+	if readChunk() && ready != nil && ready(buf) {
+		return buf, true
+	}
+	if ready != nil && len(buf) > 0 && ready(buf) {
 		return buf, true
 	}
 	return nil, false
+}
+
+func fileStatusFlags(fd int) (int, error) {
+	flags, _, errno := syscall.Syscall(syscall.SYS_FCNTL, uintptr(fd), uintptr(syscall.F_GETFL), 0)
+	if errno != 0 {
+		return 0, errno
+	}
+	return int(flags), nil
+}
+
+func setFileStatusFlags(fd, flags int) error {
+	_, _, errno := syscall.Syscall(syscall.SYS_FCNTL, uintptr(fd), uintptr(syscall.F_SETFL), uintptr(flags))
+	if errno != 0 {
+		return errno
+	}
+	return nil
 }
 
 // claimTerminal makes the caller the foreground process group. A controlling

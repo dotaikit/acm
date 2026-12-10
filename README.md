@@ -29,7 +29,7 @@ Set `ACM_CHANNEL=pre` to install the latest version on the pre channel and save 
 )
 ```
 
-Export the variables before running the block. The installer requires curl 7.83.0 or newer. The GitHub CLI walkthrough below also supports a manual install. The installer detects the OS and architecture and verifies the archive against `checksums.txt`.
+Export the variables before running the block. The installer requires curl 7.83.0 or newer. The GitHub CLI walkthrough below also supports a manual install. The installer detects the OS and architecture and verifies the archive against `checksums.txt`. On macOS, installs and upgrades use the native arm64 build on Apple Silicon, including from a Rosetta shell.
 
 ### Windows
 
@@ -223,6 +223,8 @@ Use the matching archive for your platform:
 - `acm_<version>_linux_arm64.tar.gz`
 - `acm_<version>_windows_amd64.zip`
 - `acm_<version>_windows_arm64.zip`
+
+On Apple Silicon, use the darwin_arm64 archive, including from a Rosetta shell.
 
 ### Windows manual install
 
@@ -1460,7 +1462,7 @@ acm upgrade --pre
 acm upgrade --yes
 ```
 
-The updater downloads the platform-specific release artifact from `dotaikit/acm`, verifies it against `checksums.txt`, extracts the `acm` binary, and replaces the currently running executable. macOS and Linux self-update are supported. On Windows, use `acm upgrade --check --pre` for a one-time preview-channel check, or `acm upgrade --check` to use the saved channel. If it reports an update for a manual install, use the pinned Windows installer with the reported `latest` version. Set `$env:ACM_CHANNEL = "pre"` before running the installer if you also want to save the pre channel.
+The updater downloads the platform-specific release artifact from `dotaikit/acm`, verifies it against `checksums.txt`, extracts the `acm` binary, and replaces the currently running executable. On macOS, an upgrade uses the native arm64 build on Apple Silicon, including from a Rosetta shell, so a translated install moves to arm64 the next time it upgrades. The selected asset is reported. macOS and Linux self-update are supported. On Windows, use `acm upgrade --check --pre` for a one-time preview-channel check, or `acm upgrade --check` to use the saved channel. If it reports an update for a manual install, use the pinned Windows installer with the reported `latest` version. Set `$env:ACM_CHANNEL = "pre"` before running the installer if you also want to save the pre channel.
 
 With a terminal on stderr, a long download reports bytes received about every five seconds while data is arriving. The download stops after five seconds without progress or one hour across both files. The checksum file is limited to 1 MiB and the archive to 64 MiB. If the download fails, acm keeps the current executable.
 

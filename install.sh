@@ -87,12 +87,22 @@ darwin | linux) ;;
 *) fail "unsupported OS: $os" ;;
 esac
 
-machine="$(uname -m)"
-case "$machine" in
-x86_64 | amd64) arch="amd64" ;;
-arm64 | aarch64) arch="arm64" ;;
-*) fail "unsupported architecture: $machine" ;;
-esac
+# uname -m reports x86_64 in a Rosetta shell. Apple Silicon can run the
+# native arm64 build even then: hw.optional.arm64 is 1 on those machines.
+arch=
+if [ "$os" = darwin ]; then
+	if [ "$(sysctl -n hw.optional.arm64 2>/dev/null || true)" = 1 ]; then
+		arch=arm64
+	fi
+fi
+if [ -z "$arch" ]; then
+	machine="$(uname -m)"
+	case "$machine" in
+	x86_64 | amd64) arch="amd64" ;;
+	arm64 | aarch64) arch="arm64" ;;
+	*) fail "unsupported architecture: $machine" ;;
+	esac
+fi
 
 formal_version='(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)'
 release_version="$formal_version(-pre\.[1-9][0-9]*)?"
