@@ -77,7 +77,7 @@ func TestRunUpgradeCheck(t *testing.T) {
 		t.Fatalf("exit %d field stderr", code)
 	}
 	output := stdout.String()
-	if !strings.Contains(output, "latest:   0.2.0") || !strings.Contains(output, "status:   update available") {
+	if !strings.Contains(output, "Current version:  0.1.0-dev\nNew version:      0.2.0\n") {
 		t.Fatal("field stdout")
 	}
 }
@@ -101,7 +101,7 @@ func TestRunUpgradeRequiresConfirmation(t *testing.T) {
 		IsTerminal: func() bool { return true },
 		Upgrade:    upgrade,
 	})
-	if code != 0 || stdout.Len() != 0 || !strings.HasSuffix(stderr.String(), "Continue? [y/N] Cancelled. Nothing was changed.\n") || strings.Contains(stdout.String(), "Continue?") {
+	if code != 0 || stdout.Len() != 0 || !strings.HasSuffix(stderr.String(), "Current version:  0.1.0-dev\nNew version:      0.2.0\nUpgrade now? [y/N] Cancelled. Nothing was changed.\n") || strings.Contains(stdout.String(), "Upgrade now?") {
 		t.Fatalf("cancelled upgrade = %d %q %q", code, stdout.String(), stderr.String())
 	}
 	stdout.Reset()
@@ -172,10 +172,10 @@ func TestRunUpgradePackageManagedInstallPrintsCommand(t *testing.T) {
 		t.Fatalf("exit %d field stderr", code)
 	}
 	output := stdout.String()
-	if !strings.Contains(output, "managed-by:       homebrew") || !strings.Contains(output, "upgrade-command:  brew update && brew upgrade acm") {
+	if !strings.Contains(output, "Managed by:       homebrew") || !strings.Contains(output, "Upgrade command:  brew update && brew upgrade acm") {
 		t.Fatal("field stdout")
 	}
-	if strings.Contains(output, "Continue? [y/N]") || strings.Contains(output, "Updated acm") {
+	if strings.Contains(output, "[y/N]") || strings.Contains(output, "Updated acm") {
 		t.Fatal("field stdout")
 	}
 }
@@ -211,7 +211,7 @@ func TestUpgradeChannelFlagDoesNotSave(t *testing.T) {
 	stdout.Reset()
 	stderr.Reset()
 	code = RunWithOptions([]string{"upgrade", "--pre", "--check"}, &stdout, &stderr, options)
-	if code != 0 || !strings.Contains(stdout.String(), "channel:  pre") || !strings.Contains(stdout.String(), "latest:   0.1.0-pre.4") {
+	if code != 0 || !strings.Contains(stdout.String(), "New version:      0.1.0-pre.4 (pre-release)") {
 		t.Fatalf("exit %d field stdout field stderr", code)
 	}
 	if _, err := os.Stat(filepath.Join(home, ".acm", "update.json")); !os.IsNotExist(err) {
@@ -227,7 +227,7 @@ func TestUpgradeChannelFlagDoesNotSave(t *testing.T) {
 	stdout.Reset()
 	stderr.Reset()
 	code = RunWithOptions([]string{"upgrade", "--check"}, &stdout, &stderr, options)
-	if code != 0 || !strings.Contains(stdout.String(), "latest:   0.1.0-pre.4") {
+	if code != 0 || !strings.Contains(stdout.String(), "New version:      0.1.0-pre.4 (pre-release)") {
 		t.Fatalf("exit %d field stdout field stderr", code)
 	}
 }
@@ -379,7 +379,7 @@ func TestTemporaryHomeAccountCommands(t *testing.T) {
 	runOK([]string{"config", "discard", "codex", "--yes"}, "", "Discarded changes to codex/")
 	runOK([]string{"config", "remove", "codex", "work"}, "", "Removed codex/work.")
 	runOK([]string{"config", "list"}, "", "codex")
-	runOK([]string{"doctor"}, "", "codex config")
+	runOK([]string{"doctor"}, "", "Codex config")
 	var stdout, stderr bytes.Buffer
 	code := RunWithOptions([]string{"doctor"}, &stdout, &stderr, Options{Home: home})
 	if code != 0 || strings.Contains(stdout.String(), "shim") || strings.Contains(stdout.String(), "runtime root") {
@@ -442,7 +442,7 @@ func TestRunDoctor(t *testing.T) {
 	}
 	output := stdout.String()
 	for _, client := range []string{"codex", "claude", "gemini", "grok"} {
-		if !strings.Contains(output, client+" config") {
+		if !strings.Contains(output, strings.ToUpper(client[:1])+client[1:]+" config") {
 			t.Fatalf("doctor output has no %s: %q", client, output)
 		}
 	}

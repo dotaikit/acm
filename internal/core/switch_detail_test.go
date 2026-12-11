@@ -32,11 +32,11 @@ func TestSwitchShowHidesSecrets(t *testing.T) {
 		want   []string
 		secret string
 	}{
-		{"codex", "proxy", []string{"codex/proxy", "description: proxy api", "login: apikey", "endpoint: https://proxy.example/v1", "model: gpt-test", "key: set", "current: no"}, "sk-codex-secret"},
-		{"claude", "relay", []string{"login: api", "endpoint: https://relay.example", "model: claude-test", "key: set"}, "sk-claude-secret"},
-		{"gemini", "studio", []string{"login: api", "endpoint: https://gemini.example", "model: gemini-2.5-flash", "key: set"}, "sk-gemini-secret"},
-		{"grok", "build", []string{"login: api", "endpoint: https://api.example", "model: grok-4.7", "key: set"}, "sk-grok-secret"},
-		{"codex", "chatgpt", []string{"login: chatgpt", "identity: acc", "key: not set", "credentials: set", "description: ChatGPT 账号"}, "refresh-secret"},
+		{"codex", "proxy", []string{"codex/proxy", "Description: proxy api", "Login: apikey", "Endpoint: https://proxy.example/v1", "Model: gpt-test", "Key: set", "Current: no"}, "sk-codex-secret"},
+		{"claude", "relay", []string{"Login: api", "Endpoint: https://relay.example", "Model: claude-test", "Key: set"}, "sk-claude-secret"},
+		{"gemini", "studio", []string{"Login: api", "Endpoint: https://gemini.example", "Model: gemini-2.5-flash", "Key: set"}, "sk-gemini-secret"},
+		{"grok", "build", []string{"Login: api", "Endpoint: https://api.example", "Model: grok-4.7", "Key: set"}, "sk-grok-secret"},
+		{"codex", "chatgpt", []string{"Login: chatgpt", "Identity: acc", "Key: not set", "Credentials: set", "Description: ChatGPT 账号"}, "refresh-secret"},
 	}
 	for _, item := range cases {
 		text, err := SwitchShow(home, item.client, item.name)
@@ -56,7 +56,7 @@ func TestSwitchShowHidesSecrets(t *testing.T) {
 		t.Fatal(err)
 	}
 	saved, err := SwitchShow(home, "codex", "proxy")
-	if err != nil || !strings.Contains(strings.Join(strings.Fields(saved), " "), "current: yes") {
+	if err != nil || !strings.Contains(strings.Join(strings.Fields(saved), " "), "Current: yes") {
 		t.Fatalf("current show = %q %v", saved, err)
 	}
 }
@@ -123,7 +123,7 @@ func TestSwitchEditUpdatesSavedAndCurrentAccount(t *testing.T) {
 		t.Fatal("description edit changed codex config")
 	}
 	shown, err := SwitchShow(home, "codex", "proxy")
-	if err != nil || !strings.Contains(strings.Join(strings.Fields(shown), " "), "description: renamed proxy") || strings.Contains(shown, "sk-codex-secret") {
+	if err != nil || !strings.Contains(strings.Join(strings.Fields(shown), " "), "Description: renamed proxy") || strings.Contains(shown, "sk-codex-secret") {
 		t.Fatalf("description show = %q %v", shown, err)
 	}
 

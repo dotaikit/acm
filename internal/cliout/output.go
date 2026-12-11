@@ -5,6 +5,7 @@ import (
 	"io"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 )
 
 // Rows writes columns separated by at least two display cells. Render can
@@ -38,14 +39,23 @@ func Rows(out io.Writer, rows [][]string, render func(row, column int, cell stri
 
 func Record(out io.Writer, fields ...[2]string) {
 	if len(fields) == 1 {
-		fmt.Fprintf(out, "%s: %s\n", Text(fields[0][0]), Text(fields[0][1]))
+		fmt.Fprintf(out, "%s: %s\n", Text(Label(fields[0][0])), Text(fields[0][1]))
 		return
 	}
 	rows := make([][]string, 0, len(fields))
 	for _, field := range fields {
-		rows = append(rows, []string{field[0] + ":", field[1]})
+		rows = append(rows, []string{Label(field[0]) + ":", field[1]})
 	}
 	Rows(out, rows, nil)
+}
+
+// Label gives a record label in sentence case, as marlo's records do.
+func Label(value string) string {
+	first, size := utf8.DecodeRuneInString(value)
+	if size == 0 {
+		return value
+	}
+	return string(unicode.ToUpper(first)) + value[size:]
 }
 
 func Text(value string) string {

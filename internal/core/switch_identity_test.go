@@ -24,11 +24,11 @@ func TestClaudeIdentityIgnoresSparsePatch(t *testing.T) {
 		t.Fatalf("status = %q %v", status, err)
 	}
 	saved, err := SwitchShow(home, "claude", "claude")
-	if err != nil || !strings.Contains(strings.Join(strings.Fields(saved), " "), "current: no") {
+	if err != nil || !strings.Contains(strings.Join(strings.Fields(saved), " "), "Current: no") {
 		t.Fatalf("official show = %q %v", saved, err)
 	}
 	current, err := SwitchShow(home, "claude", "relay")
-	if err != nil || !strings.Contains(strings.Join(strings.Fields(current), " "), "current: no") || strings.Contains(current, "secret") {
+	if err != nil || !strings.Contains(strings.Join(strings.Fields(current), " "), "Current: no") || strings.Contains(current, "secret") {
 		t.Fatal("relay show mismatch")
 	}
 	if _, err := ApplySwitch(home, "claude", "relay"); err != nil {

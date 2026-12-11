@@ -39,7 +39,7 @@ func TestUpgradeStableCheckReportsVersionOlderThanLocalPre(t *testing.T) {
 			t.Fatalf("check exit %d, stderr %q", code, stderr.String())
 		}
 		if len(args) == 2 {
-			if !strings.Contains(stdout.String(), "latest:   0.1.0\nstatus:   installed version is newer\n") {
+			if !strings.Contains(stdout.String(), "Current version: 0.2.0-pre.2\nInstalled version is newer than the latest release.\n") {
 				t.Fatalf("check output %q", stdout.String())
 			}
 		} else {
@@ -132,7 +132,7 @@ func TestWindowsUpToDateUpgradeSucceeds(t *testing.T) {
 		Home: t.TempDir(), IsTerminal: func() bool { return true },
 		Upgrade: UpgradeOptions{APIBaseURL: server.URL, GOOS: "windows", GOARCH: "amd64", Client: server.Client()},
 	})
-	if code != 0 || !strings.Contains(stdout.String(), "status:   up-to-date") || stderr.Len() != 0 {
+	if code != 0 || stdout.String() != "Current version: 0.1.0\nAlready up to date.\n" || stderr.String() != "Checking version\n" {
 		t.Fatalf("exit %d, stdout %q, stderr %q", code, stdout.String(), stderr.String())
 	}
 }
@@ -199,7 +199,7 @@ func TestWindowsUpgradeReportsUnsupportedWithoutConfirmation(t *testing.T) {
 		Home: t.TempDir(), IsTerminal: func() bool { return true },
 		Upgrade: UpgradeOptions{APIBaseURL: server.URL, GOOS: "windows", GOARCH: "amd64", Client: server.Client()},
 	})
-	if code != 1 || !strings.Contains(stderr.String(), "self-update is not supported on Windows") || strings.Contains(stderr.String(), "Continue?") {
+	if code != 1 || !strings.Contains(stderr.String(), "self-update is not supported on Windows") || strings.Contains(stderr.String(), "[y/N]") {
 		t.Fatalf("exit %d, stderr %q", code, stderr.String())
 	}
 }
@@ -247,12 +247,13 @@ func TestRunUpgradeInstallsConfirmedReleaseWithoutRequery(t *testing.T) {
 		t.Fatalf("shim refresh = %v", refreshed)
 	}
 	data, err := os.ReadFile(path)
-	question := ") with " + version + ". The current binary is kept as " + path + ".old. Continue? [y/N] "
-	if code != 0 || !strings.Contains(stderr.String(), "This replaces "+path+" (") || !strings.Contains(stderr.String(), question) || err != nil || string(data) != fixtureNewExecutable {
+	question := "New version:      " + version + "\nUpgrade now? [y/N] "
+	if code != 0 || !strings.Contains(stderr.String(), question) || err != nil || string(data) != fixtureNewExecutable {
 		t.Fatalf("confirmed release not installed, exit=%d, read error=%v", code, err)
 	}
+	assertShortQuestion(t, stderr.String())
 	if lists.Load() != 0 || latest.Load() != 1 ||
-		strings.Contains(stdout.String(), "This replaces") ||
+		strings.Contains(stdout.String(), "Upgrade now?") ||
 		!strings.Contains(stdout.String(), "Updated acm to "+version) {
 		t.Fatal("confirmation, installed release, and query count disagree")
 	}

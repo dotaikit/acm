@@ -95,7 +95,7 @@ func measureUpgrade(acm cli, root, versionText, version string) {
 	defer closeServer()
 
 	measure("upgrade check", budget{p95: time.Second}, func() time.Duration {
-		return acm.run("upgrade check", "", env, 0, []string{"latest:   " + version, "status:   update available"}, "upgrade", "--check")
+		return acm.run("upgrade check", "", env, 0, []string{"New version:      " + version}, "upgrade", "--check")
 	})
 	before := treeDigest(root)
 	assertFailure := func(result commandResult, label string, want ...string) {
@@ -123,10 +123,10 @@ func measureUpgrade(acm cli, root, versionText, version string) {
 		fault, arg, message          string
 		minTotal, maxTotal, maxFirst time.Duration
 	}{
-		{"later page", "--check", "release query failed: fetch releases: request timed out (query deadline exceeded (10s))", 10 * time.Second, 11 * time.Second, 1500 * time.Millisecond},
-		{"latest", "--check", "release query failed: fetch latest release: request timed out (query deadline exceeded (10s))", 10 * time.Second, 11 * time.Second, 1500 * time.Millisecond},
-		{"checksum body", "--yes", "download failed (checksum): no download progress", 5 * time.Second, 6 * time.Second, time.Second},
-		{"archive body", "--yes", "download failed (archive): no download progress", 6 * time.Second, 7 * time.Second, time.Second},
+		{"later page", "--check", "release query failed: fetch releases: request timed out (query deadline exceeded (10s))", 10 * time.Second, 11 * time.Second, 11 * time.Second},
+		{"latest", "--check", "release query failed: fetch latest release: request timed out (query deadline exceeded (10s))", 10 * time.Second, 11 * time.Second, 11 * time.Second},
+		{"checksum body", "--yes", "download failed (checksum): no bytes received for 45s", 45 * time.Second, 47 * time.Second, time.Second},
+		{"archive body", "--yes", "download failed (archive): no bytes received for 45s", 46 * time.Second, 48 * time.Second, time.Second},
 	} {
 		stall.Store(probe.fault)
 		label := "upgrade stall " + probe.fault
@@ -141,9 +141,9 @@ func measureUpgrade(acm cli, root, versionText, version string) {
 		}
 		result := acm.execute("", env, command...)
 		assertFailure(result, label, probe.message, retryHint)
-		noticeCount := strings.Count(result.stderr, "checking the published version")
-		if result.first <= 0 || probe.arg == "--check" && (noticeCount != 1 || result.first < time.Second) ||
-			probe.arg == "--yes" && (noticeCount != 0 || !strings.Contains(result.stderr, "acm: installing ") || result.stdout != "") {
+		checking := strings.Count(result.stderr, "Checking version\n")
+		if result.first <= 0 || probe.arg == "--check" && checking != 0 ||
+			probe.arg == "--yes" && (checking != 1 || !strings.Contains(result.stderr, "Downloading\n") || result.stdout != "") {
 			panic(label + ": unexpected first output")
 		}
 		if result.duration < probe.minTotal {

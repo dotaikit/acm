@@ -22,6 +22,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -30,9 +31,8 @@ const (
 	DefaultReleaseOwner     = "dotaikit"
 	DefaultReleaseRepo      = "acm"
 	upgradeQueryTimeout     = 10 * time.Second
-	upgradeQueryNotice      = time.Second
-	upgradeDownloadIdle     = 5 * time.Second
-	upgradeDownloadNotice   = 5 * time.Second
+	upgradeDownloadIdle     = 45 * time.Second
+	upgradeDownloadWaiting  = 10 * time.Second
 	// A full 64 MiB archive and 1 MiB checksum file take under 57 minutes at 20 KB/s.
 	upgradeDownloadTimeout  = time.Hour
 	upgradeChecksumLimit    = 1 << 20
@@ -58,25 +58,41 @@ var errUpgradeBinarySize = fmt.Errorf("expanded binary exceeds %d MiB limit", up
 var releaseVersionPattern = regexp.MustCompile(`^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-pre\.([1-9][0-9]*))?$`)
 
 type UpgradeOptions struct {
-	APIBaseURL       string
-	Owner            string
-	Repo             string
-	Current          string
-	Channel          string
-	GOOS             string
-	GOARCH           string
-	runningGOARCH    string
-	Executable       string
-	TempDir          string
-	Client           *http.Client
-	SkipInstall      bool
-	AllowDowngrade   bool
-	QueryPending     func()
-	DownloadPending  func(name string)
-	DownloadProgress func(name string, received int64)
-	DownloadTimeout  time.Duration
-	ProgressInterval time.Duration
-	PhaseComplete    func(phase string, elapsed time.Duration)
+	APIBaseURL      string
+	Owner           string
+	Repo            string
+	Current         string
+	Channel         string
+	GOOS            string
+	GOARCH          string
+	runningGOARCH   string
+	Executable      string
+	TempDir         string
+	Client          *http.Client
+	SkipInstall     bool
+	AllowDowngrade  bool
+	Progress        func(UpgradeProgress)
+	DownloadTimeout time.Duration
+	DownloadIdle    time.Duration
+	PhaseComplete   func(phase string, elapsed time.Duration)
+}
+
+// UpgradeProgress is one step or download report of an upgrade, after
+// marlo's install.Progress. Step is check, download, verify, or install.
+type UpgradeProgress struct {
+	Step       string
+	BytesDone  int64
+	BytesTotal int64
+	Target     string
+	Rate       float64
+	ETA        float64
+	Waiting    bool
+}
+
+func (options UpgradeOptions) report(progress UpgradeProgress) {
+	if options.Progress != nil {
+		options.Progress(progress)
+	}
 }
 
 type UpgradeResult struct {
@@ -85,6 +101,7 @@ type UpgradeResult struct {
 	Channel                  string
 	AssetName                string
 	AssetURL                 string
+	AssetSize                int64
 	ChecksumURL              string
 	Checksum                 string
 	Executable               string
@@ -114,6 +131,7 @@ type releaseInfo struct {
 
 type releaseAsset struct {
 	Name               string `json:"name"`
+	Size               int64  `json:"size"`
 	BrowserDownloadURL string `json:"browser_download_url"`
 }
 
@@ -143,10 +161,6 @@ func queryUpgrade(ctx context.Context, options UpgradeOptions, checkOnly bool) (
 	}
 	ctx, cancel := context.WithTimeoutCause(ctx, upgradeQueryTimeout, ErrUpgradeQueryDeadline)
 	defer cancel()
-	if options.QueryPending != nil {
-		timer := time.AfterFunc(upgradeQueryNotice, options.QueryPending)
-		defer timer.Stop()
-	}
 	release, comparison, err := resolveUpgradeRelease(ctx, options)
 	if err != nil {
 		return UpgradeResult{}, upgradeQueryError(ctx, err)
@@ -207,8 +221,9 @@ func InstallUpgrade(ctx context.Context, options UpgradeOptions, result UpgradeR
 	downloadCtx, cancelDownload := context.WithTimeoutCause(ctx, options.DownloadTimeout, deadline)
 	defer cancelDownload()
 	var checksums bytes.Buffer
+	options.report(UpgradeProgress{Step: "download", BytesTotal: result.AssetSize, Target: result.LatestVersion})
 	start := time.Now()
-	err := downloadUpgradeAsset(downloadCtx, options, &checksums, result.ChecksumURL, "checksums.txt", upgradeChecksumLimit)
+	err := downloadUpgradeAsset(downloadCtx, options, &checksums, result.ChecksumURL, upgradeChecksumLimit, nil)
 	downloadElapsed := time.Since(start)
 	if options.PhaseComplete != nil {
 		defer func() { options.PhaseComplete("download", downloadElapsed) }()
@@ -238,12 +253,39 @@ func InstallUpgrade(ctx context.Context, options UpgradeOptions, result UpgradeR
 	defer archive.Close()
 	hash := sha256.New()
 	start = time.Now()
-	err = downloadUpgradeAsset(downloadCtx, options, io.MultiWriter(archive, hash), result.AssetURL, result.AssetName, upgradeArchiveLimit)
+	// The callback runs on the reporter goroutine; it reads only copies.
+	var previous int64
+	started, lastData := start, start
+	assetSize, target := result.AssetSize, result.LatestVersion
+	err = downloadUpgradeAsset(downloadCtx, options, io.MultiWriter(archive, hash), result.AssetURL, upgradeArchiveLimit, func(done, total int64) {
+		if assetSize > 0 {
+			total = assetSize
+		}
+		done = max(done, previous)
+		if done > previous {
+			lastData = time.Now()
+		}
+		previous = done
+		rate := float64(done) / max(time.Since(started).Seconds(), 0.001)
+		eta := float64(0)
+		if rate > 0 {
+			eta = float64(max(int64(0), total-done)) / rate
+		}
+		options.report(UpgradeProgress{Step: "download", BytesDone: done, BytesTotal: total, Target: target, Rate: rate, ETA: eta, Waiting: time.Since(lastData) >= upgradeDownloadWaiting})
+	})
 	downloadElapsed += time.Since(start)
 	if err != nil {
 		return UpgradeResult{}, fmt.Errorf("%w (archive): %w", ErrUpgradeDownload, err)
 	}
 	cancelDownload()
+	if size, err := archive.Seek(0, io.SeekCurrent); err == nil {
+		total := result.AssetSize
+		if total <= 0 {
+			total = size
+		}
+		options.report(UpgradeProgress{Step: "download", BytesDone: size, BytesTotal: total, Target: result.LatestVersion})
+	}
+	options.report(UpgradeProgress{Step: "verify", Target: result.LatestVersion})
 	verificationFinished = true
 	start = time.Now()
 	actual := hex.EncodeToString(hash.Sum(nil))
@@ -264,6 +306,7 @@ func InstallUpgrade(ctx context.Context, options UpgradeOptions, result UpgradeR
 	if result.original == nil || !result.original.Mode().IsRegular() {
 		return UpgradeResult{}, fmt.Errorf("%w: current executable is unavailable", ErrUpgradeInstall)
 	}
+	options.report(UpgradeProgress{Step: "install", Target: result.LatestVersion})
 	start = time.Now()
 	err = replaceExecutable(ctx, result.Executable, binary, result.LatestVersion, result.original)
 	if options.PhaseComplete != nil {
@@ -314,8 +357,8 @@ func (options UpgradeOptions) withDefaults() UpgradeOptions {
 	if options.DownloadTimeout <= 0 {
 		options.DownloadTimeout = upgradeDownloadTimeout
 	}
-	if options.ProgressInterval <= 0 {
-		options.ProgressInterval = upgradeDownloadNotice
+	if options.DownloadIdle <= 0 {
+		options.DownloadIdle = upgradeDownloadIdle
 	}
 	if options.Channel == "stable" {
 		options.Channel = ""
@@ -625,6 +668,7 @@ func buildUpgradeResult(options UpgradeOptions, release releaseInfo, checkOnly b
 		Channel:        channelName(options),
 		AssetName:      assetName,
 		AssetURL:       assetURL,
+		AssetSize:      assetSize(release, assetName),
 		ChecksumURL:    checksumURL,
 		Executable:     executable,
 		PackageManager: managedInstall.Manager,
@@ -801,6 +845,15 @@ func normalizeVersion(version string) string {
 	return version
 }
 
+func assetSize(release releaseInfo, name string) int64 {
+	for _, asset := range release.Assets {
+		if asset.Name == name && asset.Size > 0 {
+			return asset.Size
+		}
+	}
+	return 0
+}
+
 func findAssetURL(release releaseInfo, name string) (string, error) {
 	for _, asset := range release.Assets {
 		if asset.Name == name {
@@ -816,7 +869,7 @@ func findAssetURL(release releaseInfo, name string) (string, error) {
 	return "", fmt.Errorf("release asset %s not found", name)
 }
 
-var errUpgradeDownloadIdle = fmt.Errorf("no download progress for %s", upgradeDownloadIdle)
+var errUpgradeDownloadIdle = errors.New("no bytes received")
 var errUpgradeAssetHTTPS = errors.New("release asset downloads require HTTPS")
 
 func isHTTPSAssetURL(raw string) bool {
@@ -824,29 +877,39 @@ func isHTTPSAssetURL(raw string) bool {
 	return err == nil && parsed.Scheme == "https" && parsed.Hostname() != "" && parsed.User == nil
 }
 
-func downloadUpgradeAsset(ctx context.Context, options UpgradeOptions, dest io.Writer, url, name string, limit int64) error {
-	if options.DownloadPending != nil {
-		timer := time.AfterFunc(upgradeQueryNotice, func() { options.DownloadPending(name) })
-		defer timer.Stop()
-	}
+// downloadUpgradeAsset copies one release file to dest. As in marlo, a
+// monitor cancels the request when no byte arrives for the idle limit and
+// reports the byte count once a second; every read reports it too.
+func downloadUpgradeAsset(ctx context.Context, options UpgradeOptions, dest io.Writer, url string, limit int64, progress func(done, total int64)) error {
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
-	progress := &downloadProgress{deadline: time.Now().Add(upgradeDownloadIdle)}
-	progress.mu.Lock()
-	progress.timer = time.AfterFunc(upgradeDownloadIdle, func() {
-		progress.mu.Lock()
-		defer progress.mu.Unlock()
-		if progress.deadline.IsZero() {
-			return
+	idle := options.DownloadIdle
+	idleErr := fmt.Errorf("%w for %s", errUpgradeDownloadIdle, idle)
+	var downloaded, total, lastByte atomic.Int64
+	lastByte.Store(time.Now().UnixNano())
+	report, stopReporting := upgradeProgressReporter(progress)
+	defer stopReporting()
+	monitorDone := make(chan struct{})
+	var monitor sync.WaitGroup
+	monitor.Add(1)
+	go func() {
+		defer monitor.Done()
+		ticker := time.NewTicker(min(time.Second, idle/2))
+		defer ticker.Stop()
+		for {
+			select {
+			case <-monitorDone:
+				return
+			case <-ticker.C:
+				if time.Since(time.Unix(0, lastByte.Load())) >= idle {
+					cancel(idleErr)
+					return
+				}
+				report(downloaded.Load(), total.Load())
+			}
 		}
-		if remaining := time.Until(progress.deadline); remaining > 0 {
-			progress.timer.Reset(remaining)
-			return
-		}
-		cancel(errUpgradeDownloadIdle)
-	})
-	progress.mu.Unlock()
-	defer progress.stop()
+	}()
+	defer func() { close(monitorDone); monitor.Wait() }()
 
 	response, err := startUpgradeDownload(ctx, options.Client, url)
 	if err == nil {
@@ -855,18 +918,16 @@ func downloadUpgradeAsset(ctx context.Context, options UpgradeOptions, dest io.W
 		if response.ContentLength > limit {
 			return sizeError
 		}
-		progress.advance()
-		report, stopReporting := upgradeProgressReporter(options.DownloadProgress, name)
-		defer stopReporting()
-		body := progressReader{
-			Reader:     response.Body,
-			progress:   progress,
-			report:     report,
-			nextReport: time.Now().Add(options.ProgressInterval),
-			interval:   options.ProgressInterval,
-		}
+		total.Store(max(response.ContentLength, 0))
+		lastByte.Store(time.Now().UnixNano())
+		body := &progressReader{reader: response.Body, report: func(done int64) {
+			if done > downloaded.Swap(done) {
+				lastByte.Store(time.Now().UnixNano())
+			}
+			report(done, total.Load())
+		}}
 		var written int64
-		written, err = io.Copy(dest, io.LimitReader(&body, limit+1))
+		written, err = io.Copy(dest, io.LimitReader(body, limit+1))
 		if written > limit {
 			return sizeError
 		}
@@ -878,7 +939,7 @@ func downloadUpgradeAsset(ctx context.Context, options UpgradeOptions, dest io.W
 		}
 		err = safeUpgradeNetworkError(ctx, err)
 	}
-	if cause := context.Cause(ctx); cause == errUpgradeDownloadIdle || errors.Is(cause, errUpgradeDownloadDeadline) {
+	if cause := context.Cause(ctx); errors.Is(cause, errUpgradeDownloadIdle) || errors.Is(cause, errUpgradeDownloadDeadline) {
 		return cause
 	}
 	return err
@@ -920,62 +981,36 @@ func startUpgradeDownload(ctx context.Context, client *http.Client, assetURL str
 	return response, nil
 }
 
-type downloadProgress struct {
-	mu       sync.Mutex
-	deadline time.Time
-	timer    *time.Timer
-}
-
-func (p *downloadProgress) advance() {
-	p.mu.Lock()
-	p.deadline = time.Now().Add(upgradeDownloadIdle)
-	p.mu.Unlock()
-}
-
-func (p *downloadProgress) stop() {
-	p.mu.Lock()
-	p.deadline = time.Time{}
-	p.timer.Stop()
-	p.mu.Unlock()
-}
-
 type progressReader struct {
-	io.Reader
-	progress   *downloadProgress
-	report     func(received int64)
-	received   int64
-	nextReport time.Time
-	interval   time.Duration
+	reader io.Reader
+	report func(done int64)
+	done   int64
 }
 
 func (r *progressReader) Read(p []byte) (int, error) {
-	n, err := r.Reader.Read(p)
+	n, err := r.reader.Read(p)
 	if n > 0 {
-		r.progress.advance()
-		r.received += int64(n)
-		if r.report != nil && !time.Now().Before(r.nextReport) {
-			r.report(r.received)
-			r.nextReport = time.Now().Add(r.interval)
-		}
+		r.done += int64(n)
+		r.report(r.done)
 	}
 	return n, err
 }
 
-// Keep at most one pending notice. A caller that blocks its callback can
-// delay its own notices, but cannot delay a read, an idle timeout, or exit.
-func upgradeProgressReporter(callback func(string, int64), name string) (func(int64), func()) {
+// Keep at most one pending report. A callback that blocks can delay its own
+// reports, but cannot delay a read, the idle limit, or exit.
+func upgradeProgressReporter(callback func(done, total int64)) (func(done, total int64), func()) {
 	if callback == nil {
-		return nil, func() {}
+		return func(int64, int64) {}, func() {}
 	}
-	notices := make(chan int64, 1)
+	notices := make(chan [2]int64, 1)
 	go func() {
-		for received := range notices {
-			callback(name, received)
+		for notice := range notices {
+			callback(notice[0], notice[1])
 		}
 	}()
-	return func(received int64) {
+	return func(done, total int64) {
 		select {
-		case notices <- received:
+		case notices <- [2]int64{done, total}:
 		default:
 		}
 	}, func() { close(notices) }

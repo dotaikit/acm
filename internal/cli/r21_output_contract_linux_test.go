@@ -47,9 +47,9 @@ func TestEveryCommandOutputContract(t *testing.T) {
 		"help":                    {args: "config use", shape: "special", stdout: "Usage:"},
 		"version":                 {shape: "special", stdout: "acm "},
 		"completion":              {args: "bash", shape: "special", stdout: "__complete"},
-		"doctor":                  {shape: "record", stdout: "codex config:"},
-		"upgrade":                 {args: "--check", shape: "record", stdout: "update available"},
-		"upgrade channel":         {shape: "record", stdout: "channel:"},
+		"doctor":                  {shape: "record", stdout: "Codex config:"},
+		"upgrade":                 {args: "--check", shape: "record", stdout: "New version:"},
+		"upgrade channel":         {shape: "record", stdout: "Channel:"},
 		"client":                  {shape: "special", stdout: "client"},
 		"client list":             {shape: "table", stdout: "managed"},
 		"client install":          {args: "codex --version 2.0.0", shape: "outcome", stdout: "Installed codex 2.0.0."},
@@ -319,7 +319,8 @@ func TestR21UpgradeReportsNativeSameVersionInBothFormats(t *testing.T) {
 		code := RunWithOptions(args, &stdout, &stderr, Options{Home: t.TempDir(), Upgrade: UpgradeOptions{
 			APIBaseURL: "https://release.example", GOOS: "darwin", GOARCH: architecture, Client: fixtureReleaseClient(asset),
 		}})
-		if code != 0 || stderr.Len() != 0 || !strings.Contains(stdout.String(), "native reinstall available") || !strings.Contains(stdout.String(), asset) {
+		if code != 0 || stderr.Len() != 0 || format == "" && !strings.Contains(stdout.String(), "(native build)") ||
+			format != "" && (!strings.Contains(stdout.String(), "native reinstall available") || !strings.Contains(stdout.String(), asset)) {
 			t.Fatalf("%v = %d, %q, %q", args, code, &stdout, &stderr)
 		}
 	}

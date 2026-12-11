@@ -47,10 +47,10 @@ type UpgradeOptions struct {
 	Client     *http.Client
 	// RefreshShims runs the new binary after an upgrade so it rewrites the
 	// shims it generates. Tests set it; nil runs '<executable> __refresh-shims'.
-	RefreshShims     func(executable string) error
-	install          func(context.Context, core.UpgradeOptions, core.UpgradeResult) (core.UpgradeResult, error)
-	downloadTimeout  time.Duration
-	progressInterval time.Duration
+	RefreshShims    func(executable string) error
+	install         func(context.Context, core.UpgradeOptions, core.UpgradeResult) (core.UpgradeResult, error)
+	downloadTimeout time.Duration
+	downloadIdle    time.Duration
 }
 
 func Run(args []string, stdout, stderr io.Writer) int {
@@ -171,13 +171,18 @@ func runUpgradeCommand(stdout, stderr io.Writer, options Options, call *parsed) 
 	diagnostics, finishDiagnostics := upgradeDiagnostics(stderr)
 	defer finishDiagnostics()
 	report := diagnostics.report
-	queryReport := report
+	terminal := false
+	if file, ok := stderr.(*os.File); ok && isTerminalFile(file) {
+		terminal = true
+	}
+	progress, endProgress := upgradeProgressOutput(func(text string) { io.WriteString(diagnostics, text) }, terminal)
 
 	channel := ""
 	if pre {
 		channel = "pre"
 	}
 	failed := func(err error, result core.UpgradeResult) int {
+		endProgress()
 		if asJSON {
 			output := upgradeToJSON(result, "failed")
 			if output.Current == "" {
@@ -196,6 +201,7 @@ func runUpgradeCommand(stdout, stderr io.Writer, options Options, call *parsed) 
 		if !errors.As(err, &recovery) {
 			return false
 		}
+		endProgress()
 		report(formatErrorLine(recovery.Error()))
 		if asJSON {
 			writeUpgradeJSON(upgradeJSON{Current: core.Version, Channel: channel, Status: "recovery pending", Recovery: recovery.Path, Error: publicErrorText(err)})
@@ -219,24 +225,19 @@ func runUpgradeCommand(stdout, stderr io.Writer, options Options, call *parsed) 
 		}
 	}
 	upgradeOptions := core.UpgradeOptions{
-		APIBaseURL:       options.Upgrade.APIBaseURL,
-		Channel:          channel,
-		GOOS:             options.Upgrade.GOOS,
-		GOARCH:           options.Upgrade.GOARCH,
-		Executable:       options.Upgrade.Executable,
-		Client:           options.Upgrade.Client,
-		DownloadTimeout:  options.Upgrade.downloadTimeout,
-		ProgressInterval: options.Upgrade.progressInterval,
-		QueryPending:     func() { queryReport("acm: checking the published version…") },
-		PhaseComplete:    recordPhase,
+		APIBaseURL:      options.Upgrade.APIBaseURL,
+		Channel:         channel,
+		GOOS:            options.Upgrade.GOOS,
+		GOARCH:          options.Upgrade.GOARCH,
+		Executable:      options.Upgrade.Executable,
+		Client:          options.Upgrade.Client,
+		DownloadTimeout: options.Upgrade.downloadTimeout,
+		DownloadIdle:    options.Upgrade.downloadIdle,
+		Progress:        progress,
+		PhaseComplete:   recordPhase,
 	}
-	if file, ok := stderr.(*os.File); ok && isTerminalFile(file) {
-		upgradeOptions.DownloadPending = func(name string) {
-			report("acm: downloading " + name + "…")
-		}
-		upgradeOptions.DownloadProgress = func(name string, received int64) {
-			report(fmt.Sprintf("acm: downloading %s… %d bytes received", name, received))
-		}
+	if !checkOnly {
+		progress(core.UpgradeProgress{Step: "check"})
 	}
 	start := time.Now()
 	check, err := core.CheckUpgrade(context.Background(), upgradeOptions)
@@ -279,7 +280,7 @@ func runUpgradeCommand(stdout, stderr io.Writer, options Options, call *parsed) 
 		}
 		printUpgradeCheck(stdout, check)
 		if check.PackageManager != "" && !checkOnly && !check.AlreadyLatest {
-			fmt.Fprintln(stderr, "acm: hint: this acm is installed by a package manager; run the upgrade command above.")
+			report("acm: hint: this acm is installed by a package manager; run the upgrade command above.")
 		}
 		return exitCode
 	}
@@ -287,7 +288,7 @@ func runUpgradeCommand(stdout, stderr io.Writer, options Options, call *parsed) 
 	defer finishOutput()
 	if !asJSON && !assumeYes && interactive {
 		var text strings.Builder
-		printUpgradeCheck(&text, check)
+		cliout.Record(&text, upgradeVersionFields(check)...)
 		io.WriteString(diagnostics, text.String())
 	}
 	if !assumeYes {
@@ -302,8 +303,7 @@ func runUpgradeCommand(stdout, stderr io.Writer, options Options, call *parsed) 
 			return needAnswer(stderr, "replacing the acm binary needs confirmation", "--yes")
 		}
 		finishDiagnostics()
-		question := fmt.Sprintf("This replaces %s (%s) with %s. The current binary is kept as %s.old. Continue?", check.Executable, check.CurrentVersion, check.LatestVersion, check.Executable)
-		if !confirm(options, stderr, question) {
+		if !confirm(options, stderr, "Upgrade now?") {
 			if asJSON {
 				writeUpgradeJSON(upgradeToJSON(check, "cancelled"))
 			}
@@ -320,8 +320,8 @@ func runUpgradeCommand(stdout, stderr io.Writer, options Options, call *parsed) 
 	if install == nil {
 		install = core.InstallUpgrade
 	}
-	report("acm: installing " + check.AssetName + "…")
 	result, err := install(context.Background(), upgradeOptions, check)
+	endProgress()
 	if err != nil && !result.Updated {
 		if reportRecovery(err) {
 			return 1
@@ -331,7 +331,7 @@ func runUpgradeCommand(stdout, stderr io.Writer, options Options, call *parsed) 
 				return writeUpgradeJSON(upgradeToJSON(result, "update available"))
 			}
 			printUpgradeCheck(stdout, result)
-			fmt.Fprintln(stderr, "acm: hint: this acm is installed by a package manager; run the upgrade command above.")
+			report("acm: hint: this acm is installed by a package manager; run the upgrade command above.")
 			return 0
 		}
 		if result.CurrentVersion == "" {
@@ -575,16 +575,94 @@ func upgradeFailed(report func(string), err error, checkOnly, pre bool) int {
 	return 1
 }
 
+// upgradeProgressOutput renders upgrade steps and the download line, as
+// marlo's upgradeOutput does: one label per step, and a download line that a
+// terminal redraws in place at most every 250 ms, while other output gets a
+// line per 10 percent or 5 seconds. end closes an open terminal line.
+func upgradeProgressOutput(write func(string), terminal bool) (func(core.UpgradeProgress), func()) {
+	var mu sync.Mutex
+	previous := ""
+	last := time.Time{}
+	lastPercent := -10
+	open := false
+	labels := map[string]string{"check": "Checking version", "download": "Downloading", "verify": "Verifying checksum", "install": "Installing"}
+	end := func() {
+		if open {
+			write("\n")
+			open = false
+		}
+	}
+	report := func(progress core.UpgradeProgress) {
+		mu.Lock()
+		defer mu.Unlock()
+		if progress.Step == "download" && previous != "" && previous != "check" && previous != "download" {
+			return // a late report after the download finished
+		}
+		if progress.Step != previous {
+			end()
+			if label := labels[progress.Step]; label != "" {
+				write(label + "\n")
+			}
+			previous = progress.Step
+		}
+		if progress.Step != "download" {
+			return
+		}
+		percent := 0
+		if progress.BytesTotal > 0 {
+			percent = int(100 * progress.BytesDone / progress.BytesTotal)
+		}
+		if terminal && time.Since(last) < 250*time.Millisecond && progress.BytesDone != progress.BytesTotal || !terminal && percent < lastPercent+10 && time.Since(last) < 5*time.Second {
+			return
+		}
+		last = time.Now()
+		lastPercent = percent
+		prefix, suffix := "", "\n"
+		if terminal {
+			prefix, suffix = "\r", "\033[K"
+			open = true
+		}
+		waiting := ""
+		if progress.Waiting {
+			waiting = " · waiting for data"
+		}
+		write(fmt.Sprintf("%sDownloading: %.2f / %.2f MB (%d%%) · %.2f MB/s · ETA %.0fs%s%s", prefix, float64(progress.BytesDone)/1048576, float64(progress.BytesTotal)/1048576, percent, progress.Rate/1048576, progress.ETA, waiting, suffix))
+	}
+	return report, func() {
+		mu.Lock()
+		defer mu.Unlock()
+		end()
+	}
+}
+
+// printUpgradeCheck follows marlo: a Current version row, a New version row
+// when a release is available, and a sentence when there is none.
 func printUpgradeCheck(stdout io.Writer, result core.UpgradeResult) {
-	fields := [][2]string{{"current", result.CurrentVersion}, {"channel", result.Channel},
-		{"latest", result.LatestVersion}, {"status", upgradeCheckStatus(result)}}
-	if !result.AlreadyLatest {
-		fields = append(fields, [2]string{"asset", result.AssetName})
+	cliout.Record(stdout, upgradeVersionFields(result)...)
+	switch {
+	case result.CurrentIsNewer:
+		fmt.Fprintln(stdout, "Installed version is newer than the latest release.")
+	case result.AlreadyLatest:
+		fmt.Fprintln(stdout, "Already up to date.")
+	}
+}
+
+func upgradeVersionFields(result core.UpgradeResult) [][2]string {
+	fields := [][2]string{{"Current version", result.CurrentVersion}}
+	if !result.AlreadyLatest && !result.CurrentIsNewer {
+		target := result.LatestVersion
+		if strings.Contains(target, "-") {
+			target += " (pre-release)"
+		}
+		if result.ReinstallForArchitecture {
+			target += " (native build)"
+		}
+		fields = append(fields, [2]string{"New version", target})
 	}
 	if result.PackageManager != "" {
-		fields = append(fields, [2]string{"managed-by", result.PackageManager}, [2]string{"upgrade-command", result.UpgradeCommand})
+		fields = append(fields, [2]string{"Managed by", result.PackageManager}, [2]string{"Upgrade command", result.UpgradeCommand})
 	}
-	cliout.Record(stdout, fields...)
+	return fields
 }
 
 func upgradeCheckStatus(result core.UpgradeResult) string {

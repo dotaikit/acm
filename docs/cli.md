@@ -1,6 +1,6 @@
 # CLI output
 
-Command results go to stdout. Records use aligned label and value rows. Lists use tables aligned by terminal display width, including CJK characters and emoji. Actions and empty results print a sentence-case outcome. Progress, warnings, questions, and errors go to stderr. Diagnostics such as `doctor` may return a result on stdout and a nonzero status when the result needs attention.
+Command results go to stdout. Records use aligned label and value rows with sentence-case labels. Lists use tables aligned by terminal display width, including CJK characters and emoji. Actions and empty results print a sentence-case outcome. Progress, warnings, questions, and errors go to stderr. Diagnostics such as `doctor` may return a result on stdout and a nonzero status when the result needs attention.
 
 Commands that offer `--json` also accept `-j`. They emit a single indented JSON document with stable field names. Lists in JSON use arrays, including empty arrays. Details that contain credentials are redacted in both formats. acm replaces terminal control characters in text fields before printing them. [Endpoint display rules](../README.md#command-surface)
 
@@ -30,7 +30,7 @@ Upgrade checks report `up-to-date`, `installed version is newer`, `update availa
 
 ## Confirmations
 
-acm prompts when stdin and stderr are terminals. Yes/no confirmations use `[y/N]` and accept `y` or `yes` regardless of case or surrounding whitespace. Declining or cancelling exits 0 and prints `Cancelled. Nothing was changed.` to stderr. A missing answer in a non-interactive run exits 2 and names the option that supplies it.
+acm prompts when stdin and stderr are terminals. A question is one short line, such as `Upgrade now? [y/N]`; the facts it rests on (paths, backups, what changes) are printed before it as an aligned record on stderr. Yes/no confirmations use `[y/N]` and accept `y` or `yes` regardless of case or surrounding whitespace. Declining or cancelling exits 0 and prints `Cancelled. Nothing was changed.` to stderr. A missing answer in a non-interactive run exits 2 and names the option that supplies it.
 
 | Command | Unattended input |
 | --- | --- |

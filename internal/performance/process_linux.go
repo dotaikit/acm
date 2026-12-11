@@ -112,7 +112,8 @@ func (c cli) run(label, stdin string, env []string, code int, want []string, arg
 
 func (c cli) execute(stdin string, env []string, args ...string) commandResult {
 	cmd := c.command(c.binary, env, args...)
-	return captureCommandWithStart(cmd, stdin, 35*time.Second, c.start)
+	// The upgrade stall cases wait for the 45-second download idle limit.
+	return captureCommandWithStart(cmd, stdin, 60*time.Second, c.start)
 }
 
 func (c cli) start(cmd *exec.Cmd) error {

@@ -189,7 +189,7 @@ func TestConfigEndpointPromptDisablesEcho(t *testing.T) {
 	slave.Close()
 	select {
 	case output := <-captured:
-		if !bytes.Contains(output, []byte("endpoint: ")) || bytes.Contains(output, []byte("fixture-echo-marker")) {
+		if !bytes.Contains(output, []byte("Endpoint: ")) || bytes.Contains(output, []byte("fixture-echo-marker")) {
 			t.Fatal("endpoint prompt missing or credential echoed")
 		}
 	case <-time.After(3 * time.Second):

@@ -4,7 +4,6 @@ package cli
 
 import (
 	"archive/tar"
-	"bufio"
 	"bytes"
 	"compress/gzip"
 	"context"
@@ -91,7 +90,7 @@ func TestUpgradeDownloadBounds(t *testing.T) {
 		name, message string
 		min, max      time.Duration
 	}{
-		{"archive stall", "download failed (archive): no download progress for 5s", 5 * time.Second, 7 * time.Second},
+		{"archive stall", "download failed (archive): no bytes received for 5s", 5 * time.Second, 7 * time.Second},
 		{"checksum oversize", "download failed (checksum): response exceeds 1 MiB limit", 0, 3 * time.Second},
 		{"archive oversize", "download failed (archive): response exceeds 64 MiB limit", 0, 3 * time.Second},
 		{"binary oversize", "verification failed: expanded binary exceeds 64 MiB limit", 0, 3 * time.Second},
@@ -196,46 +195,35 @@ func TestUpgradeReportsSlowDownloadInTerminalAndInstalls(t *testing.T) {
 	mustWriteFile(t, path, fixtureOldExecutable, 0o755)
 	master, slave := upgradeTestPTY(t)
 	defer master.Close()
-	type line struct {
-		text string
-		at   time.Duration
-	}
 	var stdout bytes.Buffer
 	start := time.Now()
-	lines := make(chan []line, 1)
+	output := make(chan string, 1)
 	go func() {
-		var output []line
-		scanner := bufio.NewScanner(master)
-		for scanner.Scan() {
-			output = append(output, line{scanner.Text(), time.Since(start)})
-		}
-		lines <- output
+		data, _ := io.ReadAll(master)
+		output <- strings.ReplaceAll(string(data), "\r\n", "\n")
 	}()
 	code := RunWithOptions([]string{"upgrade", "--yes"}, &stdout, slave, fixtureUpgradeOptions(home, server.URL, server.Client()))
 	elapsed := time.Since(start)
 	_ = slave.Close()
-	got := <-lines
-	if len(got) > 0 && strings.HasPrefix(got[0].text, "acm: installing ") {
-		got = got[1:]
-	}
-	if code != 0 || elapsed < 32*time.Second || elapsed > 45*time.Second || len(got) < 4 ||
-		got[0].text != "acm: downloading checksums.txt…" || got[1].text != "acm: downloading "+fixtureUpgradeAsset+"…" ||
-		got[0].at < time.Second || got[0].at > 2*time.Second ||
-		got[1].at < 2600*time.Millisecond || got[1].at > elapsed {
-		t.Fatalf("exit %d after %s, terminal progress %v", code, elapsed, got)
-	}
-	var last int
-	for _, progress := range got[2:] {
-		var received int
-		_, err := fmt.Sscanf(progress.text, "acm: downloading "+fixtureUpgradeAsset+"… %d bytes received", &received)
-		if err != nil || received <= last || received > len(archive) {
-			t.Fatalf("invalid progress report %q after %d bytes", progress.text, last)
+	got := <-output
+	// The steps and the in-place download line follow marlo's upgrade output.
+	steps := []string{"Checking version\n", "Downloading\n", "\rDownloading: 0.00 / ", "(100%)", "\x1b[K\nVerifying checksum\nInstalling\n"}
+	at := 0
+	for _, step := range steps {
+		next := strings.Index(got[at:], step)
+		if next < 0 {
+			t.Fatalf("exit %d after %s, missing %q in terminal output %q", code, elapsed, step, got)
 		}
-		last = received
+		at += next + len(step)
+	}
+	redraws := strings.Count(got, "\rDownloading: ")
+	if code != 0 || elapsed < 32*time.Second || elapsed > 45*time.Second || redraws < 16 ||
+		strings.Count(got, "Downloading: ") != redraws || strings.Contains(got, "bytes received") {
+		t.Fatalf("exit %d after %s, %d redraws, terminal output %q", code, elapsed, redraws, got)
 	}
 	verifyFixtureExecutable(t, path, "fixture new\n")
 	verifyFixtureExecutable(t, path+".old", "fixture old\n")
-	t.Logf("reported %d byte counts and installed in %s", len(got)-2, elapsed)
+	t.Logf("redrew the download line %d times and installed in %s", redraws, elapsed)
 }
 
 func TestUpgradeStalledDownloadExitsWithUnreadTerminal(t *testing.T) {
@@ -285,7 +273,6 @@ func TestUpgradeStalledDownloadExitsWithUnreadTerminal(t *testing.T) {
 	}
 
 	options := fixtureUpgradeOptions(home, server.URL, server.Client())
-	options.Upgrade.progressInterval = 20 * time.Millisecond
 	result := make(chan int, 1)
 	start := time.Now()
 	go func() { result <- RunWithOptions([]string{"upgrade", "--yes"}, slave, slave, options) }()
@@ -406,8 +393,7 @@ func TestUpgradeQueryExitWithBlockedStderr(t *testing.T) {
 				t.Fatalf("query exit after %s: %v", elapsed, err)
 			}
 			if !blocked {
-				const want = "acm: checking the published version…\n" +
-					"acm: error: release query failed: fetch releases: request timed out (query deadline exceeded (10s)). " +
+				const want = "acm: error: release query failed: fetch releases: request timed out (query deadline exceeded (10s)). " +
 					"Current version kept. Check the network connection, then retry 'acm upgrade --check --pre'.\n"
 				if !strings.HasSuffix(stderr.String(), want) {
 					t.Fatalf("stderr = %q", stderr.String())
@@ -435,6 +421,7 @@ func TestUpgradeQueryProcess(t *testing.T) {
 func fixtureUpgradeOptions(home, endpoint string, client *http.Client) Options {
 	return Options{Home: home, Upgrade: UpgradeOptions{
 		APIBaseURL: endpoint, Client: client, GOOS: "linux", GOARCH: "amd64", Executable: filepath.Join(home, "acm"),
+		downloadIdle: 5 * time.Second,
 	}}
 }
 

@@ -53,7 +53,7 @@ func createConfig(home string, call *parsed, stdout, stderr io.Writer, options O
 		return needAnswer(stderr, "the API key needs an answer", "--api-key-stdin")
 	}
 	if name == "" {
-		fmt.Fprint(stderr, "name: ")
+		fmt.Fprint(stderr, "Name: ")
 		line, err := readPromptLine(options.Stdin)
 		if err != nil {
 			return cancelled(stderr)
@@ -148,7 +148,7 @@ func readEndpoint(options Options, stderr io.Writer, call *parsed) (string, bool
 
 func readEndpointLine(input io.Reader, stderr io.Writer, prompt bool) (string, error) {
 	if prompt {
-		fmt.Fprint(stderr, "endpoint: ")
+		fmt.Fprint(stderr, "Endpoint: ")
 		defer fmt.Fprintln(stderr)
 	}
 	if file, ok := input.(*os.File); ok && isTerminalFile(file) {
@@ -224,13 +224,13 @@ func promptCreateFields(client, description, endpoint, model string, provided cr
 	}
 	var err error
 	if askDescription {
-		description, err = promptCreateLine(options.Stdin, stderr, "description: ")
+		description, err = promptCreateLine(options.Stdin, stderr, "Description: ")
 	}
 	if err == nil && askEndpoint {
 		endpoint, err = readEndpointLine(options.Stdin, stderr, true)
 	}
 	if err == nil && askModel {
-		model, err = promptCreateLine(options.Stdin, stderr, "model: ")
+		model, err = promptCreateLine(options.Stdin, stderr, "Model: ")
 	}
 	if err != nil {
 		return "", "", "", cancelled(stderr)
@@ -456,7 +456,8 @@ func removeConfig(home, client, name string, assumeYes bool, stdout, stderr io.W
 				return needAnswer(stderr, fmt.Sprintf("removing the current config %s/%s rewrites the live files and needs confirmation", client, name), "--yes")
 			}
 			backup := core.RemovedConfigDir(home, client, name, at)
-			question := fmt.Sprintf("%s/%s is the current config. Removing it puts the live files back to the base and moves the config to %s. Continue?", client, name, backup)
+			cliout.Record(stderr, [2]string{"live files", "back to the base"}, [2]string{"backup", backup})
+			question := fmt.Sprintf("Remove the current config %s/%s?", client, name)
 			if !confirm(options, stderr, question) {
 				return cancelled(stderr)
 			}

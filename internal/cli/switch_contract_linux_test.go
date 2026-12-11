@@ -82,7 +82,7 @@ func TestSwitchRecordRecoversAfterNamePublicationFails(t *testing.T) {
 			if err := os.Rename(name+".before", name); err != nil {
 				t.Fatal(err)
 			}
-			if out, err := cliCommand(ctx, home, "config", "status", "claude").CombinedOutput(); err != nil || string(out) != "current config: relay\n" {
+			if out, err := cliCommand(ctx, home, "config", "status", "claude").CombinedOutput(); err != nil || string(out) != "Current config: relay\n" {
 				t.Fatalf("fresh status = %s, %v", out, err)
 			}
 			if out, err := cliCommand(ctx, home, "config", "diff", "claude", "--json").Output(); err != nil {

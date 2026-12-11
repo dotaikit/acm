@@ -187,12 +187,12 @@ func TestDoctorExitCodeFollowsErrorRows(t *testing.T) {
 		code := RunWithOptions([]string{"doctor"}, &stdout, &stderr, Options{Home: home})
 		return code, stdout.String()
 	}
-	if code, out := run(); code != 0 || !strings.Contains(out, "codex config:   missing") {
+	if code, out := run(); code != 0 || !strings.Contains(out, "Codex config:   missing") {
 		t.Fatalf("missing paths = %d %q", code, out)
 	}
 	// A file where a directory belongs is an error row.
 	mustWriteFile(t, filepath.Join(home, ".codex"), "not a directory\n", 0o600)
-	if code, out := run(); code != 1 || !strings.Contains(out, "codex config:   error") {
+	if code, out := run(); code != 1 || !strings.Contains(out, "Codex config:   error") {
 		t.Fatalf("error row = %d %q", code, out)
 	}
 	var stdout, stderr bytes.Buffer
@@ -232,9 +232,10 @@ func TestClientMigratePromptsAndFlags(t *testing.T) {
 	t.Run("terminal cancel", func(t *testing.T) {
 		home := setup(t)
 		code, stdout, stderr := run(home, true, "n\n")
-		if code != 0 || stdout != "" || !strings.Contains(stderr, "This saves the live files as claude/live. The live files do not change. Continue? [y/N] ") || !strings.HasSuffix(stderr, cancelledLine+"\n") {
+		if code != 0 || stdout != "" || !strings.Contains(stderr, "\nSave the live files as claude/live? [y/N] ") || !strings.Contains(stderr, "New configs:  claude/live\n") || !strings.HasSuffix(stderr, cancelledLine+"\n") {
 			t.Fatalf("cancel = %d %q %q", code, stdout, stderr)
 		}
+		assertShortQuestion(t, stderr)
 		if _, err := os.Stat(livePath(home)); !os.IsNotExist(err) {
 			t.Fatal("cancelled migrate saved a config")
 		}
@@ -302,9 +303,10 @@ func TestRemoveCurrentConfigNamesBackupDirectory(t *testing.T) {
 		return code, stdout.String(), stderr.String()
 	}
 	code, out, errText := run("\n")
-	if code != 0 || out != "" || !strings.Contains(errText, "claude/relay is the current config.") || !strings.Contains(errText, "moves the config to "+removed) || !strings.Contains(errText, "-removed. Continue? [y/N] ") || !strings.HasSuffix(errText, cancelledLine+"\n") {
+	if code != 0 || out != "" || !strings.Contains(errText, "Live files:  back to the base\n") || !strings.Contains(errText, "Backup:      "+removed) || !strings.Contains(errText, "-removed\nRemove the current config claude/relay? [y/N] ") || !strings.HasSuffix(errText, cancelledLine+"\n") {
 		t.Fatalf("cancel = %d %q %q", code, out, errText)
 	}
+	assertShortQuestion(t, errText)
 	if _, err := os.Stat(filepath.Join(home, ".acm", "configs", "claude", "relay")); err != nil {
 		t.Fatal("cancelled remove moved the config")
 	}
@@ -315,7 +317,7 @@ func TestRemoveCurrentConfigNamesBackupDirectory(t *testing.T) {
 	assertRegularFile(t, filepath.Join(home, ".claude", "settings.json"), "{\"theme\":\"dark\"}\n")
 	// The live files are back to the base and no config is current.
 	stdout.Reset()
-	if code := RunWithOptions([]string{"config", "status", "claude"}, &stdout, &stderr, Options{Home: home}); code != 0 || stdout.String() != "current config: unknown\n" {
+	if code := RunWithOptions([]string{"config", "status", "claude"}, &stdout, &stderr, Options{Home: home}); code != 0 || stdout.String() != "Current config: unknown\n" {
 		t.Fatalf("status = %d %q", code, stdout.String())
 	}
 	stdout.Reset()
@@ -375,7 +377,7 @@ func TestStatusAndListWords(t *testing.T) {
 	if got := run("config", "status"); got != "Client  Current config\ncodex   not configured\nclaude  unknown\ngemini  not imported\ngrok    not installed\n" {
 		t.Fatalf("status = %q", got)
 	}
-	if got := run("config", "status", "claude"); got != "current config: unknown\n" {
+	if got := run("config", "status", "claude"); got != "Current config: unknown\n" {
 		t.Fatalf("status claude = %q", got)
 	}
 	want := "Client  Config  Status          Description\ncodex   work    not configured\nclaude  work    unknown\ngemini          not imported\ngrok            not installed\n"
@@ -387,7 +389,7 @@ func TestStatusAndListWords(t *testing.T) {
 	markInstalled(t, home, "gemini")
 	mustWriteFile(t, filepath.Join(home, ".gemini", "settings.json"), "{\"model\":\"kept\"}\n", 0o600)
 	mustWriteFile(t, filepath.Join(home, ".acm", "applied", "gemini", "detached"), "1\n", 0o600)
-	if got := run("config", "status", "gemini"); got != "current config: detached\n" {
+	if got := run("config", "status", "gemini"); got != "Current config: detached\n" {
 		t.Fatalf("status detached = %q", got)
 	}
 	if got := run("config", "list", "gemini"); got != "Client  Config  Status    Description\ngemini          detached\n" {
@@ -398,7 +400,21 @@ func TestStatusAndListWords(t *testing.T) {
 	if got := run("config", "list", "claude"); got != "Client  Config  Status   Description\nclaude  work    current\n" {
 		t.Fatalf("current list = %q", got)
 	}
-	if got := run("config", "status", "claude"); got != "current config: work\n" {
+	if got := run("config", "status", "claude"); got != "Current config: work\n" {
 		t.Fatalf("current status = %q", got)
+	}
+}
+
+// assertShortQuestion checks that a confirmation is one short sentence; the
+// facts it rests on belong in the record printed before it.
+func assertShortQuestion(t *testing.T, stderr string) {
+	t.Helper()
+	at := strings.Index(stderr, " [y/N] ")
+	if at < 0 {
+		t.Fatalf("no confirmation in %q", stderr)
+	}
+	question := stderr[strings.LastIndex(stderr[:at], "\n")+1 : at]
+	if len(question) > 60 || strings.Contains(question, ". ") || strings.Count(question, "?") != 1 {
+		t.Fatalf("confirmation is not one short question: %q", question)
 	}
 }

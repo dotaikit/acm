@@ -124,7 +124,7 @@ func TestSwitchStatusDetectsMatchDriftAndMissing(t *testing.T) {
 	seedSwitchConfigs(t, home)
 	var stdout, stderr bytes.Buffer
 	code := RunWithOptions([]string{"config", "status", "codex"}, &stdout, &stderr, Options{Home: home})
-	if code != 0 || stdout.String() != "current config: not configured\n" {
+	if code != 0 || stdout.String() != "Current config: not configured\n" {
 		t.Fatalf("missing stdout = %q, exit = %d", stdout.String(), code)
 	}
 
@@ -132,14 +132,14 @@ func TestSwitchStatusDetectsMatchDriftAndMissing(t *testing.T) {
 	mustWriteFile(t, filepath.Join(home, ".codex", "config.toml"), "other\n", 0o600)
 	stdout.Reset()
 	code = RunWithOptions([]string{"config", "status", "codex"}, &stdout, &stderr, Options{Home: home})
-	if code != 0 || stdout.String() != "current config: unknown\n" {
+	if code != 0 || stdout.String() != "Current config: unknown\n" {
 		t.Fatalf("drift stdout = %q", stdout.String())
 	}
 
 	mustWriteFile(t, filepath.Join(home, ".codex", "config.toml"), "api-config\n", 0o600)
 	stdout.Reset()
 	code = RunWithOptions([]string{"config", "status", "codex"}, &stdout, &stderr, Options{Home: home})
-	if code != 0 || stdout.String() != "current config: unknown\n" {
+	if code != 0 || stdout.String() != "Current config: unknown\n" {
 		t.Fatalf("match stdout = %q", stdout.String())
 	}
 	if strings.Contains(stdout.String(), "api-auth") {
@@ -231,7 +231,7 @@ func TestSwitchClaudeDriftedStatusUsesScriptSentence(t *testing.T) {
 	mustWriteFile(t, filepath.Join(home, ".claude", "settings.json"), "{\"env\":{\"A\":\"custom\"}}\n", 0o600)
 	var stdout, stderr bytes.Buffer
 	code := RunWithOptions([]string{"config", "status", "claude"}, &stdout, &stderr, Options{Home: home})
-	if code != 0 || stdout.String() != "current config: unknown\n" {
+	if code != 0 || stdout.String() != "Current config: unknown\n" {
 		t.Fatalf("stdout = %q, exit = %d, stderr = %q", stdout.String(), code, stderr.String())
 	}
 }
@@ -322,7 +322,7 @@ func TestSwitchStatusWhenNothingImported(t *testing.T) {
 	mustWriteFile(t, filepath.Join(home, ".codex", "config.toml.profile.apikey"), "api-config\n", 0o600)
 	var stdout, stderr bytes.Buffer
 	code := RunWithOptions([]string{"config", "status", "codex"}, &stdout, &stderr, Options{Home: home})
-	if code != 0 || stdout.String() != "current config: not imported\n" {
+	if code != 0 || stdout.String() != "Current config: not imported\n" {
 		t.Fatalf("status = %q exit = %d stderr = %q", stdout.String(), code, stderr.String())
 	}
 	if stderr.String() != "" {
@@ -441,7 +441,7 @@ func TestSwitchCreatePromptsForAccountFields(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("create = %q exit %d stderr %q", stdout.String(), code, stderr.String())
 	}
-	if !strings.Contains(stderr.String(), "description: ") || !strings.Contains(stderr.String(), "endpoint: ") || !strings.Contains(stderr.String(), "model: ") || !strings.Contains(stderr.String(), "API key: ") {
+	if !strings.Contains(stderr.String(), "Description: ") || !strings.Contains(stderr.String(), "Endpoint: ") || !strings.Contains(stderr.String(), "Model: ") || !strings.Contains(stderr.String(), "API key: ") {
 		t.Fatalf("prompts = %q", stderr.String())
 	}
 	saved, err := os.ReadFile(filepath.Join(home, ".acm", "configs", "claude", "relay", "settings.json"))
@@ -460,7 +460,7 @@ func TestSwitchCreatePromptsForAccountFields(t *testing.T) {
 		Stdin:      strings.NewReader("\nhttps://gemini.example\ngemini-2.5-flash\nsk-gemini-prompt\n"),
 		IsTerminal: func() bool { return true },
 	})
-	if code != 0 || !strings.Contains(stderr.String(), "endpoint: ") || !strings.Contains(stderr.String(), "model: ") || !strings.Contains(stderr.String(), "description: ") {
+	if code != 0 || !strings.Contains(stderr.String(), "Endpoint: ") || !strings.Contains(stderr.String(), "Model: ") || !strings.Contains(stderr.String(), "Description: ") {
 		t.Fatalf("gemini prompts = %q exit %d stdout %q", stderr.String(), code, stdout.String())
 	}
 	geminiSaved, err := os.ReadFile(filepath.Join(home, ".acm", "configs", "gemini", "studio", "settings.json"))
@@ -495,7 +495,7 @@ func TestSwitchClientFirstCreatePromptsForName(t *testing.T) {
 	if code != 0 || !strings.Contains(stdout.String(), "Created gemini/studio.") {
 		t.Fatalf("create = %q exit %d stderr %q", stdout.String(), code, stderr.String())
 	}
-	if !strings.Contains(stderr.String(), "name: ") || !strings.Contains(stderr.String(), "description: ") || !strings.Contains(stderr.String(), "endpoint: ") || !strings.Contains(stderr.String(), "model: ") {
+	if !strings.Contains(stderr.String(), "Name: ") || !strings.Contains(stderr.String(), "Description: ") || !strings.Contains(stderr.String(), "Endpoint: ") || !strings.Contains(stderr.String(), "Model: ") {
 		t.Fatalf("prompts = %q", stderr.String())
 	}
 	saved, err := os.ReadFile(filepath.Join(home, ".acm", "configs", "gemini", "studio", ".env"))
@@ -542,7 +542,7 @@ func TestSwitchShowAndEditCommands(t *testing.T) {
 	if strings.Contains(stdout.String(), "sk-edit-secret") {
 		t.Fatalf("exit %d field stdout", code)
 	}
-	if code != 0 || !strings.Contains(stdout.String(), "key:      set") {
+	if code != 0 || !strings.Contains(stdout.String(), "Key:      set") {
 		t.Fatalf("show = %q exit %d stderr %q", stdout.String(), code, stderr.String())
 	}
 	stdout.Reset()
@@ -785,7 +785,7 @@ func TestSwitchAddAndRemoveConfig(t *testing.T) {
 	mustWriteFile(t, filepath.Join(home, ".claude", "settings.json"), "{\"env\":{\"ANTHROPIC_BASE_URL\":\"https://custom\"}}\n", 0o600)
 	stdout.Reset()
 	code = RunWithOptions([]string{"config", "status", "claude"}, &stdout, &stderr, Options{Home: home})
-	if code != 0 || stdout.String() != "current config: unknown\n" {
+	if code != 0 || stdout.String() != "Current config: unknown\n" {
 		t.Fatalf("count stdout = %q, exit = %d", stdout.String(), code)
 	}
 

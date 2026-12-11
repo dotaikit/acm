@@ -120,7 +120,7 @@ func TestFirstSwitchToImportedLiveConfigWritesNoBackup(t *testing.T) {
 			if got := string(mustReadCLI(t, live)); got != tc.original {
 				t.Fatalf("live bytes = %q, want %q", got, tc.original)
 			}
-			if code, stdout, stderr := run3(t, home, false, "", "config", "status", tc.client); code != 0 || stdout != "current config: work\n" {
+			if code, stdout, stderr := run3(t, home, false, "", "config", "status", tc.client); code != 0 || stdout != "Current config: work\n" {
 				t.Fatalf("status = %d %q %q", code, stdout, stderr)
 			}
 		})
@@ -253,7 +253,7 @@ func TestReadCommandsDoNotWaitOnALock(t *testing.T) {
 		want string
 	}{
 		{[]string{"config", "status"}, 0, "claude  busy\n"},
-		{[]string{"config", "status", "claude"}, 1, "current config: busy\n"},
+		{[]string{"config", "status", "claude"}, 1, "Current config: busy\n"},
 		{[]string{"config", "status", "claude", "--json"}, 1, `"state": "busy"`},
 		{[]string{"config", "list"}, 0, "claude  claude  "},
 		{[]string{"config", "list", "claude"}, 1, "busy"},
@@ -276,7 +276,7 @@ func TestReadCommandsDoNotWaitOnALock(t *testing.T) {
 		t.Fatalf("read commands waited on the lock: %v", elapsed)
 	}
 	// The other client is not affected.
-	if code, stdout, _ := run3(t, home, false, "", "config", "status", "codex"); code != 0 || stdout != "current config: not configured\n" {
+	if code, stdout, _ := run3(t, home, false, "", "config", "status", "codex"); code != 0 || stdout != "Current config: not configured\n" {
 		t.Fatalf("codex status = %d %q", code, stdout)
 	}
 }
@@ -294,14 +294,14 @@ func TestMigrateRecordsLiveAsCurrent(t *testing.T) {
 				// The current config was removed and its values stayed live.
 				mustWriteFile(t, filepath.Join(home, ".acm", "applied", "claude", "detached"), "1\n", 0o600)
 			}
-			if code, stdout, _ := run3(t, home, false, "", "config", "status", "claude"); code != 0 || stdout != "current config: "+state+"\n" {
+			if code, stdout, _ := run3(t, home, false, "", "config", "status", "claude"); code != 0 || stdout != "Current config: "+state+"\n" {
 				t.Fatalf("setup status = %d %q", code, stdout)
 			}
 			code, stdout, stderr := run3(t, home, false, "", "client", "migrate", "--yes")
 			if code != 0 || !strings.Contains(stdout, "claude  saved          live\n") {
 				t.Fatalf("first migrate = %d %q %q", code, stdout, stderr)
 			}
-			if code, stdout, _ := run3(t, home, false, "", "config", "status", "claude"); code != 0 || stdout != "current config: live\n" {
+			if code, stdout, _ := run3(t, home, false, "", "config", "status", "claude"); code != 0 || stdout != "Current config: live\n" {
 				t.Fatalf("after migrate = %d %q", code, stdout)
 			}
 			code, stdout, stderr = run3(t, home, false, "", "client", "migrate", "--yes")
@@ -362,13 +362,13 @@ func TestDoctorChecksAliasesOnce(t *testing.T) {
 	}
 	stdout.Reset()
 	code := RunWithOptions([]string{"doctor"}, &stdout, &stderr, Options{Home: home, ShellAliases: probe})
-	if code != 0 || calls != 1 || !strings.Contains(stdout.String(), "claude alias:   warning  alias for claude --safe") || !strings.Contains(stdout.String(), "codex alias:    ok  none") {
+	if code != 0 || calls != 1 || !strings.Contains(stdout.String(), "Claude alias:   warning  alias for claude --safe") || !strings.Contains(stdout.String(), "Codex alias:    ok  none") {
 		t.Fatalf("doctor = %d calls=%d %q", code, calls, stdout.String())
 	}
 	stdout.Reset()
 	failing := func([]string) (map[string]string, error) { return nil, errors.New("zsh did not answer within 3s") }
 	code = RunWithOptions([]string{"doctor"}, &stdout, &stderr, Options{Home: home, ShellAliases: failing})
-	if code != 0 || !strings.Contains(stdout.String(), "shell aliases:  skipped  zsh did not answer within 3s") || strings.Contains(stdout.String(), "codex alias") {
+	if code != 0 || !strings.Contains(stdout.String(), "Shell aliases:  skipped  zsh did not answer within 3s") || strings.Contains(stdout.String(), "Codex alias") {
 		t.Fatalf("doctor skipped = %d %q", code, stdout.String())
 	}
 	if _, err := probeShellAliases("/bin/fish", nil); err == nil || err.Error() != "fish is not a supported shell (bash or zsh)" {

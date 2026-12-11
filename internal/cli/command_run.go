@@ -295,7 +295,12 @@ func runClientMigrate(stdout, stderr io.Writer, options Options, call *parsed) i
 		if !canPrompt(options, stderr) {
 			return needAnswer(stderr, "migrate saves new configs and needs confirmation", "--yes")
 		}
-		if !confirm(options, stderr, "This saves the live files as "+strings.Join(creates, ", ")+". The live files do not change. Continue?") {
+		cliout.Record(stderr, [2]string{"new configs", strings.Join(creates, ", ")}, [2]string{"live files", "unchanged"})
+		question := "Save the live files as " + creates[0] + "?"
+		if len(creates) > 1 {
+			question = fmt.Sprintf("Save the live files as %d new configs?", len(creates))
+		}
+		if !confirm(options, stderr, question) {
 			return cancelled(stderr)
 		}
 	}

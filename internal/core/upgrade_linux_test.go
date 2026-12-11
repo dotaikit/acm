@@ -279,20 +279,18 @@ func TestDownloadUpgradeAssetDoesNotWaitForProgressCallback(t *testing.T) {
 	defer server.Close()
 	entered, unblock := make(chan struct{}, 1), make(chan struct{})
 	defer close(unblock)
-	options := UpgradeOptions{
-		Client: server.Client(), ProgressInterval: 10 * time.Millisecond,
-		DownloadProgress: func(string, int64) {
-			select {
-			case entered <- struct{}{}:
-			default:
-			}
-			<-unblock
-		},
+	options := UpgradeOptions{Client: server.Client(), DownloadIdle: 5 * time.Second}
+	progress := func(int64, int64) {
+		select {
+		case entered <- struct{}{}:
+		default:
+		}
+		<-unblock
 	}
 	result := make(chan error, 1)
 	go func() {
 		var data strings.Builder
-		err := downloadUpgradeAsset(context.Background(), options, &data, server.URL, "archive", 1024)
+		err := downloadUpgradeAsset(context.Background(), options, &data, server.URL, 1024, progress)
 		if err == nil && data.Len() != 20 {
 			err = errors.New("incomplete response")
 		}
