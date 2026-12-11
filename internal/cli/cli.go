@@ -575,8 +575,8 @@ func upgradeFailed(report func(string), err error, checkOnly, pre bool) int {
 	return 1
 }
 
-// upgradeProgressOutput renders upgrade steps and the download line, as
-// marlo's upgradeOutput does: one label per step, and a download line that a
+// upgradeProgressOutput renders upgrade steps and the download line: one
+// label per step, and a download line that a
 // terminal redraws in place at most every 250 ms, while other output gets a
 // line per 10 percent or 5 seconds. end closes an open terminal line.
 func upgradeProgressOutput(write func(string), terminal bool) (func(core.UpgradeProgress), func()) {
@@ -635,7 +635,7 @@ func upgradeProgressOutput(write func(string), terminal bool) (func(core.Upgrade
 	}
 }
 
-// printUpgradeCheck follows marlo: a Current version row, a New version row
+// printUpgradeCheck prints a Current version row, a New version row
 // when a release is available, and a sentence when there is none.
 func printUpgradeCheck(stdout io.Writer, result core.UpgradeResult) {
 	cliout.Record(stdout, upgradeVersionFields(result)...)

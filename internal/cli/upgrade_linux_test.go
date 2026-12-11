@@ -206,7 +206,7 @@ func TestUpgradeReportsSlowDownloadInTerminalAndInstalls(t *testing.T) {
 	elapsed := time.Since(start)
 	_ = slave.Close()
 	got := <-output
-	// The steps and the in-place download line follow marlo's upgrade output.
+	// Step labels, then the download line redrawn in place.
 	steps := []string{"Checking version\n", "Downloading\n", "\rDownloading: 0.00 / ", "(100%)", "\x1b[K\nVerifying checksum\nInstalling\n"}
 	at := 0
 	for _, step := range steps {

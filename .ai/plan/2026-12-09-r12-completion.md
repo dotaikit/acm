@@ -4,7 +4,7 @@ Status: done
 
 ## Goal
 
-acm has no tab completion. Typing `acm config use codex <name>` means remembering command names, flags, and saved config names. Add dynamic completion in the shape used by cobra-based CLIs (kubectl, gh, helm) and by the sibling project marlo: a hidden `acm __complete <words…>` returns candidates, and a small per-shell script calls it. `acm completion bash|zsh|fish|powershell` prints that script. The installers offer, on an explicit yes, to add one marked block to the shell startup file that loads it (user decision, 2026-12-09).
+acm has no tab completion. Typing `acm config use codex <name>` means remembering command names, flags, and saved config names. Add dynamic completion in the shape used by cobra-based CLIs (kubectl, gh, helm): a hidden `acm __complete <words…>` returns candidates, and a small per-shell script calls it. `acm completion bash|zsh|fish|powershell` prints that script. The installers offer, on an explicit yes, to add one marked block to the shell startup file that loads it (user decision, 2026-12-09).
 
 Prior art checked: cobra's `__complete` protocol (one candidate per line, optional tab-separated description, directive line), bash-completion `complete -F`, zsh `compdef` with `_describe`, fish `complete -c … -a '(…)'`, PowerShell `Register-ArgumentCompleter -Native`, conda's marked rc block. cobra itself is not used: acm has its own command table and parser, and the project takes no new dependency for this.
 

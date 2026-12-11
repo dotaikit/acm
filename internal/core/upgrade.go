@@ -77,8 +77,7 @@ type UpgradeOptions struct {
 	PhaseComplete   func(phase string, elapsed time.Duration)
 }
 
-// UpgradeProgress is one step or download report of an upgrade, after
-// marlo's install.Progress. Step is check, download, verify, or install.
+// UpgradeProgress is one step or download report of an upgrade. Step is check, download, verify, or install.
 type UpgradeProgress struct {
 	Step       string
 	BytesDone  int64
@@ -877,8 +876,8 @@ func isHTTPSAssetURL(raw string) bool {
 	return err == nil && parsed.Scheme == "https" && parsed.Hostname() != "" && parsed.User == nil
 }
 
-// downloadUpgradeAsset copies one release file to dest. As in marlo, a
-// monitor cancels the request when no byte arrives for the idle limit and
+// downloadUpgradeAsset copies one release file to dest. A monitor
+// cancels the request when no byte arrives for the idle limit and
 // reports the byte count once a second; every read reports it too.
 func downloadUpgradeAsset(ctx context.Context, options UpgradeOptions, dest io.Writer, url string, limit int64, progress func(done, total int64)) error {
 	ctx, cancel := context.WithCancelCause(ctx)

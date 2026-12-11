@@ -4,7 +4,7 @@ Status: done
 
 ## Goal
 
-The fifth review kept every dimension at L2 on `0.1.0-pre.9` and four of five reviewers held the first formal release for W1–W8 (scorecard: Round 20 open gaps). The user chose to fix W1–W15 in this round with one Worker and to standardise CLI output on the model of marlo (`~/work/ai/marlo/docs/cli.md`, `internal/cliout/output.go`, `internal/cli/output_contract_test.go`) before the formal release (2026-12-10). Each fix comes with a regression test that fails on pre.9.
+The fifth review kept every dimension at L2 on `0.1.0-pre.9` and four of five reviewers held the first formal release for W1–W8 (scorecard: Round 20 open gaps). The user chose to fix W1–W15 in this round with one Worker and to standardise CLI output before the formal release (2026-12-10). Each fix comes with a regression test that fails on pre.9.
 
 ## Acceptance Criteria
 
@@ -22,7 +22,7 @@ The fifth review kept every dimension at L2 on `0.1.0-pre.9` and four of five re
 10. W10: `acm upgrade --json` writes one JSON object on every exit path, including the unsupported Windows self-update and a non-interactive run that needs confirmation. Tests.
 11. W11–W15: status help lists `missing config` among exit-1 states; endpoint validation errors name the flag the user chose; hidden input restores echo on SIGINT and SIGTERM; the npm wrapper removes both `libexec` and `libexec/npm-bin` from the PATH it passes on; the unsafe `.env` recovery message and the npm registry note are accurate; README says whether Windows supports switching without managed installs and when to relaunch a running client. Tests where behaviour changes.
 
-### CLI output standard (after marlo)
+### CLI output standard
 
 12. O1: `docs/cli.md` states the output rules: stdout for results, stderr for progress, warnings, questions, and errors; aligned label and value rows for records; tables for lists; a sentence-case outcome for actions and empty results; `--json` (`-j`) gives one indented JSON document with stable field names and the same redaction; special formats (completion, `__complete`, shim and `client run` pass-through, shell statements) listed; confirmation rules; and an exit status table for every command. README links to it instead of repeating it.
 13. O2–O4: Lists (`client list`, `config list`, `config status`, `config backups`, and every other list) use one helper that pads columns by terminal display width (CJK and emoji line up). Records (`config show`, `upgrade`, `doctor`, and other single-record outputs) use aligned label and value rows. Action results are sentence-case outcome lines.
@@ -37,7 +37,7 @@ The fifth review kept every dimension at L2 on `0.1.0-pre.9` and four of five re
 
 ## Summary
 
-All fifth-review findings W1–W15 are fixed with regression tests, and CLI output follows a marlo-style standard. Endpoints show scheme, host, and only known API path words; credential-bearing Codex and Grok TOML is published 0600 even when unchanged; new journal ancestors sync before live writes; the terminal query shares one budget for write and read, skips when input is pending, and keeps typed input; the npm wrapper is staged outside `npm-bin`; installs check the package's Node engine; the README rollback survives a broken live binary; a Rosetta install at the latest version is offered the native reinstall; pre.7 placement indices are normalised; `upgrade --json` writes one object on every path. `docs/cli.md` states the output rules and exit codes; lists and records use one display-width formatter; outcomes are sentence case; cancelling exits 0; `-j` works everywhere; control characters in user text are replaced; one contract test walks the command table. Docker suite, race, vet, gofmt, five cross-builds, and both timer modes (77 of 77) passed.
+All fifth-review findings W1–W15 are fixed with regression tests, and CLI output follows one standard. Endpoints show scheme, host, and only known API path words; credential-bearing Codex and Grok TOML is published 0600 even when unchanged; new journal ancestors sync before live writes; the terminal query shares one budget for write and read, skips when input is pending, and keeps typed input; the npm wrapper is staged outside `npm-bin`; installs check the package's Node engine; the README rollback survives a broken live binary; a Rosetta install at the latest version is offered the native reinstall; pre.7 placement indices are normalised; `upgrade --json` writes one object on every path. `docs/cli.md` states the output rules and exit codes; lists and records use one display-width formatter; outcomes are sentence case; cancelling exits 0; `-j` works everywhere; control characters in user text are replaced; one contract test walks the command table. Docker suite, race, vet, gofmt, five cross-builds, and both timer modes (77 of 77) passed.
 
 ## Key Decisions
 

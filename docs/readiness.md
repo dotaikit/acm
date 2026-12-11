@@ -367,7 +367,7 @@ The solo `go run ./internal/performance` run started after the other checks fini
 
 ### Round 20 open gaps
 
-From the fifth expert review (2026-12-10). Rounds 18 and 19 closed U2, U4, U6, U8, and most of the round 17 minors; the rest of U1, U3, U5, U7, and U9 carries into the rows below. The user chose to fix all of these in round 21, together with a CLI output standard modelled on marlo.
+From the fifth expert review (2026-12-10). Rounds 18 and 19 closed U2, U4, U6, U8, and most of the round 17 minors; the rest of U1, U3, U5, U7, and U9 carries into the rows below. The user chose to fix all of these in round 21, together with a CLI output standard.
 
 | Gap | Open work |
 | --- | --- |

@@ -49,7 +49,7 @@ func Record(out io.Writer, fields ...[2]string) {
 	Rows(out, rows, nil)
 }
 
-// Label gives a record label in sentence case, as marlo's records do.
+// Label gives a record label in sentence case.
 func Label(value string) string {
 	first, size := utf8.DecodeRuneInString(value)
 	if size == 0 {
