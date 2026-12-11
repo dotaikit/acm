@@ -49,12 +49,21 @@ func RedactURLs(text string) string {
 func redactJSONValues(value any) any {
 	switch value := value.(type) {
 	case string:
-		return RedactURLs(value)
+		urls := urlInOutput.FindAllString(value, -1)
+		if len(urls) == 0 {
+			// Strings inside objects and arrays may be arbitrary tokens,
+			// positional header values, or command arguments.
+			return "[redacted]"
+		}
+		return RedactURLs(strings.Join(urls, " "))
 	case []any:
 		for i, child := range value {
 			value[i] = redactJSONValues(child)
 		}
 	case map[string]any:
+		if name, ok := value["name"].(string); ok && secretAccountKey(strings.ReplaceAll(name, "-", "_")) {
+			return "[redacted]"
+		}
 		public := make(map[string]any, len(value))
 		keys := sortedKeys(value)
 		labels := make(map[string]string, len(value))
@@ -63,7 +72,7 @@ func redactJSONValues(value any) any {
 			label := RedactURLs(key)
 			labels[key], reserved[label] = label, true
 			if label == key {
-				public[label] = redactJSONValues(value[key])
+				public[label] = previewJSONMember(key, value[key])
 			}
 		}
 		nextSuffix := map[string]int{}
@@ -82,11 +91,19 @@ func redactJSONValues(value any) any {
 					}
 				}
 			}
-			public[label] = redactJSONValues(value[key])
+			public[label] = previewJSONMember(key, value[key])
 		}
 		return public
 	}
 	return value
+}
+
+func previewJSONMember(key string, value any) any {
+	folded := strings.ReplaceAll(strings.ToLower(key), "-", "_")
+	if !strings.Contains(key, "://") && (secretAccountKey(folded) || folded == "headers" || strings.HasSuffix(folded, "_headers")) {
+		return "[redacted]"
+	}
+	return redactJSONValues(value)
 }
 
 func redactURL(text string) string {
@@ -95,16 +112,27 @@ func redactURL(text string) string {
 		return "[redacted URL]"
 	}
 	segments := strings.Split(u.EscapedPath(), "/")
+	credential := false
 	for i, escaped := range segments {
 		segment, _ := url.PathUnescape(escaped)
 		name, _, hasParams := strings.Cut(segment, ";")
 		switch {
+		case credential && name != "":
+			segments[i] = "[redacted]"
 		case !publicAPIPathSegment(name):
 			segments[i] = "[redacted]"
 		case hasParams:
 			segments[i] = name + ";[redacted]"
 		default:
 			segments[i] = name
+		}
+		if name != "" {
+			switch strings.ReplaceAll(strings.ToLower(name), "-", "_") {
+			case "key", "api_key", "apikey", "token", "access_token", "auth", "authorization", "bearer", "secret", "password", "credential", "credentials":
+				credential = !credential
+			default:
+				credential = false
+			}
 		}
 	}
 	public := (&url.URL{Scheme: u.Scheme, Host: u.Host}).String() + strings.Join(segments, "/")

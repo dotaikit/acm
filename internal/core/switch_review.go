@@ -331,13 +331,113 @@ func SaveSwitch(home, client, name string, tracked, untracked bool) (string, err
 	if !tracked && !untracked {
 		return "", fail(2, "no change was chosen", nothingChanged, "Run again and choose the tracked changes, the untracked ones, or both")
 	}
-	if err := stackSave(home, spec, config, tracked, untracked); err != nil {
-		return "", err
+	return stackSave(home, spec, config, tracked, untracked)
+}
+
+func changedAfterReview(path string) error {
+	return fail(1, "state changed while reviewing "+cliout.Text(path), nothingChanged, "Run the command again to review the current state")
+}
+
+// SwitchReview binds a confirmation to the files and applied record read
+// under the client lock. Apply takes the same lock and checks them again.
+type SwitchReview struct {
+	Preview string
+	Apply   func() (string, error)
+}
+
+func bindSwitchReview(home string, spec switchClientSpec, name string, apply func() (string, error)) (func() (string, error), error) {
+	var paths []string
+	for _, file := range spec.files {
+		paths = append(paths, filepath.Join(home, spec.liveDir, file))
+		if name != "" {
+			paths = append(paths, filepath.Join(switchConfigDir(home, spec.id, name), file))
+		}
 	}
-	return "saved " + spec.id + "/" + config.Name, nil
+	applied := switchAppliedDir(home, spec.id)
+	paths = append(paths, filepath.Join(applied, "stack.json"), filepath.Join(applied, stackJournalDir+".json"), filepath.Join(applied, switchBaselineName))
+	snapshot, err := switchReviewSnapshot(paths)
+	if err != nil {
+		return nil, err
+	}
+	return func() (string, error) {
+		unlock, err := lockSwitchClient(home, spec.id)
+		if err != nil {
+			return "", err
+		}
+		defer unlock()
+		now, err := switchReviewSnapshot(paths)
+		if err != nil {
+			return "", err
+		}
+		for i, path := range paths {
+			if now[i] != snapshot[i] {
+				return "", changedAfterReview(path)
+			}
+		}
+		return apply()
+	}, nil
+}
+
+func switchReviewSnapshot(paths []string) ([]string, error) {
+	snapshot := make([]string, 0, len(paths))
+	for _, path := range paths {
+		info, err := os.Lstat(path)
+		if errors.Is(err, os.ErrNotExist) {
+			snapshot = append(snapshot, "")
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		target := ""
+		if info.Mode()&os.ModeSymlink != 0 {
+			target, err = os.Readlink(path)
+			if err != nil {
+				return nil, err
+			}
+		}
+		sum, err := stackFileHash(path)
+		if err != nil {
+			return nil, err
+		}
+		snapshot = append(snapshot, fmt.Sprintf("%v %s %s", info.Mode(), sum, target))
+	}
+	return snapshot, nil
 }
 
 const nothingToRestore = "Nothing to discard."
+
+func PrepareRestore(home, client string) (SwitchReview, error) {
+	unlock, err := lockSwitchTarget(home, client)
+	if err != nil {
+		return SwitchReview{}, err
+	}
+	defer unlock()
+	spec, err := resolveRestoreClient(home, client)
+	if err != nil {
+		return SwitchReview{}, err
+	}
+	journal, broken, err := brokenStackJournal(home, spec)
+	if err != nil {
+		return SwitchReview{}, err
+	}
+	name := journal.Remove
+	if !broken {
+		_, config, err := resolveRestoreTarget(home, spec, "")
+		if err != nil {
+			return SwitchReview{}, err
+		}
+		name = config.Name
+	}
+	apply, err := bindSwitchReview(home, spec, name, func() (string, error) {
+		return RestoreSwitch(home, spec.id, name)
+	})
+	if err != nil {
+		return SwitchReview{}, err
+	}
+	preview, err := RestorePreview(home, spec.id, name)
+	return SwitchReview{Preview: preview, Apply: apply}, err
+}
 
 func RestorePreview(home, client, name string) (string, error) {
 	unlock, lockErr := lockSwitchTarget(home, client)
@@ -391,8 +491,12 @@ func unfinishedRestorePreview(home string, spec switchClientSpec, name string, j
 		if err != nil {
 			return "", err
 		}
+		paths := sortedKeys(conflicts)
+		for i, path := range paths {
+			paths[i] = restorePreviewPath(path)
+		}
 		return "Finish the interrupted removal of " + spec.id + "/" + journal.Remove +
-			". These live files will be backed up and replaced:\n  " + strings.Join(sortedKeys(conflicts), "\n  "), nil
+			". These live files will be backed up and replaced:\n  " + strings.Join(paths, "\n  "), nil
 	}
 	current := stackCurrentName(home, spec.id)
 	if name != "" && name != current {
@@ -412,11 +516,18 @@ func unfinishedRestorePreview(home string, spec switchClientSpec, name string, j
 			return "", err
 		}
 		for _, path := range sortedKeys(writes) {
-			b.WriteString("  " + path + "\n")
+			b.WriteString("  " + restorePreviewPath(path) + "\n")
 		}
 	}
 	b.WriteString("The live files are backed up first.")
 	return b.String(), nil
+}
+
+func restorePreviewPath(path string) string {
+	if cliout.Text(path) != path {
+		return fmt.Sprintf("%q", path)
+	}
+	return path
 }
 
 func RestoreSwitch(home, client, name string) (string, error) {

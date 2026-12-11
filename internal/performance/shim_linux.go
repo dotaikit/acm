@@ -54,6 +54,14 @@ type terminalResult struct {
 	restored              bool
 }
 
+type terminalReplies uint8
+
+const (
+	terminalSilent terminalReplies = iota
+	terminalDA1Only
+	terminalModeAware
+)
+
 type shimFixture struct {
 	id, entry, direct, path, resolvedPath string
 	env                                   []string
@@ -79,16 +87,9 @@ func measureShims(acm cli, root string) {
 	managedPath := managed + ":" + acm.path()
 
 	for _, c := range clients {
-		wrapperDir := core.NpmWrapperDir(acm.home)
-		if acm.proxy != nil {
-			// Published older binaries generate shims with the original
-			// libexec PATH entry. Match their layout in --binary mode.
-			shim, err := os.ReadFile(filepath.Join(managed, c.id))
-			must(err)
-			if strings.Contains(string(shim), `export PATH="$managed/libexec:$PATH"`) {
-				wrapperDir = filepath.Dir(wrapperDir)
-			}
-		}
+		shim, err := os.ReadFile(filepath.Join(managed, c.id))
+		must(err)
+		wrapperDir := fixtureWrapperDir(acm.home, string(shim))
 		direct, err := core.ManagedClientBinary(acm.home, c.id)
 		must(err)
 		managedFixture := shimFixture{id: c.id, entry: "bin", direct: direct, path: managedPath, resolvedPath: wrapperDir + ":" + managedPath, env: env}
@@ -97,6 +98,22 @@ func measureShims(acm cli, root string) {
 		}
 		measureShim(acm, managedFixture, &requests)
 	}
+}
+
+func fixtureWrapperDir(home, shim string) string {
+	libexec := filepath.Join(home, ".acm", "libexec")
+	for _, line := range strings.Split(shim, "\n") {
+		if value, ok := strings.CutPrefix(line, `wrapper_dir="$managed/libexec/`); ok {
+			name, quoted := strings.CutSuffix(value, `"`)
+			if quoted && strings.HasPrefix(name, "npm-bin") && filepath.Base(name) == name {
+				return filepath.Join(libexec, name)
+			}
+		}
+	}
+	if strings.Contains(shim, `export PATH="$managed/libexec:$PATH"`) {
+		return libexec
+	}
+	return core.NpmWrapperDir(home)
 }
 
 func measureShim(acm cli, fixture shimFixture, requests *atomic.Int32) {
@@ -328,21 +345,15 @@ func ioctlPTY(file *os.File, request uintptr, value unsafe.Pointer) error {
 func readTerminal(master *os.File, start time.Time, shellPID int, original syscall.Termios) terminalResult {
 	var result terminalResult
 	var output strings.Builder
-	var kitty, alternate, shell bool
+	var replyOffset int
+	var shell bool
 	var buffer [512]byte
 	for {
 		n, err := master.Read(buffer[:])
 		when := time.Since(start)
 		output.Write(buffer[:n])
 		text := output.String()
-		if !kitty && strings.Contains(text, "\x1b[?u") {
-			kitty = true
-			_, _ = master.WriteString("\x1b[?0u")
-		}
-		if !alternate && strings.Contains(text, "\x1b[?1049$p") {
-			alternate = true
-			_, _ = master.WriteString("\x1b[?1049;2$y")
-		}
+		replyOffset += replyToTerminalQueries(master, text[replyOffset:], terminalModeAware)
 		if result.entry == 0 && strings.Contains(text, "fixture-enter\r\n") {
 			result.entry = when
 		}
@@ -365,5 +376,42 @@ func readTerminal(master *os.File, start time.Time, shellPID int, original sysca
 			result.text = text
 			return result
 		}
+	}
+}
+
+func replyToTerminalQueries(master *os.File, text string, replies terminalReplies) int {
+	if replies == terminalSilent {
+		return len(text)
+	}
+	var consumed int
+	for {
+		start := strings.IndexByte(text, '\x1b')
+		if start < 0 {
+			return consumed + len(text)
+		}
+		text = text[start:]
+		consumed += start
+		size := 1
+		for _, fixture := range [...]struct {
+			query, reply string
+			mode         bool
+		}{
+			{"\x1b[?u", "\x1b[?0u", true},
+			{"\x1b[?1049$p", "\x1b[?1049;2$y", true},
+			{"\x1b[c", "\x1b[?1;2c", false},
+		} {
+			if strings.HasPrefix(text, fixture.query) {
+				if replies == terminalModeAware || !fixture.mode {
+					_, _ = master.WriteString(fixture.reply)
+				}
+				size = len(fixture.query)
+				break
+			}
+			if strings.HasPrefix(fixture.query, text) {
+				return consumed
+			}
+		}
+		text = text[size:]
+		consumed += size
 	}
 }

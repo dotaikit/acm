@@ -53,7 +53,7 @@ func TestSwitchBacksUpOnlyWhatTheRecordCannotRebuild(t *testing.T) {
 	mustWriteFile(t, live, "{\"theme\":\"dark\"}\n", 0o600)
 
 	code, stdout, stderr := run3(t, home, false, "", "config", "use", "claude", "relay")
-	if code != 0 || !strings.HasPrefix(stderr, "backed up: ") || strings.Contains(stdout, "backed up") {
+	if code != 0 || !strings.HasPrefix(stderr, "acm: note: backed up to ") || strings.Contains(stdout, "backed up") {
 		t.Fatalf("first switch = %d %q %q", code, stdout, stderr)
 	}
 	if got := len(switchBackups(t, home, "claude")); got != 1 {
@@ -72,7 +72,7 @@ func TestSwitchBacksUpOnlyWhatTheRecordCannotRebuild(t *testing.T) {
 	// Discarding live edits backs them up.
 	mustWriteFile(t, live, strings.Replace(string(mustReadCLI(t, live)), "dark", "light", 1), 0o600)
 	code, stdout, stderr = run3(t, home, false, "", "config", "discard", "claude", "--yes")
-	if code != 0 || !strings.HasPrefix(stderr, "backed up: ") {
+	if code != 0 || !strings.HasPrefix(stderr, "acm: note: backed up to ") {
 		t.Fatalf("discard = %d %q %q", code, stdout, stderr)
 	}
 	if got := len(switchBackups(t, home, "claude")); got != 2 {
@@ -83,7 +83,7 @@ func TestSwitchBacksUpOnlyWhatTheRecordCannotRebuild(t *testing.T) {
 	// itself then matches the record.
 	mustWriteFile(t, live, strings.Replace(string(mustReadCLI(t, live)), "dark", "light", 1), 0o600)
 	code, _, stderr = run3(t, home, false, "", "config", "use", "claude", "relay", "--discard")
-	if code != 0 || strings.Count(stderr, "backed up: ") != 1 {
+	if code != 0 || strings.Count(stderr, "acm: note: backed up to ") != 1 {
 		t.Fatalf("discard and switch = %d %q", code, stderr)
 	}
 	if got := len(switchBackups(t, home, "claude")); got != 3 {
@@ -135,7 +135,7 @@ func TestClientInstallReportsAlreadyInstalled(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) {
 			home := t.TempDir()
-			fixture := core.ClientRuntime{Fetch: func(id, version, dest string) error {
+			fixture := core.ClientRuntime{Probe: fixtureVersionProbe, Fetch: func(id, version, dest string) error {
 				return os.WriteFile(filepath.Join(dest, id), []byte("#!/bin/sh\n"), 0o755)
 			}}
 			if _, err := core.InstallManagedClient(home, "gemini", "1.2.3", fixture); err != nil {
@@ -158,7 +158,8 @@ func TestClientInstallReportsAlreadyInstalled(t *testing.T) {
 			}
 			var stdout, stderr bytes.Buffer
 			code := RunWithOptions([]string{"client", "install", "gemini"}, &stdout, &stderr, Options{Home: home, Client: fixture})
-			if code != 0 || stdout.String() != "Gemini 1.2.3 is already installed.\n" || stderr.Len() != 0 {
+			if code != 0 || stdout.String() != "Gemini 1.2.3 is already installed.\n" ||
+				stderr.String() != "Checking latest versions\nVerifying gemini 1.2.3\n" {
 				t.Fatalf("install = %d %q %q", code, stdout.String(), stderr.String())
 			}
 		})
@@ -188,7 +189,7 @@ func TestSwitchBackupsArePrunedToTwenty(t *testing.T) {
 	removed := filepath.Join(home, ".acm", "backups", "configs", "claude", "old", "20200101T000000.000000000Z-removed", "settings.json")
 	mustWriteFile(t, removed, "{}\n", 0o600)
 
-	if code, _, stderr := run3(t, home, false, "", "config", "use", "claude", "relay"); code != 0 || !strings.HasPrefix(stderr, "backed up: ") {
+	if code, _, stderr := run3(t, home, false, "", "config", "use", "claude", "relay"); code != 0 || !strings.HasPrefix(stderr, "acm: note: backed up to ") {
 		t.Fatalf("switch = %d %q", code, stderr)
 	}
 	names := switchBackups(t, home, "claude")
@@ -255,8 +256,8 @@ func TestReadCommandsDoNotWaitOnALock(t *testing.T) {
 		{[]string{"config", "status"}, 0, "claude  busy\n"},
 		{[]string{"config", "status", "claude"}, 1, "Current config: busy\n"},
 		{[]string{"config", "status", "claude", "--json"}, 1, `"state": "busy"`},
-		{[]string{"config", "list"}, 0, "claude  claude  "},
-		{[]string{"config", "list", "claude"}, 1, "busy"},
+		{[]string{"config", "list"}, 0, "claude  busy\n     claude"},
+		{[]string{"config", "list", "claude"}, 1, "claude  busy\n     claude"},
 		{[]string{"config", "diff"}, 0, "claude\n  busy\n"},
 		{[]string{"config", "diff", "--json"}, 0, `"busy": true`},
 	}
@@ -313,7 +314,7 @@ func TestMigrateRecordsLiveAsCurrent(t *testing.T) {
 			}
 			// Switching away from the migrated config keeps a copy: the
 			// record was adopted, not written by a switch.
-			if code, _, stderr := run3(t, home, false, "", "config", "use", "claude", "a"); code != 0 || !strings.HasPrefix(stderr, "backed up: ") {
+			if code, _, stderr := run3(t, home, false, "", "config", "use", "claude", "a"); code != 0 || !strings.HasPrefix(stderr, "acm: note: backed up to ") {
 				t.Fatalf("switch away = %d %q", code, stderr)
 			}
 		})
@@ -390,6 +391,7 @@ func TestSchemaFetchIsOnlySchemaUpdate(t *testing.T) {
 	fetched := 0
 	options := Options{Home: home,
 		Client: core.ClientRuntime{
+			Probe:    fixtureVersionProbe,
 			LookPath: func(string) (string, error) { return "", errors.New("not found") },
 			Latest:   func(string) (string, error) { return "1.0.0", nil },
 			Fetch: func(id, version, dest string) error {

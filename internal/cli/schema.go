@@ -4,7 +4,10 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"net/netip"
+	"strings"
 
 	"acm/internal/core"
 )
@@ -23,10 +26,17 @@ func schemaRuntime(options Options, stderr io.Writer) core.SchemaRuntime {
 		}
 		return runtime
 	}
-	client := options.schemaClient
-	if client == nil {
-		client = &http.Client{Timeout: core.MetadataTimeout, CheckRedirect: schemaRedirect}
+	client := http.Client{Timeout: core.MetadataTimeout}
+	if options.schemaClient != nil {
+		client = *options.schemaClient
 	}
+	https := client.Transport
+	if https == nil {
+		https = http.DefaultTransport
+	}
+	direct := &http.Transport{DialContext: dialSchemaLoopback, DisableKeepAlives: true}
+	client.Transport = schemaTransport{https: https, http: direct}
+	client.CheckRedirect = schemaRedirect
 	return core.SchemaRuntime{
 		Get: func(url string) ([]byte, string, error) {
 			response, err := client.Get(url)
@@ -48,6 +58,40 @@ func schemaRuntime(options Options, stderr io.Writer) core.SchemaRuntime {
 			return core.RunSchemaCommand(context.Background(), line)
 		},
 	}
+}
+
+type schemaTransport struct {
+	http, https http.RoundTripper
+}
+
+func (transport schemaTransport) RoundTrip(request *http.Request) (*http.Response, error) {
+	if err := core.ValidateSchemaSourceURL(request.URL.String()); err != nil {
+		return nil, err
+	}
+	if request.URL.Scheme == "http" {
+		return transport.http.RoundTrip(request)
+	}
+	return transport.https.RoundTrip(request)
+}
+
+func dialSchemaLoopback(ctx context.Context, network, address string) (net.Conn, error) {
+	host, port, err := net.SplitHostPort(address)
+	if err != nil {
+		return nil, err
+	}
+	dialer := net.Dialer{}
+	if strings.EqualFold(host, "localhost") {
+		connection, err := dialer.DialContext(ctx, network, net.JoinHostPort("127.0.0.1", port))
+		if err == nil {
+			return connection, nil
+		}
+		host = "::1"
+	}
+	ip, err := netip.ParseAddr(host)
+	if err != nil || !ip.Unmap().IsLoopback() {
+		return nil, fmt.Errorf("schema HTTP connection requires a loopback address")
+	}
+	return dialer.DialContext(ctx, network, net.JoinHostPort(host, port))
 }
 
 func schemaRedirect(request *http.Request, via []*http.Request) error {

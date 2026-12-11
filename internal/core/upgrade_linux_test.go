@@ -279,7 +279,7 @@ func TestDownloadUpgradeAssetDoesNotWaitForProgressCallback(t *testing.T) {
 	defer server.Close()
 	entered, unblock := make(chan struct{}, 1), make(chan struct{})
 	defer close(unblock)
-	options := UpgradeOptions{Client: server.Client(), DownloadIdle: 5 * time.Second}
+	options := UpgradeOptions{Client: server.Client(), DownloadIdle: 5 * time.Second, APIBaseURL: server.URL}
 	progress := func(int64, int64) {
 		select {
 		case entered <- struct{}{}:
@@ -322,7 +322,7 @@ func TestUpgradeRejectsNonHTTPSAssetAndRedirect(t *testing.T) {
 	}))
 	defer https.Close()
 	for _, url := range []string{plaintext.URL, https.URL} {
-		response, err := startUpgradeDownload(context.Background(), https.Client(), url)
+		response, err := startUpgradeDownload(context.Background(), https.Client(), url, https.URL)
 		if response != nil || !errors.Is(err, errUpgradeAssetHTTPS) || plaintextRequests.Load() != 0 {
 			t.Fatalf("wrong result for insecure asset or redirect: %v", err)
 		}

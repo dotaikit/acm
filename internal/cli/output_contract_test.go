@@ -53,6 +53,7 @@ func jsonShape(t *testing.T, text string) []string {
 
 func stubRuntime() core.ClientRuntime {
 	return core.ClientRuntime{
+		Probe:    fixtureVersionProbe,
 		LookPath: func(string) (string, error) { return "", errors.New("not found") },
 		Latest:   func(string) (string, error) { return "1.0.0", nil },
 	}
@@ -321,7 +322,7 @@ func TestRemoveCurrentConfigNamesBackupDirectory(t *testing.T) {
 		t.Fatalf("status = %d %q", code, stdout.String())
 	}
 	stdout.Reset()
-	if code := RunWithOptions([]string{"config", "list", "claude"}, &stdout, &stderr, Options{Home: home}); code != 0 || stdout.String() != "Client  Config  Status   Description\nclaude  claude  unknown  Official Claude account\nclaude  work             example provider\n" {
+	if code := RunWithOptions([]string{"config", "list", "claude"}, &stdout, &stderr, Options{Home: home}); code != 0 || stdout.String() != "claude  unknown\n     claude  Official Claude account\n     work    example provider\n" {
 		t.Fatalf("list = %d %q", code, stdout.String())
 	}
 }
@@ -380,7 +381,7 @@ func TestStatusAndListWords(t *testing.T) {
 	if got := run("config", "status", "claude"); got != "Current config: unknown\n" {
 		t.Fatalf("status claude = %q", got)
 	}
-	want := "Client  Config  Status          Description\ncodex   work    not configured\nclaude  work    unknown\ngemini          not imported\ngrok            not installed\n"
+	want := "codex  not configured\n     work\n\nclaude  unknown\n     work\n\ngemini  not imported\n\ngrok  not installed\n"
 	if got := run("config", "list"); got != want {
 		t.Fatalf("list =\n%q\nwant\n%q", got, want)
 	}
@@ -392,16 +393,67 @@ func TestStatusAndListWords(t *testing.T) {
 	if got := run("config", "status", "gemini"); got != "Current config: detached\n" {
 		t.Fatalf("status detached = %q", got)
 	}
-	if got := run("config", "list", "gemini"); got != "Client  Config  Status    Description\ngemini          detached\n" {
+	if got := run("config", "list", "gemini"); got != "gemini  detached\n" {
 		t.Fatalf("list detached = %q", got)
 	}
 	// Once current, the heading carries no word and no repeated name.
 	run("config", "use", "claude", "work", "--take-config")
-	if got := run("config", "list", "claude"); got != "Client  Config  Status   Description\nclaude  work    current\n" {
+	if got := run("config", "list", "claude"); got != "claude\n  -> work\n" {
 		t.Fatalf("current list = %q", got)
 	}
 	if got := run("config", "status", "claude"); got != "Current config: work\n" {
 		t.Fatalf("current status = %q", got)
+	}
+}
+
+func TestConfigListGroupsAndStylesConfigs(t *testing.T) {
+	home := t.TempDir()
+	markInstalled(t, home, "codex")
+	files := map[string]string{"auth.json": `{"OPENAI_API_KEY":"fixture-key"}`, "config.toml": "model = 'saved'\n"}
+	seedSwitchAccount(t, home, "codex", "work", "Work account", files)
+	// Older saved directories can contain names that the create command
+	// would reject today. Their display width still matters in the list.
+	seedSwitchAccount(t, home, "codex", "✅", "Local\x1bprovider", files)
+	seedSwitchAccount(t, home, "codex", "spare", "", files)
+	if _, err := core.ApplySwitch(home, "codex", "work"); err != nil {
+		t.Fatal(err)
+	}
+	mustWriteFile(t, filepath.Join(home, ".codex", "config.toml"), "model = 'edited'\nsandbox_mode = 'read-only'\n", 0o600)
+
+	run := func(terminal bool, args ...string) string {
+		t.Helper()
+		var stdout, stderr bytes.Buffer
+		options := Options{Home: home, Env: []string{}, StdoutTerminal: func() bool { return terminal }}
+		if code := RunWithOptions(append([]string{"config", "list", "codex"}, args...), &stdout, &stderr, options); code != 0 || stderr.Len() != 0 {
+			t.Fatalf("config list = %d %q", code, &stderr)
+		}
+		return stdout.String()
+	}
+	const marks = "  (edited, base edited)\n"
+	wantPlain := "codex" + marks +
+		"     spare\n" +
+		"  -> work   Work account\n" +
+		"     ✅     Local provider\n"
+	if got := run(false); got != wantPlain {
+		t.Fatalf("plain list = %q, want %q", got, wantPlain)
+	}
+	wantTerminal := ansiCyan + ansiBold + "codex" + ansiReset + marks +
+		"     " + ansiDim + "spare" + ansiReset + "\n" +
+		"  " + ansiGreen + ansiBold + "->" + ansiReset + " " + ansiGreen + ansiBold + "work" + ansiReset +
+		"   " + ansiDim + "Work account" + ansiReset + "\n" +
+		"     " + ansiDim + "✅" + ansiReset + "     " + ansiDim + "Local provider" + ansiReset + "\n"
+	if got := run(true); got != wantTerminal {
+		t.Fatalf("terminal list = %q, want %q", got, wantTerminal)
+	}
+	full, short := run(false, "--json"), run(true, "-j")
+	var result configListJSON
+	if full != short || json.Unmarshal([]byte(short), &result) != nil || len(result.Clients) != 1 {
+		t.Fatalf("JSON list = %q, %q", full, short)
+	}
+	entry := result.Clients[0]
+	if !entry.Edited || !entry.BaseEdited || len(entry.Configs) != 3 ||
+		entry.Configs[1] != (configEntryJSON{Name: "work", Description: "Work account", Current: true}) {
+		t.Fatalf("JSON list entry = %#v", entry)
 	}
 }
 

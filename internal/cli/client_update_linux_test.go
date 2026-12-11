@@ -93,7 +93,7 @@ sleep 60 &
 printf '%s\n' "$!" > "$NPM_FIXTURE_CHILD"
 exit 42
 `, 0o755)
-	options := Options{Home: home, Client: core.ClientRuntime{
+	options := Options{Home: home, Client: core.ClientRuntime{Probe: fixtureVersionProbe,
 		Fetch: core.FetchManagedClient, Latest: func(string) (string, error) { return "2.0.0", nil },
 	}}
 	shim := filepath.Join(home, ".acm", "bin", "codex")
@@ -130,7 +130,7 @@ exit 42
 
 func installClientUpdateFixture(t *testing.T, home string) {
 	t.Helper()
-	_, err := core.InstallManagedClient(home, "codex", "1.0.0", core.ClientRuntime{
+	_, err := core.InstallManagedClient(home, "codex", "1.0.0", core.ClientRuntime{Probe: fixtureVersionProbe,
 		Fetch: func(id, _, dest string) error {
 			return os.WriteFile(filepath.Join(dest, id), []byte("#!/bin/sh\nprintf 'fixture client 1.0.0\\n'\n"), 0o755)
 		},
@@ -155,7 +155,7 @@ func TestOverlappingClientInstallsKeepPublishedVersion(t *testing.T) {
 		"mkdir -p \"$3/bin\"\n"+
 		"printf '#!/bin/sh\\nprintf \"fixture client 2.0.0\\\\n\"\\n' > \"$3/bin/codex\"\n"+
 		"chmod +x \"$3/bin/codex\"\n", 0o755)
-	options := Options{Home: home, Client: core.ClientRuntime{
+	options := Options{Home: home, Client: core.ClientRuntime{Probe: fixtureVersionProbe,
 		Fetch: core.FetchManagedClient, Latest: func(string) (string, error) { return "2.0.0", nil },
 	}}
 	run := func() int {
@@ -182,7 +182,9 @@ func TestOverlappingClientInstallsKeepPublishedVersion(t *testing.T) {
 		t.Fatalf("first install exited %d", code)
 	}
 	shim := filepath.Join(home, ".acm", "bin", "codex")
-	if output, err := exec.Command(shim).CombinedOutput(); err != nil || string(output) != "fixture client 2.0.0\n" {
+	cmd := exec.Command(shim)
+	cmd.Env = []string{"HOME=" + home, "PATH=/usr/bin:/bin"}
+	if output, err := cmd.CombinedOutput(); err != nil || string(output) != "fixture client 2.0.0\n" {
 		t.Fatalf("active shim: %q %v", output, err)
 	}
 	var stdout bytes.Buffer
@@ -197,6 +199,7 @@ func TestClientUpdateReportsOfflineAndMixedBatches(t *testing.T) {
 	installClientUpdateFixture(t, home)
 	markInstalled(t, home, "claude")
 	options := Options{Home: home, Client: core.ClientRuntime{
+		Probe:  fixtureVersionProbe,
 		Latest: func(string) (string, error) { return "", errors.New("fixture lookup failed") },
 	}}
 	for _, args := range [][]string{{"client", "update", "codex", "--json"}, {"client", "update", "--json"}} {
@@ -232,6 +235,7 @@ func TestClientUpdateCheckPreservesLaunchersAndRetryScope(t *testing.T) {
 		mustWriteFile(t, path, "stale fixture launcher", 0o755)
 	}
 	options := Options{Home: home, Client: core.ClientRuntime{
+		Probe:  fixtureVersionProbe,
 		Latest: func(string) (string, error) { return "", errors.New("registry unavailable") },
 	}}
 	var stdout, stderr bytes.Buffer
@@ -250,23 +254,32 @@ func TestClientUpdateReportsActiveVersionWhenLauncherWritesFail(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("directory write failure requires the unprivileged test user")
 	}
-	for _, launcher := range []string{"libexec/npm", "bin/codex"} {
+	for _, launcher := range []string{"npm wrapper", "bin/codex"} {
 		t.Run(launcher, func(t *testing.T) {
 			home := t.TempDir()
 			installClientUpdateFixture(t, home)
 			path := filepath.Join(home, ".acm", launcher)
+			if launcher == "npm wrapper" {
+				path = filepath.Join(core.NpmWrapperDir(home), "npm")
+			}
 			before := mustReadCLI(t, path)
-			t.Cleanup(func() { _ = os.Chmod(filepath.Dir(path), 0o700) })
+			blockedDir := filepath.Dir(path)
+			if launcher == "npm wrapper" {
+				blockedDir = filepath.Dir(blockedDir)
+			}
+			oldVersion := core.Version
+			t.Cleanup(func() {
+				_ = os.Chmod(blockedDir, 0o700)
+				core.Version = oldVersion
+			})
 			options := Options{Home: home, Client: core.ClientRuntime{
+				Probe:  fixtureVersionProbe,
 				Latest: func(string) (string, error) { return "2.0.0", nil },
 				Fetch: func(id, version, dest string) error {
-					if launcher == "libexec/npm" {
-						before = []byte("#!/bin/sh\n# fixture wrapper needing refresh\n")
-						if err := os.WriteFile(path, before, 0o755); err != nil {
-							return err
-						}
+					if launcher == "npm wrapper" {
+						core.Version = "2.0.0"
 					}
-					if err := os.Chmod(filepath.Dir(path), 0o500); err != nil {
+					if err := os.Chmod(blockedDir, 0o500); err != nil {
 						return err
 					}
 					return writeFixtureClient(id, version, dest)
@@ -317,6 +330,7 @@ printf '#!/bin/sh\nexit 0\n' > "$3/bin/codex"
 				}
 			}
 			options := Options{Home: home, Client: core.ClientRuntime{
+				Probe:  fixtureVersionProbe,
 				Latest: func(string) (string, error) { return "2.0.0", nil }, Fetch: core.FetchManagedClient,
 			}}
 			var stdout, stderr bytes.Buffer
@@ -522,12 +536,13 @@ func TestManagedClientExecutionChecksContainment(t *testing.T) {
 func TestClientUpdateReportsBadPinAndContinuesBatch(t *testing.T) {
 	home := t.TempDir()
 	for _, id := range []string{"codex", "claude", "gemini"} {
-		if _, err := core.InstallManagedClient(home, id, "1.0.0", core.ClientRuntime{Fetch: writeFixtureClient}); err != nil {
+		if _, err := core.InstallManagedClient(home, id, "1.0.0", core.ClientRuntime{Probe: fixtureVersionProbe, Fetch: writeFixtureClient}); err != nil {
 			t.Fatal(err)
 		}
 	}
 	mustWriteFile(t, filepath.Join(home, ".acm", "clients", "claude", "pin"), "latest\n", 0o600)
 	options := Options{Home: home, Client: core.ClientRuntime{
+		Probe:  fixtureVersionProbe,
 		Latest: func(string) (string, error) { return "2.0.0", nil },
 		Fetch: func(id, version, dest string) error {
 			if id == "codex" {
@@ -551,6 +566,7 @@ func TestClientUpdateReportsBadPinAndContinuesBatch(t *testing.T) {
 func TestClientUpdateSelectsStableAfterUnpinningPrerelease(t *testing.T) {
 	home := t.TempDir()
 	options := Options{Home: home, Client: core.ClientRuntime{
+		Probe:  fixtureVersionProbe,
 		Latest: func(string) (string, error) { return "1.2.3", nil }, Fetch: writeFixtureClient,
 	}}
 	if _, err := core.InstallManagedClient(home, "codex", "1.2.3-rc.1", options.Client); err != nil {
@@ -590,6 +606,7 @@ func TestClientUpdateRejectsSelectorFromRegistry(t *testing.T) {
 	installClientUpdateFixture(t, home)
 	for _, selector := range []string{"latest", "1.2"} {
 		options := Options{Home: home, Client: core.ClientRuntime{
+			Probe:  fixtureVersionProbe,
 			Latest: func(string) (string, error) { return selector, nil },
 			Fetch:  func(string, string, string) error { t.Fatal("invalid registry target reached fetch"); return nil },
 		}}
@@ -613,7 +630,10 @@ func assertOldClientActive(t *testing.T, home string) {
 		t.Fatalf("current = %q, %v", active, err)
 	}
 	shim := filepath.Join(home, ".acm", "bin", "codex")
-	if out, err := exec.Command(shim).CombinedOutput(); err != nil || string(out) != "fixture client 1.0.0\n" {
+	// Keep any acm installed on the host off PATH so the shim runs the fixture.
+	cmd := exec.Command(shim)
+	cmd.Env = []string{"HOME=" + home, "PATH=/usr/bin:/bin"}
+	if out, err := cmd.CombinedOutput(); err != nil || string(out) != "fixture client 1.0.0\n" {
 		t.Fatalf("active shim output %q, error %v", out, err)
 	}
 }

@@ -204,7 +204,7 @@ func TestRecordRecoveryProcess(t *testing.T) {
 			home := t.TempDir()
 			id := "gemini"
 			spec, _ := switchSpec(id)
-			if _, err := InstallManagedClient(home, id, "1.0.0", ClientRuntime{Fetch: func(id, _ string, dest string) error {
+			if _, err := InstallManagedClient(home, id, "1.0.0", ClientRuntime{Probe: fixtureVersionProbe, Fetch: func(id, _ string, dest string) error {
 				return os.WriteFile(filepath.Join(dest, id), []byte("#!/bin/sh\n"), 0o755)
 			}}); err != nil {
 				t.Fatal(err)

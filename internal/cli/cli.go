@@ -76,6 +76,8 @@ func RunWithOptions(args []string, stdout, stderr io.Writer, options Options) in
 			writeDiffUsageJSON(stdout, call)
 			if call.boolFlag("json") && call.node.commandPath() == "acm upgrade" {
 				writeJSON(stdout, upgradeJSON{Current: core.Version, Status: "failed", Error: perr.what, Timings: map[string]float64{}})
+			} else if call.boolFlag("json") && call.node.commandPath() != "acm config diff" {
+				writeJSON(stdout, commandFailureJSON{Error: perr.what})
 			}
 			return 2
 		}
@@ -90,19 +92,31 @@ func RunWithOptions(args []string, stdout, stderr io.Writer, options Options) in
 	}
 	if code := checkArguments(call, stderr); code != 0 {
 		writeDiffUsageJSON(stdout, call)
+		if call.boolFlag("json") && call.node.commandPath() != "acm config diff" {
+			writeJSON(stdout, commandFailureJSON{Error: "Invalid arguments. See stderr for details."})
+		}
 		return code
 	}
-	if len(call.node.path) > 0 && call.node.path[0] == "client" && call.node.commandPath() != "acm client run" &&
-		!(len(call.node.path) == 2 && call.node.path[1] == "update" && call.boolFlag("check")) {
-		if len(call.node.path) == 2 && call.node.path[1] == "list" {
+	var jsonResult *resultWriter
+	if call.boolFlag("json") {
+		jsonResult = &resultWriter{Writer: stdout}
+		stdout = jsonResult
+	}
+	if len(call.node.path) > 0 && call.node.path[0] == "client" {
+		switch call.node.commandPath() {
+		case "acm client run", "acm client migrate", "acm client install", "acm client update":
+		case "acm client list":
 			refreshShims(stderr, options, call.arg(0))
-		} else {
+		default:
 			refreshShims(stderr, options, "")
 		}
 	}
 	code := call.node.run(stdout, stderr, options, call)
 	if code == cancelledStatus && !call.node.passthrough {
 		return 0
+	}
+	if code != 0 && jsonResult != nil && !jsonResult.written {
+		writeJSON(stdout, commandFailureJSON{Error: "Command failed. See stderr for details."})
 	}
 	return code
 }
@@ -263,11 +277,14 @@ func runUpgradeCommand(stdout, stderr io.Writer, options Options, call *parsed) 
 	}
 	if checkOnly || check.AlreadyLatest || check.PackageManager != "" {
 		exitCode := 0
+		output := upgradeToJSON(check, status)
 		if !checkOnly && check.AlreadyLatest {
 			if home := homeDir(options); home != "" {
 				start := time.Now()
 				if _, err := core.RefreshShims(home); err != nil {
 					exitCode = printCLIError(diagnostics, err)
+					output.Shims = "failed"
+					output.Error = publicErrorText(err)
 				}
 				ctx, cancel := context.WithTimeout(context.Background(), packageAuditBudget)
 				reportPackageRepairs(ctx, home, diagnostics)
@@ -276,7 +293,7 @@ func runUpgradeCommand(stdout, stderr io.Writer, options Options, call *parsed) 
 			}
 		}
 		if asJSON {
-			return max(exitCode, writeUpgradeJSON(upgradeToJSON(check, status)))
+			return max(exitCode, writeUpgradeJSON(output))
 		}
 		printUpgradeCheck(stdout, check)
 		if check.PackageManager != "" && !checkOnly && !check.AlreadyLatest {
@@ -286,11 +303,6 @@ func runUpgradeCommand(stdout, stderr io.Writer, options Options, call *parsed) 
 	}
 	statusOutput, finishOutput := upgradeDiagnostics(stdout)
 	defer finishOutput()
-	if !asJSON && !assumeYes && interactive {
-		var text strings.Builder
-		cliout.Record(&text, upgradeVersionFields(check)...)
-		io.WriteString(diagnostics, text.String())
-	}
 	if !assumeYes {
 		finishOutput()
 		if !interactive {
@@ -303,6 +315,7 @@ func runUpgradeCommand(stdout, stderr io.Writer, options Options, call *parsed) 
 			return needAnswer(stderr, "replacing the acm binary needs confirmation", "--yes")
 		}
 		finishDiagnostics()
+		cliout.Record(stderr, upgradeVersionFields(check)...)
 		if !confirm(options, stderr, "Upgrade now?") {
 			if asJSON {
 				writeUpgradeJSON(upgradeToJSON(check, "cancelled"))
@@ -344,10 +357,12 @@ func runUpgradeCommand(stdout, stderr io.Writer, options Options, call *parsed) 
 		exitCode = upgradeFailed(report, err, false, pre)
 	}
 	shims := ""
+	var shimErr error
 	if result.Updated {
 		start := time.Now()
 		shims = "refreshed"
-		if !refreshShimsAfterUpgrade(result.Executable, diagnostics, options) {
+		shimErr = refreshShimsAfterUpgrade(result.Executable, diagnostics, options)
+		if shimErr != nil {
 			shims = "failed"
 			exitCode = 1
 		}
@@ -363,8 +378,8 @@ func runUpgradeCommand(stdout, stderr io.Writer, options Options, call *parsed) 
 		}
 		output := upgradeToJSON(result, state)
 		output.Shims = shims
-		if err != nil {
-			output.Error = publicErrorText(err)
+		if resultErr := errors.Join(err, shimErr); resultErr != nil {
+			output.Error = publicErrorText(resultErr)
 		}
 		return max(exitCode, writeUpgradeJSON(output))
 	}
@@ -377,7 +392,7 @@ func runUpgradeCommand(stdout, stderr io.Writer, options Options, call *parsed) 
 
 // refreshShimsAfterUpgrade asks the new binary to rewrite the shims, so they
 // match what it generates rather than what this binary generated.
-func refreshShimsAfterUpgrade(executable string, stderr io.Writer, options Options) bool {
+func refreshShimsAfterUpgrade(executable string, stderr io.Writer, options Options) error {
 	refresh := options.Upgrade.RefreshShims
 	if refresh == nil {
 		refresh = func(executable string) error {
@@ -390,9 +405,9 @@ func refreshShimsAfterUpgrade(executable string, stderr io.Writer, options Optio
 	}
 	if err := refresh(executable); err != nil {
 		fmt.Fprintln(stderr, "acm: warning: the new acm could not rewrite the client shims. Run 'acm client list' to rewrite them.")
-		return false
+		return fmt.Errorf("could not rewrite the client shims: %w. Run 'acm client list' to rewrite them", err)
 	}
-	return true
+	return nil
 }
 
 const packageAuditBudget = 3 * time.Second
@@ -678,48 +693,47 @@ func upgradeCheckStatus(result core.UpgradeResult) string {
 	return "update available"
 }
 
+// printConfigList groups saved configs under their client. The heading carries
+// state that the current-config marker cannot show.
 func printConfigList(out io.Writer, home string, statuses []core.SwitchStatus, style outputStyle) {
-	rows := [][]string{{"Client", "Config", "Status", "Description"}}
-	current := map[int]bool{}
-	for _, status := range statuses {
+	for index, status := range statuses {
+		if index > 0 {
+			fmt.Fprintln(out)
+		}
+		heading := style.agent(status.Client)
 		configs, err := core.SwitchConfigs(home, status.Client)
 		if err != nil {
-			rows = append(rows, []string{status.Client, "", "error", publicErrorText(err)})
+			fmt.Fprintf(out, "%s  error: %s\n", heading, publicErrorText(err))
 			continue
 		}
-		if len(configs) == 0 {
-			rows = append(rows, []string{status.Client, "", publicText(status.Word())})
-			continue
-		}
-		for index, config := range configs {
-			state := ""
-			if status.State != core.StateCurrent && index == 0 {
-				state = publicText(status.Word())
-			}
+		rows := make([][]string, 0, len(configs))
+		current := -1
+		for row, config := range configs {
 			if status.State == core.StateCurrent && config.Name == status.Name {
-				current[len(rows)] = true
-				state = "current"
-				if marks := status.Marks(); marks != "" {
-					state += " (" + marks + ")"
-				}
+				current = row
 			}
-			rows = append(rows, []string{status.Client, config.Name, state, core.RedactURLs(config.Description)})
+			cells := []string{config.Name}
+			if description := publicText(config.Description); strings.TrimSpace(description) != "" {
+				cells = append(cells, description)
+			}
+			rows = append(rows, cells)
 		}
+		if current < 0 {
+			heading += "  " + publicText(status.Word())
+		} else if marks := status.Marks(); marks != "" {
+			heading += "  (" + marks + ")"
+		}
+		fmt.Fprintln(out, heading)
+		cliout.Rows(out, rows, func(row, column int, cell string) string {
+			if column == 1 {
+				return style.secondary(cell)
+			}
+			if row == current {
+				return "  " + style.current("->") + " " + style.current(cell)
+			}
+			return "     " + style.secondary(cell)
+		})
 	}
-	cliout.Rows(out, rows, func(row, column int, cell string) string {
-		switch {
-		case row == 0:
-			return cell
-		case column == 0:
-			return style.agent(cell)
-		case column == 1 && current[row]:
-			return style.current(cell)
-		case column == 3:
-			return style.secondary(cell)
-		default:
-			return cell
-		}
-	})
 }
 
 // runDoctorCommand exits 1 when any check is an error. A missing path is

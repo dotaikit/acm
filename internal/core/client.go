@@ -2,6 +2,7 @@ package core
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io"
@@ -24,6 +25,8 @@ type ClientRuntime struct {
 	Latest      func(id string) (string, error)
 	Fetch       func(id, version, dest string) error
 	Run         func(path string, args []string) error
+	Probe       func(id, version, path string) error
+	Progress    func(step, id, version string)
 	publishStep func(string)
 }
 
@@ -67,37 +70,63 @@ func ReinstallManagedClient(home, id, version string, runtime ClientRuntime) (st
 }
 
 func installClient(home, id, version string, runtime ClientRuntime, reinstall bool) (string, error) {
+	result, err := InstallManagedClientResult(home, id, version, runtime, reinstall)
+	if err != nil {
+		return "", err
+	}
+	if result.State == "current" {
+		return fmt.Sprintf("%s %s is already installed", id, result.Target), nil
+	}
+	return fmt.Sprintf("installed %s %s", id, result.Target), nil
+}
+
+func InstallManagedClientResult(home, id, version string, runtime ClientRuntime, reinstall bool) (ClientUpdate, error) {
+	result := ClientUpdate{Client: id, State: "install failed", Target: version}
 	spec, ok := knownManagedClient(id)
 	if !ok {
-		return "", unknownClient(id)
+		return result, unknownClient(id)
 	}
+	runtime.report("Checking latest versions", "", "")
+	current, err := currentManagedVersion(home, id)
+	if err != nil {
+		return result, err
+	}
+	result.Current = current
 	var expectedPin *string
 	if version == "" {
 		pin, err := pinnedVersion(home, id)
 		if err != nil {
-			return "", err
+			return result, err
 		}
 		expectedPin = &pin
 		version = pin
 	}
 	if version == "" {
 		if runtime.Latest == nil {
-			return "", errors.New("latest version lookup is unavailable")
+			return result, errors.New("latest version lookup is unavailable")
 		}
 		latest, err := runtime.Latest(id)
 		if err != nil {
-			return "", err
+			return result, fmt.Errorf("%w. To use a known version, run 'acm client install %s --version <version>'", err, id)
 		}
 		version = latest
 	}
+	result.Target = version
 	alreadyInstalled, err := installManagedVersion(home, spec, version, runtime, "", expectedPin, reinstall)
 	if err != nil {
-		return "", err
+		return result, err
 	}
+	result.State = "installed"
 	if alreadyInstalled {
-		return fmt.Sprintf("%s %s is already installed", spec.ID, version), nil
+		result.State = "current"
 	}
-	return fmt.Sprintf("installed %s %s", spec.ID, version), nil
+	return result, nil
+}
+
+func (runtime ClientRuntime) report(step, id, version string) {
+	if runtime.Progress != nil {
+		runtime.Progress(step, id, version)
+	}
 }
 
 // ClientUpdate is one client's result from 'acm client update'.
@@ -154,6 +183,7 @@ func UpdateClients(home, id string, checkOnly bool, runtime ClientRuntime) ([]Cl
 			return nil, unknownClient(id)
 		}
 	}
+	runtime.report("Checking latest versions", "", "")
 	var out []ClientUpdate
 	var failed error
 	checked := 0
@@ -317,24 +347,6 @@ func PinManagedClient(home, id, version string) error {
 		return err
 	}
 	defer lock.Close()
-	current, err := currentManagedTarget(home, id)
-	if err != nil {
-		return err
-	}
-	target, err := managedInstallTarget(home, id, version, current)
-	if err != nil {
-		return err
-	}
-	for _, candidate := range []string{current, target} {
-		if safeManagedVersionDir(candidate) {
-			if err := repairManagedVersion(versionDir(home, id, candidate)); err != nil && !errors.Is(err, os.ErrNotExist) {
-				return err
-			}
-		}
-		if current == target {
-			break
-		}
-	}
 	return writePrivateFile(pinPath(home, id), []byte(version+"\n"))
 }
 
@@ -463,6 +475,7 @@ func installManagedVersion(home string, spec ManagedClient, version string, runt
 	}
 	dest := versionDir(home, spec.ID, target)
 	if _, err := managedLauncher(dest, spec.Binary); reinstall || errors.Is(err, os.ErrNotExist) {
+		runtime.report("Installing", spec.ID, version)
 		if runtime.Fetch == nil {
 			return false, fmt.Errorf("%s: no release package can be written into the acm prefix", spec.ID)
 		}
@@ -487,6 +500,9 @@ func installManagedVersion(home string, spec ManagedClient, version string, runt
 			return false, fmt.Errorf("%s: invalid staged launcher: %w", spec.ID, err)
 		}
 		if err := repairManagedVersion(candidate); err != nil {
+			return false, err
+		}
+		if err := os.Chmod(candidateBinary, 0o755); err != nil {
 			return false, err
 		}
 	} else if err != nil {
@@ -527,22 +543,43 @@ func installManagedVersion(home string, spec ManagedClient, version string, runt
 	binary, err := managedLauncher(dest, spec.Binary)
 	alreadyInstalled := err == nil && current == version && !reinstall
 	useCandidate := candidate != "" && (reinstall || errors.Is(err, os.ErrNotExist))
+	probe := runtime.Probe
+	if probe == nil {
+		probe = probeClientVersion
+	}
 	if useCandidate {
+		runtime.report("Verifying", spec.ID, version)
 		if nodeErr := checkManagedNode(candidate, spec.ID, runtime.LookPath); nodeErr != nil {
 			return false, nodeErr
 		}
+		if err := probe(spec.ID, version, candidateBinary); err != nil {
+			return false, err
+		}
 	} else if err == nil {
+		if !alreadyInstalled && candidate == "" {
+			runtime.report("Installing", spec.ID, version)
+		}
+		runtime.report("Verifying", spec.ID, version)
 		if nodeErr := checkManagedNode(dest, spec.ID, runtime.LookPath); nodeErr != nil {
 			return false, nodeErr
 		}
+		if err := repairManagedVersion(dest); err != nil {
+			return false, err
+		}
+		if err := os.Chmod(binary, 0o755); err != nil {
+			return false, err
+		}
+		if err := probe(spec.ID, version, binary); err != nil {
+			return false, err
+		}
+	}
+	if !alreadyInstalled {
+		runtime.report("Activating", spec.ID, version)
 	}
 	if useCandidate && target == currentTarget {
 		return false, publishActiveReinstall(home, spec, version, candidate, currentTarget, runtime.publishStep)
 	}
 	if useCandidate {
-		if err := os.Chmod(candidateBinary, 0o755); err != nil {
-			return false, err
-		}
 		if err := syncManagedPackage(candidate); err != nil {
 			return false, err
 		}
@@ -571,12 +608,6 @@ func installManagedVersion(home string, spec ManagedClient, version string, runt
 		}
 	} else {
 		if err != nil {
-			return false, err
-		}
-		if err := repairManagedVersion(dest); err != nil {
-			return false, err
-		}
-		if err := os.Chmod(binary, 0o755); err != nil {
 			return false, err
 		}
 		if !alreadyInstalled {
@@ -907,8 +938,8 @@ func writeGeneratedFile(home, path, body string) error {
 	if _, err := generatedFileInfo(path); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	if filepath.Dir(path) == NpmWrapperDir(home) {
-		if err := replaceFileAtomicFrom(filepath.Dir(NpmWrapperDir(home)), path, []byte(body), 0o755); err != nil {
+	if filepath.Dir(path) == NpmWrapperDir(home) || filepath.Dir(path) == legacyNpmWrapperDir(home) {
+		if err := replaceFileAtomicFrom(filepath.Dir(filepath.Dir(path)), path, []byte(body), 0o755); err != nil {
 			return err
 		}
 		return syncSwitchParent(path)
@@ -947,9 +978,20 @@ func PrepareClientLaunch(home, id string) error {
 			return managedTreeFailure(id, path, err)
 		}
 	}
-	if _, err := RefreshClientShim(home, id); err != nil {
-		return fail(1, "could not refresh the managed launcher: "+err.Error(),
-			"Nothing was run", "Repair the path or run 'acm client install "+id+" --reinstall'")
+	if err := cleanLegacyNpmStage(home); err != nil {
+		return managedTreeFailure(id, legacyNpmWrapperDir(home), err)
+	}
+	for _, path := range []string{npmWrapperPath(home), filepath.Join(legacyNpmWrapperDir(home), "npm")} {
+		info, err := generatedFileInfo(path)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err == nil && info.Mode().Perm()&0o022 != 0 {
+			err = errors.New("is group- or other-writable")
+		}
+		if err != nil {
+			return managedTreeFailure(id, path, err)
+		}
 	}
 	dir := NpmWrapperDir(home)
 	entries, err := os.ReadDir(dir)
@@ -957,6 +999,10 @@ func PrepareClientLaunch(home, id string) error {
 		if version, lookupErr := currentManagedVersion(home, id); lookupErr == nil && version == "" {
 			return nil // The launcher lookup reports the missing client.
 		}
+		if _, refreshErr := RefreshClientShim(home, id); refreshErr != nil {
+			return managedTreeFailure(id, dir, refreshErr)
+		}
+		entries, err = os.ReadDir(dir)
 	}
 	if err != nil {
 		return managedTreeFailure(id, dir, err)
@@ -976,8 +1022,10 @@ func PrepareClientLaunch(home, id string) error {
 	if err != nil {
 		return managedTreeFailure(id, path, err)
 	}
-	if string(data) != npmWrapper() {
-		return managedTreeFailure(id, path, errors.New("does not match the generated wrapper"))
+	if string(data) != npmWrapper() || info.Mode() != 0o755 {
+		if _, err := refreshGeneratedFile(home, path, npmWrapper()); err != nil {
+			return managedTreeFailure(id, path, err)
+		}
 	}
 	return nil
 }
@@ -1006,7 +1054,10 @@ func refreshShimsFor(home, id string) ([]string, error) {
 	if len(installed) == 0 {
 		return wrote, failures
 	}
-	for _, path := range []string{filepath.Join(NpmWrapperDir(home), "npm"), npmWrapperPath(home)} {
+	if err := cleanLegacyNpmStage(home); err != nil {
+		return nil, err
+	}
+	for _, path := range []string{filepath.Join(NpmWrapperDir(home), "npm")} {
 		changed, err := refreshGeneratedFile(home, path, npmWrapper())
 		if err != nil {
 			return wrote, errors.Join(failures, err)
@@ -1026,6 +1077,11 @@ func refreshShimsFor(home, id string) ([]string, error) {
 			wrote = append(wrote, path)
 		}
 	}
+	if failures == nil {
+		if err := writeLegacyNpmWrappers(home, id == ""); err != nil {
+			return wrote, err
+		}
+	}
 	return wrote, failures
 }
 
@@ -1041,7 +1097,7 @@ func repairManagedPaths(home, id string) error {
 
 func managedLaunchDirs(home, id string) []string {
 	root := filepath.Join(home, ".acm")
-	paths := []string{root, filepath.Join(root, "bin"), filepath.Join(root, "libexec"), NpmWrapperDir(home), filepath.Join(root, "clients")}
+	paths := []string{root, filepath.Join(root, "bin"), filepath.Join(root, "libexec"), NpmWrapperDir(home), legacyNpmWrapperDir(home), filepath.Join(root, "clients")}
 	if id != "" {
 		paths = append(paths, filepath.Dir(currentLink(home, id)))
 	}
@@ -1251,7 +1307,10 @@ func refreshGeneratedFile(home, path, body string) (bool, error) {
 // directly.
 func clientShim(spec ManagedClient) string {
 	head := "#!/bin/sh\n" + generatedLine() + "set -eu\n" + fmt.Sprintf(`refuse() {
-  echo "acm: error: invalid managed path $1. Repair it or run 'acm client install %s --reinstall'." >&2
+  escaped=$(printf '%%s' "$1" | LC_ALL=C od -An -v -tu1 | LC_ALL=C awk '
+    { for (i = 1; i <= NF; i++) if ($i >= 32 && $i < 127) printf "%%c", $i; else printf "\\x%%02x", $i }
+  ')
+  printf '%%s\n' "acm: error: invalid managed path $escaped. Repair it or run 'acm client install %s --reinstall'." >&2
   exit 126
 }
 `, spec.ID) + `saved_path=$PATH
@@ -1266,16 +1325,18 @@ safe_modes() {
   writable=$(find "$@" -prune \( -perm -0020 -o -perm -0002 \) -print) || refuse "$1"
   [ -z "$writable" ] || refuse "$writable"
 }
-for path in "$managed" "$here" "$managed/libexec" "$managed/clients"; do
-  safe_dir "$path"
-done
-wrapper="$managed/libexec/npm"
-if [ -e "$wrapper" ] || [ -L "$wrapper" ]; then
-  [ -f "$wrapper" ] && [ ! -L "$wrapper" ] && [ -O "$wrapper" ] || refuse "$wrapper"
-  safe_modes "$managed" "$here" "$managed/libexec" "$managed/clients" "$wrapper"
-else
-  safe_modes "$managed" "$here" "$managed/libexec" "$managed/clients"
-fi
+check_shared_paths() {
+  for path do
+    safe_dir "$path"
+  done
+  for wrapper in "$managed/libexec/npm" "$managed/libexec/npm-bin/npm"; do
+    [ -e "$wrapper" ] || [ -L "$wrapper" ] || continue
+    [ -f "$wrapper" ] && [ ! -L "$wrapper" ] && [ -O "$wrapper" ] || refuse "$wrapper"
+    set -- "$@" "$wrapper"
+  done
+  safe_modes "$@"
+}
+check_shared_paths "$managed" "$here" "$managed/libexec" "$managed/clients"
 PATH=$saved_path
 `
 	delegate := fmt.Sprintf(`if command -v acm >/dev/null 2>&1; then
@@ -1308,18 +1369,25 @@ bad=$(find "$root" \( ! -user "$(id -u)" -o -perm -0020 -o -perm -0002 -o ! \( -
           case "$resolved" in "$root"|"$root/"*) continue ;; esac
         fi
       fi
-      echo "$path"
+      printf "%%s\n" "$path"
     done
   ' sh "$root" {} +) || refuse "$root"
 [ -z "$bad" ] || refuse "$bad"
 target="$root/%s"
 [ -f "$target" ] && [ -x "$target" ] || refuse "$target"
 PATH=$saved_path
-wrapper_dir="$managed/libexec/npm-bin"
+wrapper_dir="$managed/libexec/%s"
 safe_dir "$wrapper_dir"
-for entry in "$wrapper_dir"/* "$wrapper_dir"/.[!.]* "$wrapper_dir"/..?*; do
-  [ -e "$entry" ] || [ -L "$entry" ] || continue
-  [ "$entry" = "$wrapper_dir/npm" ] || refuse "$entry"
+legacy="$managed/libexec/npm-bin"
+if [ -e "$legacy" ] || [ -L "$legacy" ]; then
+  safe_dir "$legacy"
+  safe_modes "$legacy"
+fi
+for dir in "$wrapper_dir" "$legacy"; do
+  for entry in "$dir"/* "$dir"/.[!.]* "$dir"/..?*; do
+    [ -e "$entry" ] || [ -L "$entry" ] || continue
+    [ "$entry" = "$dir/npm" ] || refuse "$entry"
+  done
 done
 [ -f "$wrapper_dir/npm" ] && [ ! -L "$wrapper_dir/npm" ] && [ -O "$wrapper_dir/npm" ] && [ -x "$wrapper_dir/npm" ] || refuse "$wrapper_dir/npm"
 PATH=/usr/bin:/bin
@@ -1327,7 +1395,7 @@ safe_modes "$wrapper_dir" "$wrapper_dir/npm"
 cmp -s "$wrapper_dir/npm" - <<'ACM_GENERATED_NPM' || refuse "$wrapper_dir/npm"
 %sACM_GENERATED_NPM
 export PATH="$wrapper_dir:$saved_path"
-`, spec.ID, spec.Binary, npmWrapper())
+`, spec.ID, spec.Binary, npmWrapperDirName(), npmWrapper())
 	block := shimBlock(spec)
 	switch spec.ID {
 	case "codex":
@@ -1409,7 +1477,56 @@ func npmWrapperPath(home string) string {
 }
 
 func NpmWrapperDir(home string) string {
+	return filepath.Join(home, ".acm", "libexec", npmWrapperDirName())
+}
+
+func npmWrapperDirName() string {
+	digest := sha256.Sum256([]byte(npmWrapper()))
+	return fmt.Sprintf("npm-bin-%x", digest[:8])
+}
+
+func legacyNpmWrapperDir(home string) string {
 	return filepath.Join(home, ".acm", "libexec", "npm-bin")
+}
+
+var legacyNpmStageName = regexp.MustCompile(`^\.acm-[0-9]{1,10}$`)
+
+func cleanLegacyNpmStage(home string) error {
+	dir := legacyNpmWrapperDir(home)
+	info, err := os.Lstat(dir)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if !info.IsDir() || info.Mode()&0o022 != 0 || checkManagedOwner(dir, info) != nil {
+		return fmt.Errorf("unsafe legacy npm directory %q", dir)
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return err
+	}
+	for _, entry := range entries {
+		if entry.Name() == "npm" {
+			continue
+		}
+		if legacyNpmStageName.MatchString(entry.Name()) {
+			path := filepath.Join(dir, entry.Name())
+			info, err := entry.Info()
+			if errors.Is(err, os.ErrNotExist) {
+				continue
+			}
+			if err == nil && info.Mode().IsRegular() && info.Mode()&0o022 == 0 && checkManagedOwner(path, info) == nil {
+				if err := removeSwitchPath(path); err != nil {
+					return err
+				}
+				continue
+			}
+		}
+		return fmt.Errorf("unexpected entry %q in the legacy npm wrapper directory", entry.Name())
+	}
+	return nil
 }
 
 func writeNpmWrapper(home string) error {
@@ -1419,8 +1536,26 @@ func writeNpmWrapper(home string) error {
 	if _, err := refreshGeneratedFile(home, filepath.Join(NpmWrapperDir(home), "npm"), npmWrapper()); err != nil {
 		return err
 	}
-	_, err := refreshGeneratedFile(home, npmWrapperPath(home), npmWrapper())
-	return err
+	return writeLegacyNpmWrappers(home, false)
+}
+
+func writeLegacyNpmWrappers(home string, replace bool) error {
+	for _, path := range []string{npmWrapperPath(home), filepath.Join(legacyNpmWrapperDir(home), "npm")} {
+		if replace {
+			if _, err := refreshGeneratedFile(home, path, npmWrapper()); err != nil {
+				return err
+			}
+			continue
+		}
+		if _, err := os.Lstat(path); errors.Is(err, os.ErrNotExist) {
+			if err := writeGeneratedFile(home, path, npmWrapper()); err != nil {
+				return err
+			}
+		} else if err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // npmWrapper is ~/.acm/libexec/npm. It asks 'acm __npm-guard' whether npm
@@ -1429,7 +1564,7 @@ func npmWrapper() string {
 	return "#!/bin/sh\n" + generatedLine() + `set -eu
 case "$0" in */*) launcher_dir=${0%/*} ;; *) launcher_dir=. ;; esac
 here=$(CDPATH= cd -P -- "$launcher_dir" && pwd -P)
-case "$here" in */npm-bin) libexec=${here%/*} ;; *) libexec=$here ;; esac
+case "$here" in */npm-bin|*/npm-bin-*) libexec=${here%/*} ;; *) libexec=$here ;; esac
 real=""
 remaining=$PATH
 clean_path=""
@@ -1437,9 +1572,13 @@ separator=""
 while :; do
   dir=${remaining%%:*}
   case "$dir" in
-    "$libexec"|"$libexec/npm-bin") ;;
+    "$libexec"|"$libexec/npm-bin"|"$libexec"/npm-bin-*) ;;
     *)
-      if [ -z "$dir" ] || { [ ! "$dir" -ef "$libexec" ] && [ ! "$dir" -ef "$libexec/npm-bin" ]; }; then
+      managed_dir=
+      for wrapper_dir in "$libexec" "$libexec/npm-bin" "$libexec"/npm-bin-*; do
+        if [ -n "$dir" ] && [ "$dir" -ef "$wrapper_dir" ]; then managed_dir=1; break; fi
+      done
+      if [ -z "$managed_dir" ]; then
         clean_path=$clean_path$separator$dir
         separator=:
         search=${dir:-.}

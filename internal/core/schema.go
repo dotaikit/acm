@@ -256,30 +256,20 @@ func ValidateSchemaSourceURL(location string) error {
 	if u.Scheme == "http" {
 		host := u.Hostname()
 		ip, _ := netip.ParseAddr(host)
-		loopback := strings.EqualFold(strings.TrimSuffix(host, "."), "localhost") || ip.Unmap().IsLoopback()
+		loopback := strings.EqualFold(host, "localhost") || ip.Unmap().IsLoopback()
 		if !loopback || u.User != nil || u.RawQuery != "" || u.ForceQuery || strings.Contains(location, "#") || !publicSchemaPath(u.EscapedPath()) {
-			return errors.New("schema sources require HTTPS except for loopback HTTP with a plain API path or filename and no URL credentials")
+			return errors.New("schema sources require HTTPS except for approved loopback HTTP fixture paths without URL credentials")
 		}
 	}
 	return nil
 }
 
 func publicSchemaPath(path string) bool {
-	segments := strings.Split(path, "/")
-	for i, escaped := range segments {
-		segment, err := url.PathUnescape(escaped)
-		if err == nil && publicAPIPathSegment(segment) {
-			continue
-		}
-		base, extension, hasExtension := strings.Cut(segment, ".")
-		if err != nil || i != len(segments)-1 || !hasExtension || base == "" || extension == "" ||
-			strings.Contains(segment, "..") || strings.IndexFunc(segment, func(r rune) bool {
-			return !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || strings.ContainsRune("._-", r))
-		}) >= 0 {
-			return false
-		}
+	switch path {
+	case "", "/", "/schema.json", "/api/v1/schema.json":
+		return true
 	}
-	return true
+	return false
 }
 
 func builtinSource(id string) SchemaSource {

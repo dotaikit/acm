@@ -25,7 +25,7 @@ func TestUpgradeStableCheckReportsVersionOlderThanLocalPre(t *testing.T) {
 	saved := core.Version
 	core.Version = "0.2.0-pre.2"
 	t.Cleanup(func() { core.Version = saved })
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		fmt.Fprint(w, " {\"tag_name\":\"v0.1.0\",\"draft\":false,\"prerelease\":false} ")
 	}))
 	defer server.Close()
@@ -123,7 +123,7 @@ func TestWindowsUpToDateUpgradeSucceeds(t *testing.T) {
 	savedVersion := core.Version
 	core.Version = "0.1.0"
 	defer func() { core.Version = savedVersion }()
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		fmt.Fprint(w, `{"draft":false,"tag_name":"v0.1.0","prerelease":false}`)
 	}))
 	defer server.Close()
@@ -186,9 +186,9 @@ func TestUpgradeRefusesCompetingInstallDuringPrompt(t *testing.T) {
 }
 
 func TestWindowsUpgradeReportsUnsupportedWithoutConfirmation(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasSuffix(r.URL.Path, "/latest") {
-			fmt.Fprint(w, `{"draft":false,"tag_name":"v0.2.0","prerelease":false,"assets":[{"name":"acm_0.2.0_windows_amd64.zip","browser_download_url":"https://example.test/acm.zip"},{"name":"checksums.txt","browser_download_url":"https://example.test/checksums.txt"}]}`)
+			fmt.Fprint(w, `{"draft":false,"tag_name":"v0.2.0","prerelease":false,"assets":[{"name":"acm_0.2.0_windows_amd64.zip","browser_download_url":"https://github.com/acm.zip"},{"name":"checksums.txt","browser_download_url":"https://github.com/checksums.txt"}]}`)
 		} else {
 			fmt.Fprint(w, "[]")
 		}
@@ -365,7 +365,7 @@ func TestRunUpgradeChannelRepairAndNetworkRetry(t *testing.T) {
 	result = upgradeJSON{}
 	if code := RunWithOptions([]string{"upgrade", "--check", "--pre", "--json"}, &stdout, &stderr, options); code != 1 ||
 		json.Unmarshal(stdout.Bytes(), &result) != nil || result.Status != "failed" || result.Channel != "pre" || result.Timings["release_lookup"] <= 0 ||
-		stderr.String() != "acm: error: release query failed: fetch releases: network request failed. Current version kept. Check the network connection, then retry 'acm upgrade --check --pre'.\n" {
+		stderr.String() != "acm: error: release query failed: fetch releases: network request failed for api.github.com. Current version kept. Check the network connection, then retry 'acm upgrade --check --pre'.\n" {
 		t.Fatalf("network error, exit %d, stderr %q", code, stderr.String())
 	}
 }
@@ -428,7 +428,7 @@ func TestUpgradeReportsRecoveryBeforeReadingChannel(t *testing.T) {
 		t.Fatal(err)
 	}
 	var requests atomic.Int32
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		requests.Add(1)
 		http.Error(w, "unexpected request", http.StatusServiceUnavailable)
 	}))

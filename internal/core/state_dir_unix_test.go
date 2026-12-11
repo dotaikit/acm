@@ -14,7 +14,7 @@ func TestManagedDirectoryModesWithGroupWritableUmask(t *testing.T) {
 	t.Cleanup(func() { syscall.Umask(previous) })
 	home := t.TempDir()
 	root := filepath.Join(home, ".acm")
-	runtime := ClientRuntime{Fetch: func(id, version, dest string) error {
+	runtime := ClientRuntime{Probe: fixtureVersionProbe, Fetch: func(id, version, dest string) error {
 		nested := filepath.Join(dest, "bin")
 		if err := os.Mkdir(nested, 0o777); err != nil {
 			return err

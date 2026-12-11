@@ -15,6 +15,21 @@ import (
 
 var jsonOutputString = regexp.MustCompile(`"(?:[^"\\]|\\.)*"`)
 
+type resultWriter struct {
+	io.Writer
+	written bool
+}
+
+func (writer *resultWriter) Write(data []byte) (int, error) {
+	n, err := writer.Writer.Write(data)
+	writer.written = writer.written || n != 0
+	return n, err
+}
+
+type commandFailureJSON struct {
+	Error string `json:"error"`
+}
+
 // JSON output: one object per command on stdout, no color, no arrows. Every
 // key is always present so a consumer can rely on the shape; strings are
 // empty and lists are [] when there is nothing to report.

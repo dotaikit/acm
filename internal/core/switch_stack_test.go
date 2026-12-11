@@ -1833,10 +1833,10 @@ func adoptLegacyModel(t *testing.T, home, client, name, other string, saved, liv
 
 func requireConfigDrift(t *testing.T, text string, fragments ...string) {
 	t.Helper()
-	if !strings.Contains(text, "current config changes:") || !strings.Contains(text, "base changes:") {
+	if !strings.Contains(text, "Current config changes:") || !strings.Contains(text, "Base changes:") {
 		t.Fatalf("diff =\n%s", text)
 	}
-	configPart, basePart, ok := strings.Cut(text, "base changes:")
+	configPart, basePart, ok := strings.Cut(text, "Base changes:")
 	if !ok {
 		t.Fatalf("diff =\n%s", text)
 	}
@@ -2168,7 +2168,7 @@ func TestAdoptLegacyPresenceMismatch(t *testing.T) {
 			t.Fatal(err)
 		}
 		requireConfigDrift(t, text, "reasoning effort", "xhigh")
-		if !strings.Contains(strings.Split(text, "base changes:")[0], "(none)") {
+		if !strings.Contains(strings.Split(text, "Base changes:")[0], "(none)") {
 			t.Fatalf("diff =\n%s", text)
 		}
 	})

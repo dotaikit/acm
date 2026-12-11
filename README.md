@@ -402,12 +402,10 @@ acm_with_install_lock() (
   elif [ -e "$acm_dir/acm" ] || [ -L "$acm_dir/acm" ]; then
     lock_status=2
     lock_binary="$acm_dir/acm"
-    rollback_without_live=
     case "$1" in
       rollback_acm|finish_acm_state_rollback)
         if ! "$lock_binary" version >/dev/null 2>&1; then
           lock_binary=${candidate:-"$acm_dir/acm.old"}
-          rollback_without_live=1
         fi ;;
     esac
     if [ -x "$lock_binary" ] && [ ! -L "$lock_binary" ]; then
@@ -419,8 +417,8 @@ acm_with_install_lock() (
         test "$lock_status" -eq 2 || { printf 'Another acm installer holds the file lock.\n' >&2; exit 1; }
       fi
     fi
-    if [ "$lock_status" -eq 2 ] && [ "${ACM_ALLOW_LEGACY_UNLOCKED:-}" != 1 ] && [ -z "$rollback_without_live" ]; then
-      printf 'Install flock and retry, or confirm no older acm upgrade is running or will start during this operation, then retry with ACM_ALLOW_LEGACY_UNLOCKED=1.\n' >&2
+    if [ "$lock_status" -eq 2 ] && [ "${ACM_ALLOW_LEGACY_UNLOCKED:-}" != 1 ]; then
+      printf 'Install flock and retry, or stop all acm installers and upgrades and keep them offline while retrying with ACM_ALLOW_LEGACY_UNLOCKED=1.\n' >&2
       exit 1
     fi
   fi
@@ -510,6 +508,32 @@ On macOS and Linux, `acm upgrade` leaves the previous executable as `acm.old` be
 
 ```sh
 requested=0.1.0
+prepare_legacy_selector() (
+  set -eu
+  client_dir=$1
+  selected=$2
+  base=${selected%%~*}
+  generation=${selected#*~}
+  case "$base" in ""|[!A-Za-z0-9]*|*[!A-Za-z0-9._+-]*|*..*|*.) exit 1 ;; esac
+  case "$generation" in ""|*[!0-9]*) exit 1 ;; esac
+  if command -v flock >/dev/null 2>&1; then
+    exec 8>>"$client_dir/.install.lock"
+    flock -n 8 || exit 1
+  fi
+  test -d "$client_dir/$selected" && test ! -L "$client_dir/$selected" &&
+    test -f "$client_dir/$selected/${client_dir##*/}" && test -x "$client_dir/$selected/${client_dir##*/}" || exit 1
+  work=$(mktemp -d "$client_dir/.acm-rollback.XXXXXXXX")
+  trap 'rm -rf "$work"' EXIT
+  trap 'exit 1' INT TERM
+  compatible="$base._acm-$generation"
+  while [ -e "$client_dir/$compatible" ] || [ -L "$client_dir/$compatible" ]; do compatible="${compatible}0"; done
+  cp -RPp "$client_dir/$selected" "$work/package" || exit 1
+  ln -s "$compatible" "$work/current" || exit 1
+  mv "$work/package" "$client_dir/$compatible" || exit 1
+  if ! mv -fT "$work/current" "$client_dir/current" 2>/dev/null; then
+    mv -fh "$work/current" "$client_dir/current"
+  fi
+)
 rollback_acm() (
   set -eu
   if [ -n "${ACM_STATE_BACKUP:-}" ]; then acm_check_state_layout; fi
@@ -543,8 +567,11 @@ rollback_acm() (
           else
             case "$requested" in
               0.1.0-pre.[1-6])
-                printf 'Could not prepare legacy selectors for acm %s. Use a rollback candidate from pre.7 or later.\n' "$requested" >&2
-                exit 1 ;;
+                prepare_legacy_selector "$HOME/.acm/clients/$client" "$selected" || {
+                  printf 'Could not prepare the legacy selector for %s. Keep the staged and saved packages and check the selected directory.\n' "$client" >&2
+                  exit 1
+                }
+                continue ;;
               *)
                 printf 'Warning: kept the existing client selectors. acm %s accepts the ~ selector.\n' "$requested" >&2 ;;
             esac
@@ -1053,7 +1080,7 @@ If a move fails, use the printed `Saved` and `Restored` lines and inspect the ho
 
 ### Set up an empty home
 
-Replace `gpt-test` with your model name and `https://relay.example/v1` with your provider's endpoint. Answer the prompts for any fields you did not supply. Enter the API key at the hidden prompt.
+Replace `gpt-test` with your model name. For the relay example, enter your endpoint when prompted to keep it out of shell history and command arguments. Answer the prompts for any fields you did not supply. Enter the API key at the hidden prompt.
 
 ```sh
 acm client install codex
@@ -1062,7 +1089,7 @@ acm config show codex work
 acm config edit codex work --description "Work account"
 acm config use codex work
 acm config status codex
-acm config create codex relay --endpoint https://relay.example/v1 --model gpt-test
+acm config create codex relay --endpoint-stdin --model gpt-test
 acm config use codex relay
 acm config status codex
 acm config use codex work
@@ -1245,7 +1272,21 @@ gemini  not imported
 grok    not installed
 ```
 
-`acm config list` shows the saved configs, descriptions, and current state, including `edited` and `base edited` when applicable.
+`acm config list` groups saved configs under each client. The `->` marker identifies the current config, and the heading shows any `edited` or `base edited` marks. When there is no current-config row, the heading shows the client's state. Descriptions appear beside the names when present. On a terminal, acm colors the heading, highlights the current config, and dims the other names and the descriptions.
+
+```text
+$ acm config list
+codex  (edited)
+     relay  Relay account
+  -> work   Work account
+
+claude  unknown
+     work
+
+gemini  not imported
+
+grok  not installed
+```
 
 See [CLI output and exit status](docs/cli.md) for output formats, JSON fields, and confirmation rules.
 
@@ -1261,7 +1302,7 @@ A bare `acm client install <client>` uses its saved pin or looks up the latest v
 
 Use HTTPS for remote schema URLs. Loopback HTTP is allowed for local fixtures without user information, a query, or a fragment. Use `acm schema source <client> --url-file <path>` or pipe the URL into `acm schema source <client> --url-stdin` to keep the URL out of process arguments. acm strips the Referer header on redirects and refuses redirects from HTTPS to HTTP.
 
-`acm config use` overlays a saved Codex, Claude, Gemini, or Grok config on the directory the bare command reads. That directory is the base: a saved config covers only the config fields it sets, and every other field keeps its live value. The applied config, the base values it covers, and the values last written are recorded in `~/.acm/applied/<client>/stack.json`. Canonical copies live in `~/.acm/configs/<client>/<name>/`. Gemini configs are `~/.gemini/settings.json` auth selection, `~/.gemini/.env` API keys, and `~/.gemini/oauth_creds.json`. Grok configs are `~/.grok/config.toml` (plus `~/.grok/auth.json` when a login wrote one; `acm config create grok` writes only `config.toml`), where every key is tracked: each key a saved config sets follows the config, including permissions, hooks, and MCP, and a key the config does not set keeps its base value. It is an overlay, like the other clients, not a whole-file replacement. Codex configs are `~/.codex/auth.json` plus these keys of `~/.codex/config.toml`: `model`, every `model_*` key (including the `[model_providers.<id>]` tables, `model_reasoning_effort`, and `model_verbosity`), `review_model`, `preferred_auth_method`, `forced_login_method`, `forced_chatgpt_workspace_id`, `chatgpt_base_url`, `disable_response_storage`, and `openai_base_url`. A Codex config that does not set `openai_base_url` clears that key when it is applied, so a ChatGPT login does not keep a relay endpoint; the value it replaced is the covered base and comes back if that config is removed. Everything else in the Codex file, including `mcp_servers`, `features`, `profiles`, `hooks`, `approval_policy`, `sandbox_*`, `projects`, `tui`, `notice`, and `sqlite_home`, stays on the live file: it is not saved into a config and a switch does not overwrite it. Discarding unsaved edits, or `acm config discard`, does write those keys back to the last applied text, so an edit such as `mcp_servers` is reverted. Old `[profiles.*]` blocks in a saved Codex config are ignored and do not block the switch. A Codex config saved by an older version that holds those tables is read the same way; the extra tables are ignored. On Codex and Claude, permissions, hooks, MCP, sandbox, and UI settings stay on the live files. On Grok they live in `config.toml`, where each key a config sets follows that config. `acm config import` saves the current live config, or a directory given with `--from`; for Codex only the config keys of `config.toml` are saved. `acm config create` prompts for the name when none is given, then the description, endpoint, and model, then the API key, and writes a new config without reading or changing the live files. Without a terminal, the name is required and the API key needs `--api-key-stdin`. Create, import, and `config use` require the client to already be installed with `acm client install`. A missing client is reported as `not installed` and is not installed or configured by those commands. A flag already given is not asked again. Codex writes a custom endpoint as a `[model_providers.<name>]` table, selects it with `model_provider`, and sets the top-level `disable_response_storage = true`. Claude writes the model to `model` and `ANTHROPIC_MODEL`; a custom endpoint also sets the Opus, Sonnet, and Haiku model aliases. Gemini stores the model in `model.name` and `GEMINI_MODEL`, and the endpoint in `GOOGLE_GEMINI_BASE_URL`. Grok writes the endpoint on the model and in `[endpoints]`. On a terminal the API key is asked with echo off; from a pipe it is read only with `--api-key-stdin`. `acm config import` still saves the current live config. `acm config show` prints the config summary and does not print keys or tokens. `acm config edit` changes the saved config. When that config is current, the same config fields are written to the live config. `acm config remove` moves a saved config to `~/.acm/backups/configs/<client>/<name>/<UTC timestamp>-removed/`; it is never deleted. Removing the current config writes the covered base values back and clears the applied record; it asks first (or takes `--yes`) and is refused while the directory has unsaved edits. After an upgrade from a version that had no `stack.json`, deleting that current config leaves the live config files in place and the client shows as base modified, instead of deleting them. `acm config rename <client> <old> <new>` renames a saved config and prints `renamed <client>/<old> to <new>`. The description in `meta.json` stays. The success line is not stored: switch builds it at run time from the new name and the description, for example `→ Switched to desk (kept note)`, or `→ Switched to desk` without a description, followed by `Restart <client> if it is running.`; an existing `success` field is ignored. Switching to the config that is already current prints `Already on <name>.` The command does not read or write config files in the client directory. When that config is the current one, `stack.json`, the name record, and Codex `~/.codex/.mode` take the new name. `acm config list`, `acm config status <client>`, and `acm config diff` then differ only by the name, and unsaved edits stay. `acm config rename` renames a saved config. It is refused, and nothing is changed, when the new name already exists, either name is illegal (empty, starting with `-` or `.`, or containing `..`), the old name does not exist, or the client is not installed. A config may use a former verb, such as `status` or `field`, as its name. The client lock is taken first and an earlier journal is finished before the rename is journaled. If the command stops after the directory is renamed and before the applied record is written, the next command for that client finishes the rename or puts it back, so the directory and the record are not left on different names.
+`acm config use` overlays a saved Codex, Claude, Gemini, or Grok config on the directory the bare command reads. That directory is the base: a saved config covers only the config fields it sets, and every other field keeps its live value. The applied config, the base values it covers, and the values last written are recorded in `~/.acm/applied/<client>/stack.json`. Canonical copies live in `~/.acm/configs/<client>/<name>/`. Gemini configs are `~/.gemini/settings.json` auth selection, `~/.gemini/.env` API keys, and `~/.gemini/oauth_creds.json`. Grok configs are `~/.grok/config.toml` (plus `~/.grok/auth.json` when a login wrote one; `acm config create grok` writes only `config.toml`), where every key is tracked: each key a saved config sets follows the config, including permissions, hooks, and MCP, and a key the config does not set keeps its base value. It is an overlay, like the other clients, not a whole-file replacement. Codex configs are `~/.codex/auth.json` plus these keys of `~/.codex/config.toml`: `model`, every `model_*` key (including the `[model_providers.<id>]` tables, `model_reasoning_effort`, and `model_verbosity`), `review_model`, `preferred_auth_method`, `forced_login_method`, `forced_chatgpt_workspace_id`, `chatgpt_base_url`, `disable_response_storage`, and `openai_base_url`. A Codex config that does not set `openai_base_url` clears that key when it is applied, so a ChatGPT login does not keep a relay endpoint; the value it replaced is the covered base and comes back if that config is removed. Everything else in the Codex file, including `mcp_servers`, `features`, `profiles`, `hooks`, `approval_policy`, `sandbox_*`, `projects`, `tui`, `notice`, and `sqlite_home`, stays on the live file: it is not saved into a config and a switch does not overwrite it. Discarding unsaved edits, or `acm config discard`, does write those keys back to the last applied text, so an edit such as `mcp_servers` is reverted. Old `[profiles.*]` blocks in a saved Codex config are ignored and do not block the switch. A Codex config saved by an older version that holds those tables is read the same way; the extra tables are ignored. On Codex and Claude, permissions, hooks, MCP, sandbox, and UI settings stay on the live files. On Grok they live in `config.toml`, where each key a config sets follows that config. `acm config import` saves the current live config, or a directory given with `--from`; for Codex only the config keys of `config.toml` are saved. `acm config create` prompts for the name when none is given, then the description, endpoint, and model, then the API key, and writes a new config without reading or changing the live files. Without a terminal, the name is required and the API key needs `--api-key-stdin`. Create, import, and `config use` require the client to already be installed with `acm client install`. A missing client is reported as `not installed` and is not installed or configured by those commands. A flag already given is not asked again. Codex writes a custom endpoint as a `[model_providers.<name>]` table, selects it with `model_provider`, and sets the top-level `disable_response_storage = true`. Claude writes the model to `model` and `ANTHROPIC_MODEL`; a custom endpoint also sets the Opus, Sonnet, and Haiku model aliases. Gemini stores the model in `model.name` and `GEMINI_MODEL`, and the endpoint in `GOOGLE_GEMINI_BASE_URL`. Grok writes the endpoint on the model and in `[endpoints]`. On a terminal the API key is asked with echo off; from a pipe it is read only with `--api-key-stdin`. `acm config import` still saves the current live config. `acm config show` prints the config summary and does not print keys or tokens. `acm config edit` changes the saved config. When that config is current, the same config fields are written to the live config. `acm config remove` moves a saved config to `~/.acm/backups/configs/<client>/<name>/<UTC timestamp>-removed/`; it is never deleted. Removing the current config writes the covered base values back and clears the applied record; it asks first (or takes `--yes`) and is refused while the directory has unsaved edits. After an upgrade from a version that had no `stack.json`, deleting that current config leaves the live config files in place and the client shows as base modified, instead of deleting them. `acm config rename <client> <old> <new>` renames a saved config and prints `renamed <client>/<old> to <new>`. The description in `meta.json` stays. The success line is not stored: switch builds it at run time from the new name and the description, for example `→ Switched to desk (kept note)`, or `→ Switched to desk` without a description, followed by `Restart <client> if it is running.`; an existing `success` field is ignored. Switching to the config that is already current prints `Already on <name>.` acm reads the live files to check for changes and repairs credential file permissions to mode 0600 when needed. When that config is the current one, `stack.json`, the name record, and Codex `~/.codex/.mode` take the new name. `acm config list`, `acm config status <client>`, and `acm config diff` then differ only by the name, and unsaved edits stay. `acm config rename` renames a saved config. It is refused, and nothing is changed, when the new name already exists, either name is illegal (empty, starting with `-` or `.`, or containing `..`), the old name does not exist, or the client is not installed. A config may use a former verb, such as `status` or `field`, as its name. The client lock is taken first and an earlier journal is finished before the rename is journaled. If the command stops after the directory is renamed and before the applied record is written, the next command for that client finishes the rename or puts it back, so the directory and the record are not left on different names.
 
 Edits made in the client directory stay there. `acm config diff` lists them in two parts: fields of the current config and fields of the base. Secrets are shown only as changed. `acm config save` saves the chosen parts: config fields into the saved config, base fields as the new base. A config field added in the directory that the current config does not set counts as base. `acm config discard` puts the directory back to the values last written, and refuses when no applied record exists. When acm appends a new table at the end of a TOML file, it puts one blank line before the header. When removing keys empties a TOML table, its header goes too, together with the one blank line above it, comment lines inside it, and a comment block attached directly above the header that a blank line separates from the previous section, so a client never reads an empty table such as `[model_providers.<name>]`. Comments that continue the previous section, and a comment block separated from the header by a blank line, such as notes at the end of the file, stay; switching to a config and back gives the same bytes. TOML files are edited in place, line by line, and are never rewritten whole; a TOML parser is used only to check. acm does not convert between TOML shapes. If a key is written in the live file in one shape and the switch needs another, for example the live file has `model_providers = { mine = {...} }` (an inline table) or `model_providers.mine.name = ...` (dotted keys) while the config writes a `[model_providers.relay]` table, or the live file has a `[model_providers.corp]` table while the config writes `model_providers = {...}`, the whole command is refused and no file is written. The message names the file, the key, its shape in the live file, and what to change, such as rewriting `model_providers = { mine = {...} }` as a `[model_providers.mine]` table. A whole key that the same switch deletes, such as Grok `endpoints` going from an inline table to `[endpoints]`, is not a conflict. This check runs for `acm config use`, `acm config save`, `acm config discard`, `acm config edit`, and `acm config remove`. Before any TOML file is written, acm also parses the text before and after: every key other than those being written or deleted must keep the same value at the same full path, each written key must hold the new value, and the result must parse. If not, nothing is written and the keys that would change are named. A live file that cannot be parsed is edited as before, but the result still has to parse. Credential files and newly created files in the client directory are written with mode 0600. Other existing files keep their permissions. Switching to another config with unsaved edits asks whether to save them or discard them. Discard copies the files it changes to `~/.acm/backups/switch/<client>/` first. `acm config list` marks a client whose current config or base has unsaved edits. If one client cannot be locked, its journal is unreadable, or its files cannot be read, that client's line shows the problem and where to look; the other clients are still printed, and the exit code is 0. Fields are compared by key, so other keys and order in `config.toml`, JSON, and `.env` files are kept, as are comments in `config.toml` and `.env`. JSON files must be strict JSON: a comment, a trailing comma, or a BOM makes acm refuse to touch the file, and the message names it. In JSON a changed key is replaced where it is, a new key is added at the end of its object, and untouched values keep their exact text. Auth files (`auth.json`, `oauth_creds.json`) are tracked whole. When the client refreshes one for the same config, the new file is saved into the current config and is not an unsaved edit; a file for another config is. The saved file is copied to `~/.acm/backups/configs/<client>/<name>/` before it is replaced. For a Codex ChatGPT login, the same config means the same workspace and the same user in the id_token (`chatgpt_user_id`, else `sub`, else `email`); two members of one team workspace are different configs. A Codex API key login is the same config when the key is the same. A save that would drop keys kept only in the saved config is named before you confirm. `acm config field` adds or removes a custom tracked field for one client. Only leaf fields can be added, such as `env.HTTPS_PROXY` or `statusLine.command`; a key that names an object or a TOML table in the live file or in a saved config (such as `statusLine` or `mcp_servers.work`) is refused with a leaf to use instead. It also refuses files the client does not use, framework fields that never follow a config (such as Claude `permissions.allow`), fields that overlap tracked ones (such as `env` for Claude), fields that would hide unsaved edits, and a field the current config's saved file already sets (for example a config imported from a whole `settings.json`); switch to another config first. A leaf that is not in the live file or any saved config is still added, with a note that it is not there yet and will not match if an object later appears under that key. Removing a field the current config sets first writes the covered base value back.
 
@@ -1399,13 +1440,15 @@ After refreshing the shims, the newly installed acm checks local client packages
 If `acm` detects that the running binary is managed by Homebrew or Scoop, it does not replace the binary itself. It prints the package-manager command instead:
 
 ```text
-managed-by: homebrew
-upgrade-command: brew update && brew upgrade acm
+Managed by:       homebrew
+Upgrade command:  brew update && brew upgrade acm
 ```
 
 or:
 
 ```text
-managed-by: scoop
-upgrade-command: scoop update acm
+Managed by:       scoop
+Upgrade command:  scoop update acm
 ```
+
+The JSON fields are `managed_by` and `upgrade_command`.

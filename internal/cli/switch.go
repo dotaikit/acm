@@ -347,8 +347,8 @@ func saveConfig(home, client, target string, assumeYes bool, stdout, stderr io.W
 	if err != nil {
 		return printCLIError(stderr, err)
 	}
-	if trackedCount+untrackedCount == 0 {
-		fmt.Fprintln(stdout, "Nothing to save.")
+	if trackedCount+untrackedCount == 0 || target == "config" && trackedCount == 0 || target == "base" && untrackedCount == 0 {
+		fmt.Fprintln(stdout, core.NoSaveResult(trackedCount, untrackedCount))
 		return 0
 	}
 	status, err := core.SwitchStatusOf(home, client)
@@ -417,24 +417,24 @@ func chooseSaveTarget(trackedCount, untrackedCount int, where map[string]string,
 
 // discardConfig puts the live files back to the last written values.
 func discardConfig(home, client string, assumeYes bool, stdout, stderr io.Writer, options Options) int {
-	preview, err := core.RestorePreview(home, client, "")
+	review, err := core.PrepareRestore(home, client)
 	if err != nil {
 		return printCLIError(stderr, err)
 	}
-	if preview == "Nothing to discard." {
-		fmt.Fprintln(stdout, preview)
+	if review.Preview == "Nothing to discard." {
+		fmt.Fprintln(stdout, review.Preview)
 		return 0
 	}
 	if !assumeYes {
 		if !canPrompt(options, stderr) {
 			return needAnswer(stderr, "discarding needs confirmation", "--yes")
 		}
-		fmt.Fprintln(stderr, preview)
+		fmt.Fprintln(stderr, review.Preview)
 		if !confirm(options, stderr, "Discard these changes?") {
 			return cancelled(stderr)
 		}
 	}
-	text, err := core.RestoreSwitch(home, client, "")
+	text, err := review.Apply()
 	if err != nil {
 		return printCLIError(stderr, err)
 	}
@@ -447,23 +447,23 @@ func discardConfig(home, client string, assumeYes bool, stdout, stderr io.Writer
 // no unsaved changes the removal would refuse.
 func removeConfig(home, client, name string, assumeYes bool, stdout, stderr io.Writer, options Options) int {
 	at := time.Now()
-	if core.ConfigIsCurrent(home, client, name) {
-		if _, tracked, untracked, err := core.SwitchDiffCounts(home, client, name); err == nil && tracked+untracked > 0 {
-			return printCLIError(stderr, core.UnsavedChanges(client))
-		}
+	review, err := core.PrepareSwitchRemoval(home, client, name, at)
+	if err != nil {
+		return printCLIError(stderr, err)
+	}
+	if review.Preview != "" {
 		if !assumeYes {
 			if !canPrompt(options, stderr) {
 				return needAnswer(stderr, fmt.Sprintf("removing the current config %s/%s rewrites the live files and needs confirmation", client, name), "--yes")
 			}
-			backup := core.RemovedConfigDir(home, client, name, at)
-			cliout.Record(stderr, [2]string{"live files", "back to the base"}, [2]string{"backup", backup})
+			cliout.Record(stderr, [2]string{"live files", "back to the base"}, [2]string{"backup", review.Preview})
 			question := fmt.Sprintf("Remove the current config %s/%s?", client, name)
 			if !confirm(options, stderr, question) {
 				return cancelled(stderr)
 			}
 		}
 	}
-	text, err := core.SwitchRemoveAt(home, client, name, at)
+	text, err := review.Apply()
 	if err != nil {
 		return printCLIError(stderr, err)
 	}
@@ -558,14 +558,18 @@ func chooseSaveOrDiscard(prompt *core.SwitchAction, home string, stderr io.Write
 	}
 }
 
-// printResult prints a command's result on stdout. A "backed up: <path>"
-// note core puts before the result goes to stderr (R10).
+// printResult prints command results and routes notices to stderr.
 func printResult(stdout, stderr io.Writer, text string) {
 	for _, line := range strings.Split(text, "\n") {
 		switch {
-		case strings.HasPrefix(line, "backed up: "), strings.HasPrefix(line, "Run '"),
-			strings.HasPrefix(line, "Note:"), strings.HasPrefix(line, "Restart "):
-			fmt.Fprintln(stderr, publicText(line))
+		case strings.HasPrefix(line, "backed up: "):
+			fmt.Fprintln(stderr, "acm: note: backed up to "+publicText(strings.TrimPrefix(line, "backed up: ")))
+		case strings.HasPrefix(line, "Run '"), strings.HasPrefix(line, "Restart "):
+			fmt.Fprintln(stderr, "acm: hint: "+publicText(line))
+		case strings.HasPrefix(line, "Note:"):
+			fmt.Fprintln(stderr, "acm: note: "+publicText(strings.TrimSpace(strings.TrimPrefix(line, "Note:"))))
+		case strings.HasPrefix(line, "Warning:"):
+			fmt.Fprintln(stderr, "acm: warning: "+publicText(strings.TrimSpace(strings.TrimPrefix(line, "Warning:"))))
 		case line != "":
 			printOutcome(stdout, line)
 		}

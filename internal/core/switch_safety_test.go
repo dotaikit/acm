@@ -366,7 +366,7 @@ func TestStateWritesKeepOldContentWhenStopped(t *testing.T) {
 		return nil
 	}
 	t.Cleanup(func() { atomicBeforeRename = nil })
-	if _, err := SaveSwitch(home, "claude", "a", true, true); !errors.Is(err, stopped) {
+	if _, err := SaveSwitch(home, "claude", "a", true, true); err == nil || !strings.Contains(err.Error(), stopped.Error()) {
 		t.Fatalf("save = %v", err)
 	}
 	for _, path := range paths {

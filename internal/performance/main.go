@@ -64,6 +64,10 @@ func (c cli) binaryDir() string { return filepath.Dir(c.binary) }
 
 func run() {
 	var binary string
+	if len(os.Args) == 3 && os.Args[1] == "--launch-chain" {
+		runLaunchChain(os.Args[2])
+		return
+	}
 	if len(os.Args) == 3 && os.Args[1] == "--binary" && os.Args[2] != "" {
 		binary = os.Args[2]
 	} else {
@@ -77,11 +81,12 @@ func run() {
 	}
 	enableChildReaping()
 
-	fmt.Println("summary_ms\tcase\tn\tmin\tmedian\tp95\tp99\tmax\tmedian_target\tp95_target\tfixture_p95_target\tverdict")
+	fmt.Println("summary_ms\tcase\tn\tmin\tmedian\tp95\tp99\tmax\tmedian_target\tp95_target\tfixture_p95_target\tthreshold\tverdict")
+	fmt.Println("single_sample_ms\tcase\ttime\tlimit\tverdict")
 	if binary == "" && len(os.Args) > 1 {
 		defer finishChildren()
 		if len(os.Args) != 2 || !runHarnessProbe(os.Args[1]) {
-			panic("usage: performance [--binary <path>|--probe-delay|--probe-pipe]")
+			panic("usage: performance [--binary <path>|--launch-chain <path>|--probe-delay|--probe-pipe]")
 		}
 		return
 	}
@@ -159,6 +164,12 @@ func run() {
 	// driver's version line. The binary under test rewrites them once, as
 	// it would after 'acm upgrade', before the launches are timed.
 	acm.run("refresh shims", "", nil, 0, nil, "__refresh-shims")
+	// Real Node may attempt to initialize io_uring for filesystem work.
+	// Keep this fixture in the network-disabled container path. The
+	// --binary mode can also run on a host and uses a stricter syscall guard.
+	if node := os.Getenv("ACM_PERFORMANCE_NODE"); node != "" && binary == "" {
+		measureLaunchChain(acm, root, node)
+	}
 	measureShims(acm, root)
 	measureUpgrade(acm, root, versionText, release)
 }
@@ -168,6 +179,7 @@ func measurePackageTrees(acm cli, root string) {
 	fixture.home = filepath.Join(root, "npm-tree-home")
 	for _, client := range clients {
 		_, err := core.InstallManagedClient(fixture.home, client.id, "1.0.0", core.ClientRuntime{
+			Probe: func(_, _, _ string) error { return nil },
 			Fetch: func(id, _ string, dest string) error {
 				for packageIndex := 0; packageIndex < 80; packageIndex++ {
 					dir := filepath.Join(dest, "node_modules", fmt.Sprintf("fixture-package-%03d", packageIndex), "dist")
@@ -215,6 +227,7 @@ func stageBinary(source, dest string) {
 
 func installFixture(acm cli, c client, count int) {
 	_, err := core.InstallManagedClient(acm.home, c.id, "1.0.0", core.ClientRuntime{
+		Probe: func(_, _, _ string) error { return nil },
 		Fetch: func(id, _ string, dest string) error {
 			return os.WriteFile(filepath.Join(dest, id), []byte(fixtureClient), 0o755)
 		},
@@ -442,19 +455,38 @@ func printSamples(label string, times []time.Duration, target budget) {
 		fmt.Printf("\t%d", duration.Nanoseconds())
 	}
 	fmt.Println()
+	limit := target.p95
+	if target.fixtureP95 > 0 {
+		limit = min(limit, target.fixtureP95)
+	}
+	if n == 1 {
+		verdict := "pass"
+		if target.median > 0 {
+			limit = min(limit, target.median)
+		}
+		if times[0] > limit {
+			failed, verdict = true, "fail"
+		}
+		fmt.Printf("single_sample_ms\t%s\t%.3f\t%.3f\t%s\n", label, milliseconds(times[0]), milliseconds(limit), verdict)
+		return
+	}
 	sorted := slices.Clone(times)
 	slices.Sort(sorted)
 	median := (sorted[(n-1)/2] + sorted[n/2]) / 2
 	p95 := sorted[(95*n+99)/100-1]
 	p99 := sorted[(99*n+99)/100-1]
 	verdict := "pass"
-	if target.median > 0 && median > target.median || p95 > target.p95 || target.fixtureP95 > 0 && p95 > target.fixtureP95 {
+	if target.median > 0 && median > target.median || p95 > limit {
 		failed = true
 		verdict = "fail"
 	}
-	fmt.Printf("summary_ms\t%s\t%d\t%.3f\t%.3f\t%.3f\t%.3f\t%.3f\t%.3f\t%.3f\t%.3f\t%s\n",
+	threshold := fmt.Sprintf("p95 <= %.3f", milliseconds(limit))
+	if target.median > 0 {
+		threshold += fmt.Sprintf(", median <= %.3f", milliseconds(target.median))
+	}
+	fmt.Printf("summary_ms\t%s\t%d\t%.3f\t%.3f\t%.3f\t%.3f\t%.3f\t%.3f\t%.3f\t%.3f\t%s\t%s\n",
 		label, n, milliseconds(sorted[0]), milliseconds(median), milliseconds(p95), milliseconds(p99), milliseconds(sorted[n-1]),
-		milliseconds(target.median), milliseconds(target.p95), milliseconds(target.fixtureP95), verdict)
+		milliseconds(target.median), milliseconds(target.p95), milliseconds(target.fixtureP95), threshold, verdict)
 }
 
 // Compare every path, permission, modification time, file hash and symlink

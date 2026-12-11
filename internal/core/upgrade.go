@@ -7,6 +7,7 @@ import (
 	"compress/gzip"
 	"context"
 	"crypto/sha256"
+	"crypto/tls"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -23,6 +24,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 )
 
@@ -437,7 +439,7 @@ func listReleases(ctx context.Context, options UpgradeOptions) ([]releaseInfo, e
 	for page := 1; page <= 3; page++ {
 		url := fmt.Sprintf("%s/repos/%s/%s/releases?per_page=100&page=%d", strings.TrimRight(options.APIBaseURL, "/"), options.Owner, options.Repo, page)
 		var releases []releaseInfo
-		if err := getJSON(ctx, options.Client, url, &releases); err != nil {
+		if err := getReleaseJSON(ctx, options, url, &releases); err != nil {
 			return nil, fmt.Errorf("fetch releases: %w", err)
 		}
 		if len(releases) > 100 {
@@ -529,7 +531,7 @@ func compareVersionPart(next, current string) int {
 func fetchLatestRelease(ctx context.Context, options UpgradeOptions) (releaseInfo, error) {
 	url := strings.TrimRight(options.APIBaseURL, "/") + "/repos/" + options.Owner + "/" + options.Repo + "/releases/latest"
 	var release releaseInfo
-	if err := getJSON(ctx, options.Client, url, &release); err != nil {
+	if err := getReleaseJSON(ctx, options, url, &release); err != nil {
 		var responseErr *upgradeHTTPError
 		if errors.As(err, &responseErr) && responseErr.status == http.StatusNotFound {
 			return releaseInfo{}, ErrNoStableRelease
@@ -542,28 +544,88 @@ func fetchLatestRelease(ctx context.Context, options UpgradeOptions) (releaseInf
 	return release, nil
 }
 
-func getJSON(ctx context.Context, client *http.Client, url string, dest any) error {
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+const releaseMetadataLimit = 4 << 20
+
+var errUpgradeAPIOrigin = errors.New("release metadata requires HTTPS on the release API origin")
+
+func getReleaseJSON(ctx context.Context, options UpgradeOptions, location string, dest any) error {
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, location, nil)
 	if err != nil {
 		return errors.New("invalid request")
 	}
+	origin, err := url.Parse(options.APIBaseURL)
+	if err != nil || !sameHTTPSOrigin(request.URL, origin) {
+		return errUpgradeAPIOrigin
+	}
 	request.Header.Set("Accept", "application/vnd.github+json")
 	request.Header.Set("User-Agent", "acm")
+	client := releaseHTTPClient(options.Client, func(target *url.URL) error {
+		if !sameHTTPSOrigin(target, origin) {
+			return errUpgradeAPIOrigin
+		}
+		return nil
+	})
 	response, err := client.Do(request)
 	if err != nil {
-		return safeUpgradeNetworkError(ctx, err)
+		if errors.Is(err, errUpgradeAPIOrigin) {
+			return errUpgradeAPIOrigin
+		}
+		return safeUpgradeNetworkError(ctx, err, request.URL, &client)
 	}
 	defer response.Body.Close()
 	if response.StatusCode != http.StatusOK {
 		return &upgradeHTTPError{status: response.StatusCode}
 	}
-	if err := json.NewDecoder(io.LimitReader(response.Body, 4<<20)).Decode(dest); err != nil {
-		if ctx.Err() != nil {
-			return safeUpgradeNetworkError(ctx, err)
-		}
+	sizeError := errors.New("release metadata exceeds the 4 MiB limit")
+	if response.ContentLength > releaseMetadataLimit {
+		return sizeError
+	}
+	data, err := io.ReadAll(io.LimitReader(response.Body, releaseMetadataLimit+1))
+	if err != nil {
+		return safeUpgradeNetworkError(ctx, err, response.Request.URL, &client)
+	}
+	if len(data) > releaseMetadataLimit {
+		return sizeError
+	}
+	if err := json.Unmarshal(data, dest); err != nil {
 		return errors.New("invalid release response")
 	}
 	return nil
+}
+
+func sameHTTPSOrigin(target, origin *url.URL) bool {
+	return validReleaseHTTPSURL(target) && validReleaseHTTPSURL(origin) &&
+		strings.EqualFold(target.Hostname(), origin.Hostname()) &&
+		releaseHTTPSPort(target) == releaseHTTPSPort(origin)
+}
+
+func validReleaseHTTPSURL(target *url.URL) bool {
+	return target.Scheme == "https" && target.Hostname() != "" && target.User == nil && target.Opaque == ""
+}
+
+func releaseHTTPSPort(target *url.URL) string {
+	if port := target.Port(); port != "" {
+		return port
+	}
+	return "443"
+}
+
+func releaseHTTPClient(client *http.Client, validate func(*url.URL) error) http.Client {
+	bounded := *client
+	bounded.CheckRedirect = func(request *http.Request, via []*http.Request) error {
+		request.Header.Del("Referer")
+		if err := validate(request.URL); err != nil {
+			return err
+		}
+		if len(via) >= 10 {
+			return errors.New("too many release redirects")
+		}
+		if client.CheckRedirect != nil {
+			return client.CheckRedirect(request, via)
+		}
+		return nil
+	}
+	return bounded
 }
 
 type upgradeHTTPError struct{ status int }
@@ -578,17 +640,43 @@ func (err upgradeNetworkError) Error() string { return string(err) }
 
 func (err upgradeNetworkError) Is(target error) bool { return target == ErrUpgradeNetwork }
 
-func safeUpgradeNetworkError(ctx context.Context, err error) error {
+func safeUpgradeNetworkError(ctx context.Context, err error, target *url.URL, client *http.Client) error {
+	var requestError *url.Error
+	if errors.As(err, &requestError) {
+		if address, parseErr := url.Parse(requestError.URL); parseErr == nil && address.Hostname() != "" {
+			target = address
+		}
+	}
+	host := " for " + target.Hostname()
 	var network net.Error
+	var certificate *tls.CertificateVerificationError
+	var tlsHeader tls.RecordHeaderError
+	var operation *net.OpError
 	switch {
 	case errors.Is(ctx.Err(), context.DeadlineExceeded), errors.Is(err, context.DeadlineExceeded):
-		return upgradeNetworkError("request timed out")
+		return upgradeNetworkError("request timed out" + host)
 	case errors.Is(ctx.Err(), context.Canceled), errors.Is(err, context.Canceled):
-		return errors.New("request cancelled")
+		return errors.New("request cancelled" + host)
+	case errors.As(err, &operation) && operation.Op == "proxyconnect":
+		return upgradeNetworkError("proxy connection failed" + host)
+	case errors.As(err, &certificate), errors.As(err, &tlsHeader), strings.Contains(err.Error(), "tls:"):
+		return upgradeNetworkError("TLS connection failed" + host)
+	case errors.Is(err, syscall.ECONNRESET):
+		transport := client.Transport
+		if transport == nil {
+			transport = http.DefaultTransport
+		}
+		if requestTransport, ok := transport.(*http.Transport); ok && requestTransport.Proxy != nil {
+			proxy, proxyErr := requestTransport.Proxy(&http.Request{URL: target})
+			if proxyErr == nil && proxy != nil {
+				return upgradeNetworkError("proxy connection reset" + host)
+			}
+		}
+		return upgradeNetworkError("connection reset" + host)
 	case errors.As(err, &network) && network.Timeout():
-		return upgradeNetworkError("request timed out")
+		return upgradeNetworkError("request timed out" + host)
 	default:
-		return ErrUpgradeNetwork
+		return upgradeNetworkError("network request failed" + host)
 	}
 }
 
@@ -658,6 +746,11 @@ func buildUpgradeResult(options UpgradeOptions, release releaseInfo, checkOnly b
 	checksumURL, err := findAssetURL(release, "checksums.txt")
 	if err != nil {
 		return UpgradeResult{}, err
+	}
+	for _, location := range []string{assetURL, checksumURL} {
+		if _, err := releaseAssetURL(location, options.APIBaseURL); err != nil {
+			return UpgradeResult{}, err
+		}
 	}
 	executable := options.Executable
 	managedInstall := DetectPackageManagerInstall(executable)
@@ -870,10 +963,32 @@ func findAssetURL(release releaseInfo, name string) (string, error) {
 
 var errUpgradeDownloadIdle = errors.New("no bytes received")
 var errUpgradeAssetHTTPS = errors.New("release asset downloads require HTTPS")
+var errUpgradeAssetOrigin = errors.New("release asset download origin was refused")
 
 func isHTTPSAssetURL(raw string) bool {
 	parsed, err := url.Parse(raw)
-	return err == nil && parsed.Scheme == "https" && parsed.Hostname() != "" && parsed.User == nil
+	return err == nil && validReleaseHTTPSURL(parsed)
+}
+
+func releaseAssetURL(location, apiBase string) (*url.URL, error) {
+	target, err := url.Parse(location)
+	if err != nil || !validReleaseHTTPSURL(target) {
+		return nil, errUpgradeAssetHTTPS
+	}
+	host := strings.ToLower(target.Hostname())
+	if releaseHTTPSPort(target) == "443" {
+		switch host {
+		case "github.com", "release-assets.githubusercontent.com", "objects.githubusercontent.com":
+			return target, nil
+		}
+	}
+	// The injected API origin can host releases for loopback fixtures.
+	api, err := url.Parse(apiBase)
+	ip := net.ParseIP(host)
+	if err == nil && ip.IsLoopback() && sameHTTPSOrigin(target, api) {
+		return target, nil
+	}
+	return nil, errUpgradeAssetOrigin
 }
 
 // downloadUpgradeAsset copies one release file to dest. A monitor
@@ -910,7 +1025,7 @@ func downloadUpgradeAsset(ctx context.Context, options UpgradeOptions, dest io.W
 	}()
 	defer func() { close(monitorDone); monitor.Wait() }()
 
-	response, err := startUpgradeDownload(ctx, options.Client, url)
+	response, err := startUpgradeDownload(ctx, options.Client, url, options.APIBaseURL)
 	if err == nil {
 		defer response.Body.Close()
 		sizeError := fmt.Errorf("response exceeds %d MiB limit", limit>>20)
@@ -936,7 +1051,7 @@ func downloadUpgradeAsset(ctx context.Context, options UpgradeOptions, dest io.W
 		if err == nil {
 			return nil
 		}
-		err = safeUpgradeNetworkError(ctx, err)
+		err = safeUpgradeNetworkError(ctx, err, response.Request.URL, options.Client)
 	}
 	if cause := context.Cause(ctx); errors.Is(cause, errUpgradeDownloadIdle) || errors.Is(cause, errUpgradeDownloadDeadline) {
 		return cause
@@ -944,34 +1059,28 @@ func downloadUpgradeAsset(ctx context.Context, options UpgradeOptions, dest io.W
 	return err
 }
 
-func startUpgradeDownload(ctx context.Context, client *http.Client, assetURL string) (*http.Response, error) {
-	if !isHTTPSAssetURL(assetURL) {
-		return nil, errUpgradeAssetHTTPS
+func startUpgradeDownload(ctx context.Context, client *http.Client, assetURL, apiBase string) (*http.Response, error) {
+	target, err := releaseAssetURL(assetURL, apiBase)
+	if err != nil {
+		return nil, err
 	}
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, assetURL, nil)
 	if err != nil {
 		return nil, errors.New("invalid request")
 	}
 	request.Header.Set("User-Agent", "acm")
-	assetClient := *client
-	assetClient.CheckRedirect = func(req *http.Request, via []*http.Request) error {
-		if !isHTTPSAssetURL(req.URL.String()) {
-			return errUpgradeAssetHTTPS
-		}
-		if client.CheckRedirect != nil {
-			return client.CheckRedirect(req, via)
-		}
-		if len(via) >= 10 {
-			return errors.New("too many asset redirects")
-		}
-		return nil
-	}
+	assetClient := releaseHTTPClient(client, func(target *url.URL) error {
+		_, err := releaseAssetURL(target.String(), apiBase)
+		return err
+	})
 	response, err := assetClient.Do(request)
 	if err != nil {
-		if errors.Is(err, errUpgradeAssetHTTPS) {
-			return nil, errUpgradeAssetHTTPS
+		for _, rejected := range []error{errUpgradeAssetHTTPS, errUpgradeAssetOrigin} {
+			if errors.Is(err, rejected) {
+				return nil, rejected
+			}
 		}
-		return nil, safeUpgradeNetworkError(ctx, err)
+		return nil, safeUpgradeNetworkError(ctx, err, target, client)
 	}
 	if response.StatusCode != http.StatusOK {
 		response.Body.Close()
@@ -1017,17 +1126,24 @@ func upgradeProgressReporter(callback func(done, total int64)) (func(done, total
 
 func checksumFor(content []byte, assetName string) (string, error) {
 	lines := strings.Split(string(content), "\n")
+	checksum := ""
 	for _, line := range lines {
 		fields := strings.Fields(line)
 		if len(fields) < 2 {
 			continue
 		}
-		if fields[1] == assetName {
-			if len(fields[0]) != sha256.Size*2 {
+		if strings.TrimPrefix(fields[1], "*") == assetName {
+			if checksum != "" {
+				return "", fmt.Errorf("duplicate checksum for %s", assetName)
+			}
+			if _, err := hex.DecodeString(fields[0]); len(fields) != 2 || len(fields[0]) != sha256.Size*2 || err != nil {
 				return "", fmt.Errorf("invalid checksum for %s", assetName)
 			}
-			return fields[0], nil
+			checksum = fields[0]
 		}
+	}
+	if checksum != "" {
+		return checksum, nil
 	}
 	return "", fmt.Errorf("checksum for %s not found", assetName)
 }

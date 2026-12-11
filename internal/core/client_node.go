@@ -55,7 +55,7 @@ func checkManagedNode(dir, id string, lookPath func(string) (string, error)) err
 	return nil
 }
 
-var nodeComparator = regexp.MustCompile(`^(<=|>=|<|>|=|\^|~)?[v=]?([0-9xX*]+)(?:\.([0-9xX*]+))?(?:\.([0-9xX*]+))?([-+].*)?$`)
+var nodeComparator = regexp.MustCompile(`^(<=|>=|<|>|=|\^|~>?)?[v=]?([0-9xX*]+)(?:\.([0-9xX*]+))?(?:\.([0-9xX*]+))?([-+].*)?$`)
 
 // npm accepts unions of comparator sets. Partial, caret, tilde and
 // hyphen ranges expand to lower and upper SemVer bounds.
@@ -74,7 +74,7 @@ func nodeRangeMatches(version, required string) bool {
 				i += 2
 				continue
 			}
-			if strings.Contains(" < <= > >= = ^ ~ ", " "+token+" ") && i+1 < len(fields) {
+			if strings.Contains(" < <= > >= = ^ ~ ~> ", " "+token+" ") && i+1 < len(fields) {
 				i++
 				token += fields[i]
 			}
@@ -124,7 +124,7 @@ func nodeComparatorMatches(version, token string) (matches, prerelease bool) {
 	lower, higher := versionLess(version, base), versionLess(base, version)
 	upperIndex := specified - 1
 	switch op {
-	case "~":
+	case "~", "~>":
 		upperIndex = min(1, upperIndex)
 	case "^":
 		upperIndex = 0
@@ -144,7 +144,7 @@ func nodeComparatorMatches(version, token string) (matches, prerelease bool) {
 		return !higher || specified < 3 && belowNext, prerelease
 	case "<":
 		return lower && (specified == 3 || versionLess(version, base+"-0")), prerelease
-	case "^", "~":
+	case "^", "~", "~>":
 		return !lower && belowNext, prerelease
 	default:
 		return !lower && (!higher || specified < 3 && belowNext), prerelease

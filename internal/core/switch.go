@@ -271,6 +271,42 @@ func SwitchRemove(home, client, name string) (string, error) {
 	return SwitchRemoveAt(home, client, name, time.Now())
 }
 
+func PrepareSwitchRemoval(home, client, name string, at time.Time) (SwitchReview, error) {
+	unlock, err := lockSwitchClient(home, client)
+	if err != nil {
+		return SwitchReview{}, err
+	}
+	defer unlock()
+	spec, ok := switchSpec(client)
+	if !ok {
+		return SwitchReview{}, unknownClient(client)
+	}
+	if ValidateScopedName("config", name) != nil {
+		return SwitchReview{}, invalidConfigName(name)
+	}
+	if journal, err := readStackJournal(home, client); err == nil && journal.Remove == name {
+		result, err := SwitchRemoveAt(home, client, name, at)
+		return SwitchReview{Apply: func() (string, error) { return result, nil }}, err
+	}
+	if err := stackEnter(home, spec); err != nil {
+		return SwitchReview{}, err
+	}
+	apply, err := bindSwitchReview(home, spec, name, func() (string, error) {
+		return SwitchRemoveAt(home, client, name, at)
+	})
+	if err != nil {
+		return SwitchReview{}, err
+	}
+	review := SwitchReview{Apply: apply}
+	if ConfigIsCurrent(home, client, name) {
+		if _, tracked, untracked, err := SwitchDiffCounts(home, client, name); err == nil && tracked+untracked > 0 {
+			return SwitchReview{}, UnsavedChanges(client)
+		}
+		review.Preview = RemovedConfigDir(home, client, name, at)
+	}
+	return review, nil
+}
+
 // SwitchRemoveAt is SwitchRemove with the time that names the backup, so a
 // caller can show the backup path before it removes anything.
 func SwitchRemoveAt(home, client, name string, at time.Time) (string, error) {

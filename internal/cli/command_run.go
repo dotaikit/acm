@@ -20,9 +20,8 @@ import (
 // positionals are present, clients are known, config names are valid, and
 // flags are known and do not conflict. They call core directly.
 
-// refreshShims runs before 'acm client' commands except update --check. A shim that
-// differs from what this acm generates is rewritten. A failure is a warning;
-// the command still runs.
+// refreshShims rewrites stale launchers. The caller decides when it is safe
+// to publish them, such as after an installation probe or confirmation.
 func refreshShims(stderr io.Writer, options Options, id string) {
 	home := homeDir(options)
 	if home == "" {
@@ -77,15 +76,24 @@ func runClientInstall(stdout, stderr io.Writer, options Options, call *parsed) i
 	defer stop()
 	options.clientContext = ctx
 	version, _ := call.flag("version")
-	install := core.InstallManagedClient
-	if call.boolFlag("reinstall") {
-		install = core.ReinstallManagedClient
+	runtime := clientRuntime(options)
+	progress, finish := clientStepOutput(stderr)
+	runtime.Progress = progress
+	result, err := core.InstallManagedClientResult(home, id, version, runtime, call.boolFlag("reinstall"))
+	finish()
+	if call.boolFlag("json") {
+		writeClientUpdates(stdout, []core.ClientUpdate{result})
 	}
-	text, err := install(home, id, version, clientRuntime(options))
 	if err != nil {
 		return printCLIError(stderr, explainClientExec(err, "install "+id))
 	}
-	printOutcome(stdout, text)
+	if !call.boolFlag("json") {
+		if result.State == "current" {
+			printOutcome(stdout, fmt.Sprintf("%s %s is already installed", id, result.Target))
+		} else {
+			printOutcome(stdout, fmt.Sprintf("Installed %s %s", id, result.Target))
+		}
+	}
 	return 0
 }
 
@@ -111,21 +119,17 @@ func runClientUpdateCommand(stdout, stderr io.Writer, options Options, call *par
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
 	options.clientContext = ctx
-	updates, err := core.UpdateClients(home, call.arg(0), checkOnly, clientRuntime(options))
+	runtime := clientRuntime(options)
+	progress, finish := clientStepOutput(stderr)
+	runtime.Progress = progress
+	updates, err := core.UpdateClients(home, call.arg(0), checkOnly, runtime)
+	finish()
 	if call.boolFlag("json") {
-		out := clientUpdateListJSON{Clients: []clientUpdateJSON{}}
-		for _, update := range updates {
-			out.Clients = append(out.Clients, clientUpdateJSON{update.Client, update.State, update.Current, update.Target})
-		}
-		writeJSON(stdout, out)
+		writeClientUpdates(stdout, updates)
 	} else {
 		rows := [][]string{{"Client", "Current", "Target", "Status"}}
 		for _, update := range updates {
-			if update.State == "updated" {
-				printOutcome(stdout, fmt.Sprintf("Updated %s to %s", update.Client, update.Target))
-			} else {
-				rows = append(rows, []string{update.Client, update.Current, update.Target, update.State})
-			}
+			rows = append(rows, []string{update.Client, update.Current, update.Target, update.State})
 		}
 		if len(rows) > 1 {
 			cliout.Rows(stdout, rows, nil)
@@ -147,6 +151,14 @@ func runClientUpdateCommand(stdout, stderr io.Writer, options Options, call *par
 		return printCLIError(stderr, explainClientExec(err, action))
 	}
 	return 0
+}
+
+func writeClientUpdates(stdout io.Writer, updates []core.ClientUpdate) {
+	out := clientUpdateListJSON{Clients: []clientUpdateJSON{}}
+	for _, update := range updates {
+		out.Clients = append(out.Clients, clientUpdateJSON{update.Client, update.State, update.Current, update.Target})
+	}
+	writeJSON(stdout, out)
 }
 
 func runClientPin(stdout, stderr io.Writer, options Options, call *parsed) int {
@@ -304,6 +316,7 @@ func runClientMigrate(stdout, stderr io.Writer, options Options, call *parsed) i
 			return cancelled(stderr)
 		}
 	}
+	refreshShims(stderr, options, "")
 	done, err := core.ApplyMigrate(home, steps)
 	failed := 0
 	rows := [][]string{{"Client", "Status", "Config"}}
@@ -481,6 +494,9 @@ func runConfigShow(stdout, stderr io.Writer, options Options, call *parsed) int 
 	}
 	detail, err := core.SwitchShowDetail(home, call.arg(0), call.arg(1))
 	if err != nil {
+		if call.boolFlag("json") {
+			writeJSON(stdout, commandFailureJSON{Error: publicErrorText(err)})
+		}
 		return printCLIError(stderr, err)
 	}
 	if call.boolFlag("json") {

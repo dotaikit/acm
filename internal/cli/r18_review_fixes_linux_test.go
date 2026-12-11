@@ -25,7 +25,7 @@ func TestManagedLaunchAddsOnlyNpmWrapper(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("PATH", "/usr/bin:/bin")
-	runtime := core.ClientRuntime{Fetch: func(id, version, dest string) error {
+	runtime := core.ClientRuntime{Probe: fixtureVersionProbe, Fetch: func(id, version, dest string) error {
 		return os.WriteFile(filepath.Join(dest, id), []byte(`#!/bin/sh
 set -eu
 if command -v acm-fixture-extra >/dev/null; then exit 88; fi

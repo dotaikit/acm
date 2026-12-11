@@ -58,10 +58,10 @@ func TestSwitchDiffListsTrackedAndUntrackedWithoutSecrets(t *testing.T) {
 	if strings.Contains(text, "sk-new") || strings.Contains(text, "sk-old") {
 		t.Fatal("diff printed a secret")
 	}
-	want := "current config changes:\n" +
+	want := "Current config changes:\n" +
 		"  auth.json  changed\n" +
 		"  model      saved -> new\n" +
-		"base changes:\n" +
+		"Base changes:\n" +
 		"  sandbox  read-only -> workspace-write"
 	if text != want {
 		t.Fatalf("diff =\n%s\nwant\n%s", text, want)
@@ -91,7 +91,7 @@ func TestChangeRowsReadLikeValues(t *testing.T) {
 		"endpoint (env)       https://old -> https://new\n" +
 		"includeCoAuthoredBy  true -> false\n" +
 		"auth.json            changed\n" +
-		"notify               [\"say\", \"done\"]"
+		"notify               [redacted]"
 	if got != want {
 		t.Fatalf("rows =\n%s\nwant\n%s", got, want)
 	}
@@ -370,9 +370,9 @@ func TestSwitchDiffFoldsCodexClientState(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	wantOnlyState := "current config changes:\n" +
+	wantOnlyState := "Current config changes:\n" +
 		"  (none)\n" +
-		"base changes:\n" +
+		"Base changes:\n" +
 		"  (none)"
 	if text != wantOnlyState || tracked != 0 || untracked != 0 {
 		t.Fatalf("diff = %d %d\n%s\nwant\n%s", tracked, untracked, text, wantOnlyState)
@@ -386,9 +386,9 @@ func TestSwitchDiffFoldsCodexClientState(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	wantMixed := "current config changes:\n" +
+	wantMixed := "Current config changes:\n" +
 		"  (none)\n" +
-		"base changes:\n" +
+		"Base changes:\n" +
 		"  sandbox  (none) -> workspace-write"
 	if text != wantMixed || tracked != 0 || untracked != 1 {
 		t.Fatalf("diff = %d %d\n%s\nwant\n%s", tracked, untracked, text, wantMixed)

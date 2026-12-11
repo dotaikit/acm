@@ -28,6 +28,7 @@ import (
 )
 
 const releaseHost = "api.github.com"
+const releaseAssetHost = "release-assets.githubusercontent.com"
 
 func fixtureReleaseVersion(versionText string) string {
 	fields := strings.Fields(versionText)
@@ -49,7 +50,7 @@ func measureUpgrade(acm cli, root, versionText, version string) {
 	releasePath := "/repos/" + core.DefaultReleaseOwner + "/" + core.DefaultReleaseRepo + "/releases"
 	canary := "redaction-canary"
 	release := fmt.Sprintf(`{"draft":false,"tag_name":%q,"prerelease":false,"assets":[{"name":%q,"browser_download_url":%q},{"name":"checksums.txt","browser_download_url":%q}]}`,
-		"v"+version, asset, "https://"+releaseHost+"/artifact?fixture="+canary, "https://"+releaseHost+"/checksums.txt?fixture="+canary)
+		"v"+version, asset, "https://"+releaseAssetHost+"/artifact?fixture="+canary, "https://"+releaseAssetHost+"/checksums.txt?fixture="+canary)
 	var stall atomic.Value
 	stall.Store("")
 	env, closeServer := localHTTPSFixture(acm.proxy, root, releaseHost, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -91,7 +92,7 @@ func measureUpgrade(acm cli, root, versionText, version string) {
 		default:
 			http.NotFound(w, r)
 		}
-	}))
+	}), releaseAssetHost)
 	defer closeServer()
 
 	measure("upgrade check", budget{p95: time.Second}, func() time.Duration {
@@ -123,8 +124,8 @@ func measureUpgrade(acm cli, root, versionText, version string) {
 		fault, arg, message          string
 		minTotal, maxTotal, maxFirst time.Duration
 	}{
-		{"later page", "--check", "release query failed: fetch releases: request timed out (query deadline exceeded (10s))", 10 * time.Second, 11 * time.Second, 11 * time.Second},
-		{"latest", "--check", "release query failed: fetch latest release: request timed out (query deadline exceeded (10s))", 10 * time.Second, 11 * time.Second, 11 * time.Second},
+		{"later page", "--check", "release query failed: fetch releases: request timed out for api.github.com (query deadline exceeded (10s))", 10 * time.Second, 11 * time.Second, 11 * time.Second},
+		{"latest", "--check", "release query failed: fetch latest release: request timed out for api.github.com (query deadline exceeded (10s))", 10 * time.Second, 11 * time.Second, 11 * time.Second},
 		{"checksum body", "--yes", "download failed (checksum): no bytes received for 45s", 45 * time.Second, 47 * time.Second, time.Second},
 		{"archive body", "--yes", "download failed (archive): no bytes received for 45s", 46 * time.Second, 48 * time.Second, time.Second},
 	} {
@@ -174,9 +175,10 @@ func stallBody(w http.ResponseWriter, r *http.Request, trickle bool) {
 	<-r.Context().Done()
 }
 
-func localHTTPSFixture(proxy *fixtureProxy, root, hostname string, handler http.Handler) ([]string, func()) {
+func localHTTPSFixture(proxy *fixtureProxy, root, hostname string, handler http.Handler, aliases ...string) ([]string, func()) {
 	server := httptest.NewUnstartedServer(handler)
-	cert, trust := releaseCertificate(hostname)
+	hosts := append([]string{hostname}, aliases...)
+	cert, trust := releaseCertificate(hosts...)
 	server.TLS = &tls.Config{Certificates: []tls.Certificate{cert}}
 	server.Config.ErrorLog = log.New(io.Discard, "", 0)
 	server.StartTLS()
@@ -184,11 +186,15 @@ func localHTTPSFixture(proxy *fixtureProxy, root, hostname string, handler http.
 	if owned {
 		proxy = newFixtureProxy()
 	}
-	proxy.register(hostname, server.Listener.Addr().String())
+	for _, host := range hosts {
+		proxy.register(host, server.Listener.Addr().String())
+	}
 	trustPath := filepath.Join(root, hostname+".pem")
 	must(os.WriteFile(trustPath, trust, 0o600))
 	return []string{"HTTPS_PROXY=" + proxy.server.URL, "SSL_CERT_FILE=" + trustPath}, func() {
-		proxy.unregister(hostname)
+		for _, host := range hosts {
+			proxy.unregister(host)
+		}
 		if owned {
 			proxy.server.Close()
 			must(proxy.check())
@@ -197,7 +203,7 @@ func localHTTPSFixture(proxy *fixtureProxy, root, hostname string, handler http.
 	}
 }
 
-func releaseCertificate(hostname string) (tls.Certificate, []byte) {
+func releaseCertificate(hostnames ...string) (tls.Certificate, []byte) {
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	must(err)
 	now := time.Now()
@@ -205,7 +211,7 @@ func releaseCertificate(hostname string) (tls.Certificate, []byte) {
 		SerialNumber:          big.NewInt(1),
 		NotBefore:             now.Add(-time.Hour),
 		NotAfter:              now.Add(time.Hour),
-		DNSNames:              []string{hostname},
+		DNSNames:              hostnames,
 		KeyUsage:              x509.KeyUsageDigitalSignature | x509.KeyUsageCertSign,
 		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
 		BasicConstraintsValid: true,

@@ -6,10 +6,13 @@ import (
 )
 
 func TestLoopbackSchemaPathRejectsOpaqueSegments(t *testing.T) {
-	for _, path := range []string{"/v1/opaque7/models", "/opaque7/schema.json", "/v1;opaque7/schema.json", "/v1%2Fopaque7/schema.json"} {
+	for _, path := range []string{"/v1/opaque7/models", "/opaque7/schema.json", "/v1;opaque7/schema.json", "/v1%2Fopaque7/schema.json", "/api/v1/opaque.fixture"} {
 		if err := ValidateSchemaSourceURL("http://127.0.0.1" + path); err == nil {
 			t.Errorf("accepted credential-shaped path %q", path)
 		}
+	}
+	if err := ValidateSchemaSourceURL("http://localhost./schema.json"); err == nil {
+		t.Fatal("accepted a dotted localhost host")
 	}
 	for _, path := range []string{"/", "/schema.json", "/api/v1/schema.json"} {
 		if err := ValidateSchemaSourceURL("http://127.0.0.1" + path); err != nil {
@@ -30,6 +33,7 @@ func TestRedactURLKeepsPublicPath(t *testing.T) {
 		{"https://relay.example/v2/key-fixture-secret/token-fixture-secret", "https://relay.example/v2/[redacted]/[redacted]"},
 		{"https://relay.example/v2/opaque7/models", "https://relay.example/v2/[redacted]/models"},
 		{"https://relay.example/v2/tokenFixtureMarker", "https://relay.example/v2/[redacted]"},
+		{"https://relay.example/v1/%61pi-key/models/responses", "https://relay.example/v1/[redacted]/[redacted]/responses"},
 		{"https://relay.example/v2/open%20route/tokens", "https://relay.example/v2/[redacted]/[redacted]"},
 		{"https://relay.example/v2/encoded%2Fv1", "https://relay.example/v2/[redacted]"},
 		{"https://relay.example/v2/encoded%2Fsk-fixture", "https://relay.example/v2/[redacted]"},
@@ -46,18 +50,18 @@ func TestRedactURLKeepsPublicPath(t *testing.T) {
 func TestRedactJSONValuesPreservesCollidingKeys(t *testing.T) {
 	const base = "https://relay.example/v1?[redacted]"
 	value := []any{map[string]any{
-		"https://second@relay.example/v1":    "second",
-		"https://first@relay.example/v1":     "first",
-		"https://relay.example/v1?token=old": "third",
+		"https://second@relay.example/v1":    2,
+		"https://first@relay.example/v1":     1,
+		"https://relay.example/v1?token=old": 3,
 		base:                                 nil,
-		base + " (2)":                        "existing",
+		base + " (2)":                        0,
 	}}
 	want := []any{map[string]any{
 		base:          nil,
-		base + " (2)": "existing",
-		base + " (3)": "first",
-		base + " (4)": "third",
-		base + " (5)": "second",
+		base + " (2)": 0,
+		base + " (3)": 1,
+		base + " (4)": 3,
+		base + " (5)": 2,
 	}}
 	if got := redactJSONValues(value); !reflect.DeepEqual(got, want) {
 		t.Fatalf("redacted JSON = %#v, want %#v", got, want)

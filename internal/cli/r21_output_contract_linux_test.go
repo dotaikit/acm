@@ -32,8 +32,8 @@ func fixtureReleaseClient(asset string) *http.Client {
 			return nil, fmt.Errorf("unexpected release request %s", request.URL.Path)
 		}
 		body := fmt.Sprintf(`{"tag_name":"v0.2.0","draft":false,"prerelease":false,"assets":[
-		  {"name":%q,"browser_download_url":"https://release.example/v1/opaque7"},
-		  {"name":"checksums.txt","browser_download_url":"https://release.example/v1/checksums.txt"}]}`, asset)
+		  {"name":%q,"browser_download_url":"https://github.com/v1/opaque7"},
+		  {"name":"checksums.txt","browser_download_url":"https://github.com/v1/checksums.txt"}]}`, asset)
 		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body))}, nil
 	})}
 }
@@ -52,8 +52,8 @@ func TestEveryCommandOutputContract(t *testing.T) {
 		"upgrade channel":         {shape: "record", stdout: "Channel:"},
 		"client":                  {shape: "special", stdout: "client"},
 		"client list":             {shape: "table", stdout: "managed"},
-		"client install":          {args: "codex --version 2.0.0", shape: "outcome", stdout: "Installed codex 2.0.0."},
-		"client update":           {args: "--check", shape: "table", stdout: "2.0.0"},
+		"client install":          {args: "codex --version 2.0.0", shape: "outcome", stdout: "Installed codex 2.0.0.", stderr: "Activating"},
+		"client update":           {args: "--check", shape: "table", stdout: "2.0.0", stderr: "Checking latest versions"},
 		"client remove":           {args: "codex 0.9.0", shape: "outcome", stdout: "Removed inactive package codex 0.9.0."},
 		"client pin":              {args: "codex 1.0.0", shape: "outcome", stdout: "Pinned codex to 1.0.0."},
 		"client unpin":            {args: "codex", shape: "outcome", stdout: "Unpinned codex."},
@@ -64,7 +64,7 @@ func TestEveryCommandOutputContract(t *testing.T) {
 		"client npm-upgrade":      {shape: "silent", code: 10},
 		"client __refresh-notice": {args: "gemini", shape: "silent"},
 		"config":                  {shape: "special", stdout: "config"},
-		"config list":             {shape: "table", stdout: "https://relay.example/v1/[redacted]/models"},
+		"config list":             {shape: "grouped", stdout: "https://relay.example/v1/[redacted]/models"},
 		"config status":           {shape: "table", stdout: "work"},
 		"config use":              {args: "codex other", shape: "outcome", stdout: "Switched to other.", stderr: "Restart Codex"},
 		"config show":             {args: "codex work", shape: "record", stdout: "https://relay.example/v1/[redacted]/models"},
@@ -75,7 +75,7 @@ func TestEveryCommandOutputContract(t *testing.T) {
 		"config remove":           {args: "codex other", shape: "outcome", stdout: "Removed codex/other."},
 		"config diff":             {args: "codex", shape: "diff", stdout: "https://relay.example/v1/[redacted]/models"},
 		"config save":             {args: "codex --to config --yes", shape: "outcome", stdout: "Saved codex/work."},
-		"config discard":          {args: "codex --yes", shape: "outcome", stdout: "Discarded changes to codex/work.", stderr: "backed up:"},
+		"config discard":          {args: "codex --yes", shape: "outcome", stdout: "Discarded changes to codex/work.", stderr: "acm: note: backed up to"},
 		"config backups":          {shape: "table", stdout: "removed"},
 		"config field":            {shape: "special", stdout: "field"},
 		"config field list":       {args: "codex", shape: "table", stdout: "config.toml"},
@@ -167,6 +167,19 @@ func checkTextOutput(t *testing.T, shape, out string) {
 	t.Helper()
 	lines := strings.Split(strings.TrimSuffix(out, "\n"), "\n")
 	switch shape {
+	case "grouped":
+		for _, section := range strings.Split(strings.TrimSuffix(out, "\n"), "\n\n") {
+			heading, configs, _ := strings.Cut(section, "\n")
+			client, _, _ := strings.Cut(heading, "  ")
+			if !core.KnownSwitchClient(client) {
+				t.Fatalf("invalid client heading %q", heading)
+			}
+			for _, line := range strings.Split(configs, "\n") {
+				if line != "" && !strings.HasPrefix(line, "  -> ") && !strings.HasPrefix(line, "     ") {
+					t.Fatalf("config row is not indented: %q", line)
+				}
+			}
+		}
 	case "table", "record":
 		if shape == "record" && len(lines) == 1 && strings.Contains(lines[0], ": ") {
 			return
@@ -195,7 +208,7 @@ func checkTextOutput(t *testing.T, shape, out string) {
 			t.Fatalf("unexpected stdout %q", out)
 		}
 	case "diff":
-		if !strings.Contains(out, "current config changes:\n") || !strings.Contains(out, "base changes:\n") {
+		if !strings.Contains(out, "Current config changes:\n") || !strings.Contains(out, "Base changes:\n") {
 			t.Fatalf("unexpected diff shape %q", out)
 		}
 	}
@@ -242,6 +255,7 @@ func outputContractHome(t *testing.T, path, input string, stdout io.Writer) (str
 		Home: home, Env: []string{}, IsTerminal: func() bool { return false }, Stdin: strings.NewReader(input),
 		ShellAliases: func([]string) (map[string]string, error) { return nil, nil },
 		Client: core.ClientRuntime{
+			Probe:  fixtureVersionProbe,
 			Latest: func(string) (string, error) { return "2.0.0", nil },
 			Fetch:  writeFixtureClient,
 			Run: func(path string, args []string) error {
@@ -371,15 +385,17 @@ func TestR21ReadmeRollbackWithBrokenLiveExecutable(t *testing.T) {
 		}
 		return start + script
 	}
-	helpers, rollback := block("acm_with_install_lock()"), block("requested=0.1.0\nrollback_acm()")
-	rollback = strings.Replace(rollback, "requested=0.1.0\n", "requested=0.1.0-pre.7\n", 1)
+	helpers, rollback := block("acm_with_install_lock()"), block("requested=0.1.0\nprepare_legacy_selector()")
 	for _, test := range []struct {
 		name                     string
 		override, flock, prepare bool
+		early, offline           bool
 	}{
 		{name: "default backup", flock: true},
 		{name: "preset candidate without acm.old", override: true, prepare: true},
-		{name: "legacy candidate without flock", override: true},
+		{name: "legacy candidate with shared lock", override: true, flock: true, early: true},
+		{name: "legacy candidate without flock stops", override: true, early: true},
+		{name: "legacy candidate with explicit offline choice", override: true, early: true, offline: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			home := t.TempDir()
@@ -397,14 +413,23 @@ func TestR21ReadmeRollbackWithBrokenLiveExecutable(t *testing.T) {
 				candidate = filepath.Join(home, "saved")
 			}
 			prepare := "exit 2"
+			lock := "exit 2"
 			if test.prepare {
 				prepare = `printf prepared > "$HOME/prepared"`
+				lock = `printf 'locked\n'`
+			}
+			requested := "0.1.0-pre.7"
+			launchCheck := ""
+			if test.early {
+				requested = "0.1.0-pre.6"
+				launchCheck = `case "$selected" in *~*) exit 77 ;; esac;`
 			}
 			mustWriteFile(t, candidate, `#!/bin/sh
 case "$1" in
-  version) printf 'acm 0.1.0-pre.7\n' ;;
+  version) printf 'acm `+requested+`\n' ;;
+  __install-lock) `+lock+` ;;
   __prepare-rollback) `+prepare+` ;;
-  launch) dir="$HOME/.acm/clients/codex"; exec "$dir/$(readlink "$dir/current")/codex" ;;
+  launch) dir="$HOME/.acm/clients/codex"; selected=$(readlink "$dir/current"); `+launchCheck+` exec "$dir/$selected/codex" ;;
   *) exit 2 ;;
 esac
 `, 0o755)
@@ -412,15 +437,25 @@ esac
 			if test.override {
 				env = append(env, "candidate="+candidate)
 			}
+			if test.offline {
+				env = append(env, "ACM_ALLOW_LEGACY_UNLOCKED=1")
+			}
 			var noFlock string
 			if !test.flock {
 				noFlock = `command() { if [ "$*" = "-v flock" ]; then return 1; fi; builtin command "$@"; }` + "\n"
 			}
-			command := exec.Command("/bin/bash", "-c", "set -e\n"+noFlock+helpers+"\n"+rollback+"\n\"$ACM_INSTALL_DIR/acm\" launch\n")
+			script := strings.Replace(rollback, "requested=0.1.0\n", "requested="+requested+"\n", 1)
+			command := exec.Command("/bin/bash", "-c", "set -e\n"+noFlock+helpers+"\n"+script+"\n\"$ACM_INSTALL_DIR/acm\" launch\n")
 			command.Env = env
 			out, err := command.CombinedOutput()
-			if err != nil || !strings.Contains(string(out), "acm 0.1.0-pre.7\nfixture launch\n") ||
-				strings.Contains(string(out), "Warning: kept the existing") == test.prepare {
+			if test.early && !test.flock && !test.offline {
+				if err == nil || !strings.Contains(string(out), "ACM_ALLOW_LEGACY_UNLOCKED=1") ||
+					string(mustReadCLI(t, live)) != "#!/bin/sh\nexit 99\n" {
+					t.Fatalf("README unlocked refusal = %q, %v", out, err)
+				}
+				return
+			}
+			if err != nil || !strings.Contains(string(out), "acm "+requested+"\nfixture launch\n") {
 				t.Fatalf("README rollback = %q, %v", out, err)
 			}
 			if test.prepare {

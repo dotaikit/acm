@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"sort"
@@ -537,7 +538,7 @@ func stackSwitch(home string, spec switchClientSpec, config SwitchConfig) (strin
 		if err := repairSwitchCredentialModes(spec, filepath.Join(home, spec.liveDir)); err != nil {
 			return "", err
 		}
-		return "Already on " + config.Name + ".", nil
+		return "Already on " + config.Name + "." + linkedCredentialWarnings(spec, filepath.Join(home, spec.liveDir)), nil
 	}
 	if state.Name != "" {
 		current, ok := findSwitchConfig(home, spec, state.Name)
@@ -806,7 +807,23 @@ func stackPush(home string, spec switchClientSpec, config SwitchConfig, state st
 	if err := removeStackJournal(home, spec.id); err != nil {
 		return "", pendingStackRecovery(spec.id, err)
 	}
-	return noteBackup(switchedLine(spec, config), backup), nil
+	return noteBackup(switchedLine(spec, config), backup) + linkedCredentialWarnings(spec, liveDir), nil
+}
+
+func linkedCredentialWarnings(spec switchClientSpec, liveDir string) string {
+	var warnings strings.Builder
+	for _, file := range spec.files {
+		path := filepath.Join(liveDir, file)
+		info, err := os.Lstat(path)
+		if err != nil || !clientCredentialFile(path) || info.Mode()&os.ModeSymlink == 0 {
+			continue
+		}
+		target, err := os.Stat(path)
+		if err != nil || !target.Mode().IsRegular() || target.Mode().Perm() != 0o600 {
+			fmt.Fprintf(&warnings, "\nWarning: linked credential file %q needs a regular target with mode 0600.", path)
+		}
+	}
+	return warnings.String()
 }
 
 func stackFileValuesMatch(live map[string]string, file string, writes map[string]string) bool {
@@ -1981,38 +1998,71 @@ func hashConfigDir(dir string) (string, error) {
 	return hex.EncodeToString(hash.Sum(nil)), nil
 }
 
-func stackSave(home string, spec switchClientSpec, config SwitchConfig, saveConfig, saveBase bool) error {
+func stackSave(home string, spec switchClientSpec, config SwitchConfig, saveConfig, saveBase bool) (string, error) {
 	state, err := requireAppliedStack(home, spec.id, config.Name)
 	if err != nil {
-		return err
+		return "", err
 	}
 	configChanges, baseChanges, err := stackPending(home, spec, state, config)
 	if err != nil {
-		return err
+		return "", err
 	}
-	if saveConfig {
+	toConfig := saveConfig && len(configChanges) != 0
+	toBase := saveBase && len(baseChanges) != 0
+	if !toConfig && !toBase {
+		return NoSaveResult(len(configChanges), len(baseChanges)), nil
+	}
+	if toConfig {
 		for _, change := range configChanges {
 			if _, covered := state.Covered[change.id()]; covered && change.To == deletedAccountKey {
 				// Dropping a field from the config puts the base back live.
 				if err := refuseGrokRunning(home, spec); err != nil {
-					return err
+					return "", err
 				}
 				break
 			}
 		}
 		if err := stackCommitConfig(home, spec, config, state, configChanges); err != nil {
-			return err
+			return "", err
 		}
 		for _, change := range configChanges {
 			state.Extra = removeStackFieldID(state.Extra, change.id())
 		}
 	}
-	if saveBase {
+	if toBase {
 		for _, change := range baseChanges {
 			state.Seen[change.id()] = change.To
 		}
 	}
-	return saveStackState(home, spec.id, state)
+	if err := saveStackState(home, spec.id, state); err != nil {
+		return "", err
+	}
+	account := spec.id + "/" + config.Name
+	switch {
+	case toConfig && toBase:
+		return "Saved " + account + " and the base.", nil
+	case toConfig && len(baseChanges) != 0:
+		return "Saved " + account + ". Base changes are pending. Use --to base.", nil
+	case toConfig:
+		return "Saved " + account + ".", nil
+	case len(configChanges) != 0:
+		return "Saved the base. Config changes are pending. Use --to config.", nil
+	default:
+		return "Saved the base.", nil
+	}
+}
+
+// NoSaveResult describes which destination still holds the changes visible
+// in a save preview whose selected destination is empty.
+func NoSaveResult(configChanges, baseChanges int) string {
+	switch {
+	case configChanges != 0:
+		return "Nothing to save to the base. Config changes are pending. Use --to config."
+	case baseChanges != 0:
+		return "Nothing to save to the config. Base changes are pending. Use --to base."
+	default:
+		return "Nothing to save."
+	}
 }
 
 func stackSaveWarnings(spec switchClientSpec, config SwitchConfig, changes []accountChange) ([]string, error) {

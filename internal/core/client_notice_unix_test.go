@@ -107,7 +107,7 @@ func TestClientPromptReportsNewerVersionWithoutInstalling(t *testing.T) {
 
 func installNoticeClient(t *testing.T, home string) {
 	t.Helper()
-	if _, err := InstallManagedClient(home, "codex", "0.1.0", ClientRuntime{
+	if _, err := InstallManagedClient(home, "codex", "0.1.0", ClientRuntime{Probe: fixtureVersionProbe,
 		Fetch: func(id, version, dest string) error {
 			return os.WriteFile(filepath.Join(dest, id), []byte(version), 0o755)
 		},

@@ -324,7 +324,8 @@ func (change accountChange) tableRows() []changeRow {
 		if !hasAfter {
 			after = "(none)"
 		}
-		before, after = redactAccountValue(key, before), redactAccountValue(key, after)
+		before = accountDisplayValue(change.File, key, before)
+		after = accountDisplayValue(change.File, key, after)
 		if change.Untracked {
 			rows = append(rows, changeRow{label, after, change.File, change.Key + "." + key})
 			continue
@@ -366,7 +367,7 @@ func (change accountChange) displayValue(raw string) string {
 		values := tomlTableValues(raw)
 		parts := make([]string, 0, len(values))
 		for _, key := range sortedKeys(values) {
-			value := redactAccountValue(key, values[key])
+			value := accountDisplayValue(change.File, key, values[key])
 			if secretAccountKey(key) {
 				value = "set"
 			}
@@ -389,16 +390,30 @@ func accountDisplayValue(file, key, raw string) string {
 	value := raw
 	switch file {
 	case "config.toml":
-		value = tomlScalarValue(raw)
+		_, assignment, ok := cutTomlAssignment(raw)
+		if !ok {
+			return "[redacted]"
+		}
+		tree, err := decodeTomlTree([]byte("value = " + assignment))
+		if err != nil {
+			return "[redacted]"
+		}
+		switch decoded := tree["value"].(type) {
+		case map[string]any, []any:
+			// Inline TOML can hold arbitrary headers and credential fields.
+			return "[redacted]"
+		case string:
+			value = decoded
+		default:
+			value = tomlScalarValue(raw)
+		}
 	case ".env":
 		if _, text, ok := envAssignment(raw); ok {
 			value = unquoteDisplay(text)
 		}
 	default:
 		var decoded any
-		decoder := json.NewDecoder(strings.NewReader(raw))
-		decoder.UseNumber()
-		if decoder.Decode(&decoded) == nil {
+		if decodeJSONNumbers([]byte(raw), &decoded) == nil {
 			switch text := decoded.(type) {
 			case string:
 				value = text
@@ -407,6 +422,8 @@ func accountDisplayValue(file, key, raw string) string {
 					return displayAccountValue(string(data))
 				}
 			}
+		} else {
+			return "[redacted]"
 		}
 	}
 	return displayAccountValue(redactAccountValue(key, value))
@@ -443,9 +460,23 @@ func tomlTableValues(raw string) map[string]string {
 			}
 			entry += "\n" + next
 		}
-		values[tomlAssignmentKey(trimmed)] = tomlScalarValue(entry)
+		values[tomlAssignmentKey(trimmed)] = entry
 	}
 	return values
+}
+
+func cutTomlAssignment(raw string) (key, value string, found bool) {
+	line, _, _ := strings.Cut(raw, "\n")
+	key = tomlAssignmentKey(line)
+	// The key parser returns the complete dotted or quoted key.
+	if key != "" {
+		value, found = strings.CutPrefix(strings.TrimSpace(raw), key)
+		if found {
+			value, found = strings.CutPrefix(strings.TrimSpace(value), "=")
+			return key, strings.TrimSpace(value), found
+		}
+	}
+	return strings.Cut(raw, "=")
 }
 
 // tomlScalarValue returns the value side of a TOML assignment without quotes,
@@ -589,9 +620,9 @@ func secretAccountKey(key string) bool {
 
 func formatAccountSections(tracked, untracked []accountChange, stateSummary string) string {
 	var b strings.Builder
-	b.WriteString("current config changes:\n")
+	b.WriteString("Current config changes:\n")
 	writeAccountChanges(&b, tracked)
-	b.WriteString("base changes:\n")
+	b.WriteString("Base changes:\n")
 	if len(untracked) > 0 || stateSummary == "" {
 		writeAccountChanges(&b, untracked)
 	}

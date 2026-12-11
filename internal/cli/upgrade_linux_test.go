@@ -9,6 +9,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"encoding/pem"
 	"fmt"
 	"io"
 	"net/http"
@@ -70,7 +71,7 @@ func TestUpgradeReplacedProcess(t *testing.T) {
 		t.Fatal(err)
 	}
 	queried := make(chan struct{}, 1)
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		queried <- struct{}{}
 		http.Error(w, "unexpected query", http.StatusBadRequest)
 	}))
@@ -350,7 +351,7 @@ func TestUpgradeQueryExitWithBlockedStderr(t *testing.T) {
 		t.Run(fmt.Sprintf("blocked=%t", blocked), func(t *testing.T) {
 			t.Parallel()
 			cancelled := make(chan struct{})
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.URL.Query().Get("page") == "1" {
 					_ = json.NewEncoder(w).Encode(make([]struct{}, 100))
 					return
@@ -362,10 +363,12 @@ func TestUpgradeQueryExitWithBlockedStderr(t *testing.T) {
 			home := t.TempDir()
 			path := filepath.Join(home, "acm")
 			mustWriteFile(t, path, fixtureOldExecutable, 0o755)
+			trust := filepath.Join(home, "fixture.pem")
+			mustWriteFile(t, trust, string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw})), 0o600)
 			ctx, cancel := context.WithTimeout(context.Background(), 11*time.Second)
 			defer cancel()
 			command := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestUpgradeQueryProcess$", "--", home, server.URL)
-			command.Env = []string{"HOME=" + home, "GORACE=atexit_sleep_ms=0"}
+			command.Env = []string{"HOME=" + home, "GORACE=atexit_sleep_ms=0", "SSL_CERT_FILE=" + trust}
 			var stderr bytes.Buffer
 			command.Stderr = &stderr
 			if blocked {
@@ -393,7 +396,7 @@ func TestUpgradeQueryExitWithBlockedStderr(t *testing.T) {
 				t.Fatalf("query exit after %s: %v", elapsed, err)
 			}
 			if !blocked {
-				const want = "acm: error: release query failed: fetch releases: request timed out (query deadline exceeded (10s)). " +
+				const want = "acm: error: release query failed: fetch releases: request timed out for 127.0.0.1 (query deadline exceeded (10s)). " +
 					"Current version kept. Check the network connection, then retry 'acm upgrade --check --pre'.\n"
 				if !strings.HasSuffix(stderr.String(), want) {
 					t.Fatalf("stderr = %q", stderr.String())

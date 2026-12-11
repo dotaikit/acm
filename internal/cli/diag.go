@@ -67,6 +67,7 @@ func networkFailed(text string) bool {
 		"i/o timeout",
 		"connection refused",
 		"context deadline exceeded",
+		"Client.Timeout exceeded",
 		"Temporary failure in name resolution",
 	} {
 		if strings.Contains(text, part) {

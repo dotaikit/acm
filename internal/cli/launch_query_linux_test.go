@@ -24,7 +24,7 @@ func TestClientRunStartsOnSilentPty(t *testing.T) {
 	go discardPTY(master)
 	home := t.TempDir()
 	marker := filepath.Join(home, "started")
-	runtime := core.ClientRuntime{Fetch: func(id, _, dest string) error {
+	runtime := core.ClientRuntime{Probe: fixtureVersionProbe, Fetch: func(id, _, dest string) error {
 		script := "#!/bin/sh\nprintf started > " + strconv.Quote(marker) + "\n"
 		return os.WriteFile(filepath.Join(dest, id), []byte(script), 0o755)
 	}}

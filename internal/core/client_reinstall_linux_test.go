@@ -14,7 +14,7 @@ func TestActiveReinstallSurvivesProcessExit(t *testing.T) {
 	const id = "gemini"
 	const version = "1.2.3"
 	fetch := func(body string) ClientRuntime {
-		return ClientRuntime{Fetch: func(id, _ string, dest string) error {
+		return ClientRuntime{Probe: fixtureVersionProbe, Fetch: func(id, _ string, dest string) error {
 			if err := os.WriteFile(filepath.Join(dest, "payload"), []byte(body+"\n"), 0o600); err != nil {
 				return err
 			}
@@ -88,7 +88,7 @@ func TestActiveReinstallKeepsOnlyOnePreviousCopy(t *testing.T) {
 	fetch := func(id, version, dest string) error {
 		return os.WriteFile(filepath.Join(dest, id), []byte("#!/bin/sh\n"), 0o755)
 	}
-	runtime := ClientRuntime{Fetch: fetch}
+	runtime := ClientRuntime{Probe: fixtureVersionProbe, Fetch: fetch}
 	for _, chosen := range []string{inactive, version} {
 		if _, err := InstallManagedClient(home, id, chosen, runtime); err != nil {
 			t.Fatal(err)

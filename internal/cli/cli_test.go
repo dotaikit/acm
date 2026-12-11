@@ -15,6 +15,8 @@ import (
 	"testing"
 )
 
+func fixtureVersionProbe(_, _, _ string) error { return nil }
+
 func TestRunHelp(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 
@@ -160,6 +162,7 @@ func TestRunUpgradePackageManagedInstallPrintsCommand(t *testing.T) {
 	defer server.Close()
 
 	code := RunWithOptions([]string{"upgrade", "--yes"}, &stdout, &stderr, Options{
+		Home: t.TempDir(),
 		Upgrade: UpgradeOptions{
 			APIBaseURL: server.URL,
 			GOOS:       "linux",
@@ -182,10 +185,10 @@ func TestRunUpgradePackageManagedInstallPrintsCommand(t *testing.T) {
 
 func TestUpgradeChannelFlagDoesNotSave(t *testing.T) {
 	var stdout, stderr bytes.Buffer
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/repos/dotaikit/acm/releases":
-			fmt.Fprint(w, `[{"draft":false,"tag_name":"v0.1.0-pre.4","prerelease":true,"assets":[{"name":"acm_0.1.0-pre.4_linux_amd64.tar.gz","browser_download_url":"https://example.test/acm"},{"name":"checksums.txt","browser_download_url":"https://example.test/checksums.txt"}]}]`)
+			fmt.Fprint(w, `[{"draft":false,"tag_name":"v0.1.0-pre.4","prerelease":true,"assets":[{"name":"acm_0.1.0-pre.4_linux_amd64.tar.gz","browser_download_url":"https://github.com/acm"},{"name":"checksums.txt","browser_download_url":"https://github.com/checksums.txt"}]}]`)
 		case "/repos/dotaikit/acm/releases/latest":
 			http.NotFound(w, r)
 		default:
@@ -253,10 +256,10 @@ func TestRunListShowsSavedSwitchAccounts(t *testing.T) {
 	if strings.Contains(output, "no profiles") {
 		t.Fatal("field stdout")
 	}
-	if !strings.Contains(output, "codex   apikey   unknown\n") || !strings.Contains(output, "Client  Config   Status") {
+	if !strings.Contains(output, "codex  unknown\n     apikey\n     chatgpt\n\n") {
 		t.Fatal("field stdout")
 	}
-	if !strings.Contains(output, "codex   chatgpt\n") || !strings.Contains(output, "gemini           not installed\n") {
+	if !strings.Contains(output, "gemini  not installed\n") {
 		t.Fatal("field stdout")
 	}
 }

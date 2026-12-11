@@ -3,8 +3,11 @@
 package core
 
 import (
+	"bufio"
 	"bytes"
+	"fmt"
 	"os"
+	"os/exec"
 	"strconv"
 	"sync"
 	"syscall"
@@ -28,6 +31,38 @@ func TestMain(m *testing.M) {
 	case "print":
 		_, _ = os.Stdout.WriteString("codex-cli 0.174.0\n")
 		os.Exit(0)
+	case "kill-with-modes":
+		makeRawStdin()
+		_, _ = os.Stdout.WriteString("\x1b[=31u\x1b[?1049h")
+		_ = syscall.Kill(os.Getpid(), syscall.SIGKILL)
+		select {}
+	case "read-line":
+		_, _ = os.Stdout.WriteString("client-ready\n")
+		text, err := bufio.NewReader(os.Stdin).ReadString('\n')
+		if err != nil {
+			os.Exit(4)
+		}
+		fmt.Fprintf(os.Stdout, "received:%x\n", text)
+		os.Exit(0)
+	case "launch-with-replay":
+		char := byte('\n')
+		_, _, errno := syscall.Syscall(syscall.SYS_IOCTL, os.Stdin.Fd(), syscall.TIOCSTI, uintptr(unsafe.Pointer(&char)))
+		switch errno {
+		case 0:
+		case syscall.EIO, syscall.EPERM, syscall.EACCES:
+			os.Exit(77)
+		default:
+			fmt.Fprintln(os.Stderr, errno)
+			os.Exit(5)
+		}
+		if n, err := os.Stdin.Read([]byte{0}); n != 1 || err != nil {
+			os.Exit(5)
+		}
+		code, err := LaunchManagedClient(os.Args[0], nil, append(os.Environ(), "ACM_TTY_HELPER=read-line"))
+		if err != nil {
+			os.Exit(6)
+		}
+		os.Exit(code)
 	default:
 		os.Exit(m.Run())
 	}
@@ -55,7 +90,7 @@ func TestRunAttachedRestoresEchoAndModes(t *testing.T) {
 	if err := setTermios(int(slave.Fd()), cooked); err != nil {
 		t.Fatal(err)
 	}
-	output := readPTY(t, master, scriptTerminal(map[string]string{"kitty": "\x1b[?5u", "alt": "\x1b[?1049;2$y"}))
+	output := readPTY(t, master, func([]byte) []byte { return nil })
 
 	env := append(os.Environ(), "ACM_TTY_HELPER=raw-exit")
 	code, err := runAttached(os.Args[0], nil, env, slave, slave, slave, slave)
@@ -70,7 +105,7 @@ func TestRunAttachedRestoresEchoAndModes(t *testing.T) {
 		t.Fatalf("terminal left raw: lflag=%#x", got.Lflag)
 	}
 	recorded := output()
-	for _, piece := range []string{"\x1b[?25h", "\x1b[=5u"} {
+	for _, piece := range []string{"\x1b[?25h"} {
 		if !bytes.Contains(recorded, []byte(piece)) {
 			t.Fatalf("output missing %q in %q", piece, recorded)
 		}
@@ -84,76 +119,198 @@ func TestRunAttachedRestoresEchoAndModes(t *testing.T) {
 }
 
 func TestRunAttachedKeepsOneLineOutput(t *testing.T) {
-	master, slave := openPTY(t)
-	output := readPTY(t, master, scriptTerminal(map[string]string{"alt": "\x1b[?1049;2$y"}))
-	env := append(os.Environ(), "ACM_TTY_HELPER=print")
-	code, err := runAttached(os.Args[0], nil, env, slave, slave, slave, slave)
-	if err != nil || code != 0 {
-		t.Fatalf("run = %d %v", code, err)
-	}
-	recorded := output()
-	if !bytes.Contains(recorded, []byte("codex-cli 0.174.0")) {
-		t.Fatalf("output = %q", recorded)
-	}
-	if bytes.Contains(recorded, []byte("\x1b[?1049l")) {
-		t.Fatalf("version output followed by alternate-screen exit: %q", recorded)
-	}
-}
-
-func TestRunAttachedConsumesAlternateScreenReply(t *testing.T) {
-	master, slave := openPTY(t)
-	output := readPTY(t, master, scriptTerminal(map[string]string{"alt": "\x1b[?1049;2$y"}))
-	env := append(os.Environ(), "ACM_TTY_HELPER=print")
-	code, err := runAttached(os.Args[0], nil, env, slave, slave, slave, slave)
-	if err != nil || code != 0 {
-		t.Fatalf("run = %d %v", code, err)
-	}
-	recorded := output()
-	if bytes.Contains(recorded, []byte("\x1b[?1049l")) {
-		t.Fatalf("left alternate screen while it was off: %q", recorded)
-	}
-	side, err := os.OpenFile("/dev/fd/"+strconv.Itoa(int(slave.Fd())), os.O_RDWR|syscall.O_NONBLOCK, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer side.Close()
-	buf := make([]byte, 128)
-	n, _ := syscall.Read(int(side.Fd()), buf)
-	if n > 0 && bytes.Contains(buf[:n], []byte("1049")) {
-		t.Fatalf("mode reply left in the input: %q", buf[:n])
-	}
-}
-
-func TestRunAttachedLeavesAlternateScreenWhenActive(t *testing.T) {
-	master, slave := openPTY(t)
-	output := readPTY(t, master, scriptTerminal(map[string]string{"alt": "\x1b[?1049;1$y"}))
-	env := append(os.Environ(), "ACM_TTY_HELPER=exit", "ACM_TTY_CODE=0")
-	code, err := runAttached(os.Args[0], nil, env, slave, slave, slave, slave)
-	if err != nil || code != 0 {
-		t.Fatalf("run = %d %v", code, err)
-	}
-	recorded := output()
-	if !bytes.Contains(recorded, []byte("\x1b[?1049l")) {
-		t.Fatalf("active alternate screen was not left: %q", recorded)
-	}
-}
-
-func scriptTerminal(replies map[string]string) func([]byte) []byte {
-	answered := map[string]bool{}
-	return func(buf []byte) []byte {
-		if !answered["kitty"] && bytes.Contains(buf, []byte("\x1b[?u")) {
-			answered["kitty"] = true
-			if replies["kitty"] != "" {
-				return []byte(replies["kitty"])
+	for _, fixture := range []struct {
+		name      string
+		kitty     string
+		alternate string
+	}{
+		{name: "DA1 only"},
+		{name: "mode replies and DA1", kitty: "\x1b[?0u", alternate: "\x1b[?1049;2$y"},
+	} {
+		t.Run(fixture.name, func(t *testing.T) {
+			master, slave := openPTY(t)
+			snapshot := snapTTY(t, int(slave.Fd()))
+			requests := 0
+			output := readPTY(t, master, func(transcript []byte) []byte {
+				count := bytes.Count(transcript, []byte(primaryDeviceAttributesQuery))
+				if count <= requests {
+					return nil
+				}
+				requests = count
+				if count == 1 {
+					return []byte(fixture.kitty + "\x1b[?1;2c")
+				}
+				return []byte(fixture.alternate + "\x1b[?1;2c")
+			})
+			env := append(os.Environ(), "ACM_TTY_HELPER=print", "GORACE=atexit_sleep_ms=0")
+			var code int
+			var err error
+			withinBudget(t, terminalQueryBudget, func() { master.Close() }, func() {
+				code, err = runAttached(os.Args[0], nil, env, slave, slave, slave, slave)
+			})
+			if err != nil || code != 0 {
+				t.Fatalf("run = %d %v", code, err)
 			}
-		}
-		if !answered["alt"] && bytes.Contains(buf, []byte("\x1b[?1049$p")) {
-			answered["alt"] = true
-			if replies["alt"] != "" {
-				return []byte(replies["alt"])
+			recorded := output()
+			startup := bytes.Index(recorded, []byte("\x1b[?u\x1b[c"))
+			version := bytes.Index(recorded, []byte("codex-cli 0.174.0"))
+			handback := bytes.Index(recorded, []byte("\x1b[?1049$p\x1b[c"))
+			if startup < 0 || version <= startup || handback <= version {
+				t.Fatalf("expected startup query, version, and handback query in order: %q", recorded)
 			}
+			if count := bytes.Count(recorded, []byte(primaryDeviceAttributesQuery)); count != 2 {
+				t.Fatalf("DA1 query count = %d in %q", count, recorded)
+			}
+			if bytes.Contains(recorded, []byte("\x1b[?1049l")) {
+				t.Fatalf("version output followed by alternate-screen exit: %q", recorded)
+			}
+			snapshot.matches(t, int(slave.Fd()))
+		})
+	}
+}
+
+func TestRunAttachedRestoresObservedModesAfterKill(t *testing.T) {
+	master, slave := openPTY(t)
+	snapshot := snapTTY(t, int(slave.Fd()))
+	da := 0
+	output := readPTY(t, master, func(transcript []byte) []byte {
+		if count := bytes.Count(transcript, []byte(primaryDeviceAttributesQuery)); count > da {
+			da = count
+			if count == 1 {
+				return []byte("\x1b[?5u\x1b[?1;2c")
+			}
+			return []byte("\x1b[?1049;1$y\x1b[?1;2c")
 		}
 		return nil
+	})
+	env := append(os.Environ(), "ACM_TTY_HELPER=kill-with-modes")
+	code, err := runAttached(os.Args[0], nil, env, slave, slave, slave, slave)
+	if err != nil || code != 128+int(syscall.SIGKILL) {
+		t.Fatalf("launch = %d, %v", code, err)
+	}
+	transcript := output()
+	for _, sequence := range []string{"\x1b[?u\x1b[c", "\x1b[?1049$p\x1b[c", "\x1b[?1049l", "\x1b[=5u"} {
+		if !bytes.Contains(transcript, []byte(sequence)) {
+			t.Errorf("missing %q in %q", sequence, transcript)
+		}
+	}
+	if bytes.Contains(transcript, []byte("\x1b[<")) {
+		t.Fatalf("kitty stack was popped in %q", transcript)
+	}
+	snapshot.matches(t, int(slave.Fd()))
+}
+
+func TestTerminalQueryDA1AndDeadline(t *testing.T) {
+	for _, fixture := range []struct {
+		name, reply, expected string
+		limit                 time.Duration
+	}{
+		{"DA1 only", "\x1b[?1;2c", "", terminalQueryBudget - 5*time.Millisecond},
+		{"mode and DA1", "\x1b[?5u\x1b[?1;2c", "5", terminalQueryBudget - 5*time.Millisecond},
+		{"missing DA1", "\x1b[?5u", "5", terminalQueryBudget + 75*time.Millisecond},
+		{"silent", "", "", terminalQueryBudget + 75*time.Millisecond},
+	} {
+		t.Run(fixture.name, func(t *testing.T) {
+			master, slave := openPTY(t)
+			snapshot := snapTTY(t, int(slave.Fd()))
+			dup, err := syscall.Dup(int(slave.Fd()))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer syscall.Close(dup)
+			answered := false
+			readPTY(t, master, func(transcript []byte) []byte {
+				if !answered && bytes.Contains(transcript, []byte("\x1b[?u\x1b[c")) {
+					answered = true
+					return []byte(fixture.reply)
+				}
+				return nil
+			})
+			var value string
+			elapsed := withinBudget(t, fixture.limit, func() { master.Close() }, func() {
+				value = queryTerminal(dup, "\x1b[?u", kittyFlagsReply)
+			})
+			if value != fixture.expected || fixture.limit > terminalQueryBudget && elapsed < terminalQueryBudget {
+				t.Fatalf("query = %q in %v, want %q", value, elapsed, fixture.expected)
+			}
+			snapshot.matches(t, int(slave.Fd()))
+		})
+	}
+}
+
+func TestTerminalReinsertsKeystrokesOnControllingPTY(t *testing.T) {
+	master, slave := openPTY(t)
+	answers := 0
+	const line = "before after\n"
+	output := readPTY(t, master, func(transcript []byte) []byte {
+		count := bytes.Count(transcript, []byte(primaryDeviceAttributesQuery))
+		if count > answers {
+			answers = count
+			if count == 1 {
+				return []byte("before \x1b[?5u\x1b[?1;2cafter\n")
+			}
+			return []byte("\x1b[?1;2c")
+		}
+		return nil
+	})
+	command := exec.Command(os.Args[0])
+	command.Stdin, command.Stdout, command.Stderr = slave, slave, slave
+	command.Env = append(os.Environ(), "ACM_TTY_HELPER=launch-with-replay", "GORACE=atexit_sleep_ms=0")
+	command.SysProcAttr = &syscall.SysProcAttr{Setsid: true, Setctty: true}
+	if err := command.Start(); err != nil {
+		t.Fatal(err)
+	}
+	var err error
+	withinBudget(t, time.Second, func() { _ = syscall.Kill(-command.Process.Pid, syscall.SIGKILL) }, func() {
+		err = command.Wait()
+	})
+	if exit, ok := err.(*exec.ExitError); ok && exit.ExitCode() == 77 {
+		t.Skip("TIOCSTI is restricted on this controlling PTY")
+	}
+	transcript := output()
+	if err != nil || !bytes.Contains(transcript, []byte(fmt.Sprintf("received:%x", line))) {
+		t.Fatalf("tty client = %v, output = %q", err, transcript)
+	}
+}
+
+func TestTerminalQueryReplaysOnlyKeystrokes(t *testing.T) {
+	master, slave := openPTY(t)
+	fd := int(slave.Fd())
+	snapshot := snapTTY(t, fd)
+	answered := false
+	readPTY(t, master, func(transcript []byte) []byte {
+		if !answered && bytes.Contains(transcript, []byte("\x1b[?u\x1b[c")) {
+			answered = true
+			_, _ = master.WriteString("before \x1b[?")
+			time.Sleep(5 * time.Millisecond)
+			_, _ = master.WriteString("5u\x1b[D middle \x1b[?1;")
+			time.Sleep(5 * time.Millisecond)
+			return []byte("2cafter")
+		}
+		return nil
+	})
+	var replay []byte
+	flags := queryTerminalWithReinsert(fd, "\x1b[?u", kittyFlagsReply, func(fd int, input []byte) {
+		snapshot.matches(t, fd)
+		replay = append(replay, input...)
+		// Writing at the PTY master exercises the same cooked input queue
+		// even when this environment denies TIOCSTI on the slave.
+		if _, err := master.Write(append(input, '\n')); err != nil {
+			t.Fatal(err)
+		}
+	})
+	const typed = "before \x1b[D middle after"
+	if flags != "5" || string(replay) != typed {
+		t.Fatalf("flags = %q, replay = %q", flags, replay)
+	}
+	snapshot.matches(t, fd)
+	var line string
+	var err error
+	withinBudget(t, time.Second, func() { master.Close() }, func() {
+		line, err = bufio.NewReader(slave).ReadString('\n')
+	})
+	if err != nil || line != typed+"\n" {
+		t.Fatalf("input received by foreground tty = %q, %v", line, err)
 	}
 }
 
@@ -281,178 +438,6 @@ const queryReturnMargin = 200 * time.Millisecond
 // the read descriptor is a duplicate, so it shares the caller's file
 // description and O_NONBLOCK does not create a private nonblocking mode.
 // The pre.8 read on that descriptor stays blocked for the whole budget.
-// The fixed query returns within the budget plus a small margin, blocking
-// or not, and leaves the caller's termios, flags, and description in place.
-func TestQueryTerminalSharedDescriptorBudget(t *testing.T) {
-	provePre8SharedReadExceedsBudget(t)
-	for _, nonblocking := range []bool{false, true} {
-		name := "blocking"
-		if nonblocking {
-			name = "nonblocking"
-		}
-		t.Run(name, func(t *testing.T) {
-			master, slave := openPTY(t)
-			fd := int(slave.Fd())
-			shared := duplicateSharingDescription(t, fd)
-			defer syscall.Close(shared)
-			if err := syscall.SetNonblock(shared, nonblocking); err != nil {
-				t.Fatal(err)
-			}
-			if nonblocking == (statusFlags(t, fd)&syscall.O_NONBLOCK == 0) {
-				t.Fatal("duplicate did not share file status flags")
-			}
-			snap := snapTTY(t, fd)
-			var kittyOK, alt bool
-			limit := 2*terminalQueryBudget + queryReturnMargin
-			elapsed := withinBudget(t, limit, func() { master.Close() }, func() {
-				_, kittyOK = queryKitty(shared)
-				alt = alternateScreenActive(shared)
-			})
-			if kittyOK {
-				t.Fatal("silent terminal reported kitty flags")
-			}
-			if alt {
-				t.Fatal("silent terminal reported the alternate screen")
-			}
-			if elapsed > limit {
-				t.Fatalf("silent queries took %s", elapsed)
-			}
-			snap.matches(t, fd)
-		})
-	}
-}
-
-func TestQueryTerminalReadsCompleteKittyReply(t *testing.T) {
-	for _, nonblocking := range []bool{false, true} {
-		name := "blocking"
-		if nonblocking {
-			name = "nonblocking"
-		}
-		t.Run(name, func(t *testing.T) {
-			master, slave := openPTY(t)
-			fd := int(slave.Fd())
-			shared := duplicateSharingDescription(t, fd)
-			defer syscall.Close(shared)
-			if err := syscall.SetNonblock(shared, nonblocking); err != nil {
-				t.Fatal(err)
-			}
-			go writeWhenContains(master, []byte("\x1b[?u"), []byte("\x1b[?5u"))
-			snap := snapTTY(t, fd)
-			var flags int
-			var ok bool
-			limit := terminalQueryBudget + queryReturnMargin
-			elapsed := withinBudget(t, limit, func() { master.Close() }, func() {
-				flags, ok = queryKitty(shared)
-			})
-			if !ok || flags != 5 {
-				t.Fatalf("kitty flags = %d, ok %v, after %s", flags, ok, elapsed)
-			}
-			if queued := queuedInput(t, shared); queued != 0 {
-				t.Fatalf("left %d reply bytes unread", queued)
-			}
-			snap.matches(t, fd)
-		})
-	}
-}
-
-// provePre8SharedReadExceedsBudget runs the pre.8 read: non-canonical mode
-// without VMIN=0, and a blocking read on a duplicate of the caller's
-// descriptor. That is the macOS /dev/fd case, where O_NONBLOCK does not
-// apply. The read is still blocked when the budget ends.
-func provePre8SharedReadExceedsBudget(t *testing.T) {
-	t.Helper()
-	master, slave := openPTY(t)
-	fd := int(slave.Fd())
-	if err := syscall.SetNonblock(fd, false); err != nil {
-		t.Fatal(err)
-	}
-	term, err := getTermios(fd)
-	if err != nil {
-		t.Fatal(err)
-	}
-	raw := *term
-	raw.Lflag &^= syscall.ICANON | syscall.ECHO
-	if raw.Cc[syscall.VMIN] == 0 && raw.Cc[syscall.VTIME] == 0 {
-		t.Fatal("fixture would not block in non-canonical mode")
-	}
-	entered := make(chan struct{})
-	done := make(chan struct{})
-	go func() {
-		pre8SharedRead(fd, entered)
-		close(done)
-	}()
-	select {
-	case <-entered:
-	case <-time.After(time.Second):
-		t.Fatal("pre.8 shared read did not start")
-	}
-	select {
-	case <-done:
-		t.Fatal("pre.8 shared read returned inside the budget")
-	case <-time.After(terminalQueryBudget):
-	}
-	if _, err := master.Write(bytes.Repeat([]byte{1}, 64)); err != nil {
-		t.Fatal(err)
-	}
-	select {
-	case <-done:
-	case <-time.After(time.Second):
-		t.Fatal("pre.8 shared read stayed blocked after input arrived")
-	}
-}
-
-// pre8SharedRead is the pre.8 query read on a descriptor that shares the
-// caller's file description. It does not set VMIN or O_NONBLOCK. entered is
-// closed once that read is about to block.
-func pre8SharedRead(fd int, entered chan struct{}) {
-	saved, err := getTermios(fd)
-	if err != nil {
-		return
-	}
-	temp := *saved
-	temp.Lflag &^= syscall.ICANON | syscall.ECHO
-	if err := setTermios(fd, &temp); err != nil {
-		return
-	}
-	defer setTermios(fd, saved)
-	side, err := syscall.Dup(fd)
-	if err != nil {
-		return
-	}
-	defer syscall.Close(side)
-	_ = syscall.SetNonblock(side, false)
-	close(entered)
-	buf := make([]byte, 8)
-	_, _ = syscall.Read(side, buf)
-}
-
-func duplicateSharingDescription(t *testing.T, fd int) int {
-	t.Helper()
-	shared, err := syscall.Dup(fd)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return shared
-}
-
-func writeWhenContains(master *os.File, needle, reply []byte) {
-	buf := make([]byte, 256)
-	var pending []byte
-	for {
-		n, err := master.Read(buf)
-		if n > 0 {
-			pending = append(pending, buf[:n]...)
-			if bytes.Contains(pending, needle) {
-				_, _ = master.Write(reply)
-				return
-			}
-		}
-		if err != nil {
-			return
-		}
-	}
-}
-
 type ttySnap struct {
 	term  syscall.Termios
 	flags int
@@ -493,16 +478,6 @@ func statusFlags(t *testing.T, fd int) int {
 		t.Fatal(err)
 	}
 	return flags
-}
-
-func queuedInput(t *testing.T, fd int) int {
-	t.Helper()
-	var n int
-	_, _, errno := syscall.Syscall(syscall.SYS_IOCTL, uintptr(fd), syscall.TIOCINQ, uintptr(unsafe.Pointer(&n)))
-	if errno != 0 {
-		t.Fatal(errno)
-	}
-	return n
 }
 
 func withinBudget(t *testing.T, limit time.Duration, cancel func(), fn func()) time.Duration {

@@ -1,6 +1,7 @@
 package core
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"os"
@@ -75,7 +76,7 @@ func TestR21FirstSwitchSyncsJournalAncestors(t *testing.T) {
 
 func TestR21InterruptedWrapperRefresh(t *testing.T) {
 	home := t.TempDir()
-	runtime := ClientRuntime{Fetch: func(id, _ string, dir string) error {
+	runtime := ClientRuntime{Probe: fixtureVersionProbe, Fetch: func(id, _ string, dir string) error {
 		return os.WriteFile(filepath.Join(dir, id), []byte("#!/bin/sh\nprintf 'fixture launch\\n'\n"), 0o755)
 	}}
 	for _, spec := range managedClientSpecs() {
@@ -223,11 +224,11 @@ func TestR21LaunchWithStoppedTerminalOutput(t *testing.T) {
 	if _, _, errno := syscall.Syscall(syscall.SYS_IOCTL, uintptr(fd), tcxonc, tcooff); errno != 0 {
 		t.Fatal(errno)
 	}
-	limit := 2*terminalQueryBudget + queryReturnMargin
+	limit := 360 * time.Millisecond
 	var code int
 	var err error
 	withinBudget(t, limit, func() { _ = master.Close() }, func() {
-		env := append(os.Environ(), "ACM_TTY_HELPER=exit", "ACM_TTY_CODE=5")
+		env := append(os.Environ(), "ACM_TTY_HELPER=exit", "ACM_TTY_CODE=5", "GORACE=atexit_sleep_ms=0")
 		code, err = runAttached(os.Args[0], nil, env, slave, slave, slave, slave)
 	})
 	if code != 5 || err != nil {
@@ -242,15 +243,20 @@ func TestR21QueryLeavesPendingInput(t *testing.T) {
 			master, slave := openPTY(t)
 			fd := int(slave.Fd())
 			snap := snapTTY(t, fd)
+			output := readPTY(t, master, func([]byte) []byte { return nil })
 			if _, err := master.WriteString(typed); err != nil {
 				t.Fatal(err)
 			}
 			// Wait for the PTY worker to enqueue the injected keystrokes.
 			time.Sleep(10 * time.Millisecond)
-			if _, ok := queryKitty(fd); ok {
-				t.Fatal("pending input was taken for a terminal reply")
+			env := append(os.Environ(), "ACM_TTY_HELPER=exit")
+			if code, err := runAttached(os.Args[0], nil, env, slave, slave, slave, slave); code != 0 || err != nil {
+				t.Fatalf("launch = %d, %v", code, err)
 			}
 			snap.matches(t, fd)
+			if transcript := output(); bytes.Contains(transcript, []byte(primaryDeviceAttributesQuery)) {
+				t.Fatalf("queried the tty with pending input: %q", transcript)
+			}
 			if !strings.HasSuffix(typed, "\n") {
 				if _, err := master.WriteString("\n"); err != nil {
 					t.Fatal(err)
@@ -294,6 +300,7 @@ func TestR21NodeRequirementPreservesSelection(t *testing.T) {
 	setNode("v22.1.0")
 	pkg, _ := npmPackage("gemini")
 	runtime := ClientRuntime{
+		Probe: fixtureVersionProbe,
 		LookPath: func(name string) (string, error) {
 			if name != "node" {
 				return "", os.ErrNotExist
@@ -338,7 +345,7 @@ func TestR21SyncsNewPackageBeforeActivating(t *testing.T) {
 		t.Skip("the package needs an unreadable file for this fault test")
 	}
 	home := t.TempDir()
-	runtime := ClientRuntime{Fetch: func(id, version, dir string) error {
+	runtime := ClientRuntime{Probe: fixtureVersionProbe, Fetch: func(id, version, dir string) error {
 		if err := os.WriteFile(filepath.Join(dir, id), []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
 			return err
 		}

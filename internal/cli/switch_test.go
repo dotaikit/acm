@@ -89,7 +89,7 @@ func TestSwitchCodexCopiesFilesAndWritesMode(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("exit = %d, stderr = %q", code, stderr.String())
 	}
-	if !strings.HasPrefix(stderr.String(), "backed up: ") || stdout.String() != "Switched to apikey (relay.example).\n" {
+	if !strings.HasPrefix(stderr.String(), "acm: note: backed up to ") || stdout.String() != "Switched to apikey (relay.example).\n" {
 		t.Fatalf("stdout = %q", stdout.String())
 	}
 	if strings.Contains(stdout.String(), "api-auth") {
@@ -113,7 +113,7 @@ func TestSwitchCodexCopiesFilesAndWritesMode(t *testing.T) {
 	stdout.Reset()
 	stderr.Reset()
 	code = RunWithOptions([]string{"config", "use", "codex", "chatgpt"}, &stdout, &stderr, Options{Home: home})
-	if code != 0 || stderr.String() != "Restart Codex if it is running.\n" || stdout.String() != "Switched to chatgpt (ChatGPT account).\n" {
+	if code != 0 || stderr.String() != "acm: hint: Restart Codex if it is running.\n" || stdout.String() != "Switched to chatgpt (ChatGPT account).\n" {
 		t.Fatalf("chatgpt stdout = %q, exit = %d, stderr = %q", stdout.String(), code, stderr.String())
 	}
 }
@@ -160,7 +160,7 @@ func TestSwitchClaudeBackupSymlinkAndInvalidJSON(t *testing.T) {
 	}
 	// The first switch has no record, so the live files are backed up under
 	// ~/.acm, never into the client directory.
-	if !strings.HasPrefix(stderr.String(), "backed up: ") || stdout.String() != "Switched to relay (relay.example).\n" {
+	if !strings.HasPrefix(stderr.String(), "acm: note: backed up to ") || stdout.String() != "Switched to relay (relay.example).\n" {
 		t.Fatalf("stdout = %q, stderr = %q", stdout.String(), stderr.String())
 	}
 	if _, err := os.Stat(filepath.Join(home, ".claude", "backups")); !os.IsNotExist(err) {
@@ -860,7 +860,7 @@ func TestSwitchDiffApplyAndConflictConfirm(t *testing.T) {
 		Stdin:      strings.NewReader("\n"),
 		IsTerminal: func() bool { return true },
 	})
-	if code != 0 || stdout.String() != "" || !strings.Contains(stderr.String(), "codex/apikey has unsaved changes.") || !strings.Contains(stderr.String(), "saved -> live") || !strings.Contains(stderr.String(), "base changes:") || !strings.Contains(stderr.String(), "Save, discard, or cancel? [s/d/C] ") || !strings.HasSuffix(stderr.String(), "Cancelled. Nothing was changed.\n") {
+	if code != 0 || stdout.String() != "" || !strings.Contains(stderr.String(), "codex/apikey has unsaved changes.") || !strings.Contains(stderr.String(), "saved -> live") || !strings.Contains(stderr.String(), "Base changes:") || !strings.Contains(stderr.String(), "Save, discard, or cancel? [s/d/C] ") || !strings.HasSuffix(stderr.String(), "Cancelled. Nothing was changed.\n") {
 		t.Fatalf("review prompt = %d %q %q", code, stdout.String(), stderr.String())
 	}
 	stdout.Reset()
@@ -1114,15 +1114,15 @@ func TestListStaysOverviewAndDiffReadsLikeValues(t *testing.T) {
 	mustWriteFile(t, filepath.Join(home, ".codex", "auth.json"), "{\"OPENAI_API_KEY\":\"sk-test-new\"}\n", 0o600)
 
 	list, _ := run("", "config", "list", "codex")
-	if list != "Client  Config  Status            Description\ncodex   apikey  current (edited)\n" {
+	if list != "codex  (edited)\n  -> apikey\n" {
 		t.Fatalf("list = %q", list)
 	}
 	diff, _ := run("", "config", "diff", "codex")
-	wantDiff := "current config changes:\n" +
+	wantDiff := "Current config changes:\n" +
 		"  auth.json         changed\n" +
 		"  model             gpt-test-a -> gpt-test-b\n" +
 		"  reasoning effort  high -> xhigh\n" +
-		"base changes:\n" +
+		"Base changes:\n" +
 		"  (none)\n"
 	if diff != wantDiff {
 		t.Fatalf("diff =\n%s\nwant\n%s", diff, wantDiff)
@@ -1212,7 +1212,7 @@ func TestSwitchApplyOffersOnlyChangedGroupsAndClaudeLabelsCarrySource(t *testing
 	}
 
 	mustWriteFile(t, filepath.Join(home, ".codex", "config.toml"), "model = \"a\"\nsandbox_mode = \"workspace-write\"\n", 0o600)
-	wantUntracked := "current config changes:\n  (none)\nbase changes:\n  sandbox  (none) -> workspace-write\n"
+	wantUntracked := "Current config changes:\n  (none)\nBase changes:\n  sandbox  (none) -> workspace-write\n"
 	for _, answer := range []string{"n\n", "c\n", "2\n"} {
 		code, stdout, stderr = run(answer, "config", "save", "codex")
 		if code != 0 || stdout != "" || stderr != wantUntracked+"Save these changes into the base? [y/N] Cancelled. Nothing was changed.\n" {
@@ -1220,7 +1220,7 @@ func TestSwitchApplyOffersOnlyChangedGroupsAndClaudeLabelsCarrySource(t *testing
 		}
 	}
 	code, stdout, stderr = run("y\n", "config", "save", "codex")
-	if code != 0 || stdout != "Saved codex/apikey.\n" {
+	if code != 0 || stdout != "Saved the base.\n" {
 		t.Fatalf("untracked apply = %d %q %q", code, stdout, stderr)
 	}
 	saved, err := os.ReadFile(filepath.Join(codex, "config.toml"))
@@ -1233,10 +1233,10 @@ func TestSwitchApplyOffersOnlyChangedGroupsAndClaudeLabelsCarrySource(t *testing
 	}
 	mustWriteFile(t, filepath.Join(home, ".claude", "settings.json"), "{\"model\":\"sonnet\",\"env\":{\"ANTHROPIC_MODEL\":\"relay-b\"}}\n", 0o600)
 	code, stdout, stderr = run("", "config", "diff", "claude")
-	wantClaude := "current config changes:\n" +
+	wantClaude := "Current config changes:\n" +
 		"  model (env)       relay-a -> relay-b\n" +
 		"  model (settings)  opus -> sonnet\n" +
-		"base changes:\n" +
+		"Base changes:\n" +
 		"  (none)\n"
 	if code != 0 || stdout != wantClaude {
 		t.Fatalf("claude diff = %d\n%s\nwant\n%s\nstderr %q", code, stdout, wantClaude, stderr)

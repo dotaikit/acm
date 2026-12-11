@@ -8,6 +8,7 @@ import (
 )
 
 const terminalInputRequest = 0
+const terminalReinsertRequest = 0
 
 func getTermios(int) (*syscall.Termios, error) {
 	return nil, errors.New("terminal restore is unavailable")

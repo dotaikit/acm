@@ -7,11 +7,14 @@ import (
 	"testing"
 )
 
+func fixtureVersionProbe(_, _, _ string) error { return nil }
+
 func TestManagedClientInstallStaysInsideAcmPrefix(t *testing.T) {
 	home := t.TempDir()
 	system := filepath.Join(home, "system", "codex")
 	mustWrite(t, system, "system\n")
 	runtime := ClientRuntime{
+		Probe: fixtureVersionProbe,
 		LookPath: func(name string) (string, error) {
 			if name == "codex" {
 				return system, nil
@@ -69,6 +72,7 @@ func TestManagedLaunchDisablesClientSelfUpdate(t *testing.T) {
 func TestManagedClientUpdateKeepsOldVersionAndRespectsPin(t *testing.T) {
 	home := t.TempDir()
 	runtime := ClientRuntime{
+		Probe: fixtureVersionProbe,
 		Latest: func(id string) (string, error) {
 			if id == "codex" {
 				return "0.2.0", nil

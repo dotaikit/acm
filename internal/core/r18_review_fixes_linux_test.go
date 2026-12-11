@@ -14,7 +14,7 @@ import (
 func TestRollbackLauncherAcceptsActiveReinstall(t *testing.T) {
 	home := t.TempDir()
 	const id, version = "gemini", "1.2.3"
-	runtime := ClientRuntime{Fetch: func(id, version, dest string) error {
+	runtime := ClientRuntime{Probe: fixtureVersionProbe, Fetch: func(id, version, dest string) error {
 		if err := os.WriteFile(filepath.Join(dest, "launcher"), []byte("#!/bin/sh\nprintf 'fixture launcher\\n'\n"), 0o755); err != nil {
 			return err
 		}

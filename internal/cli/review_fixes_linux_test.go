@@ -267,7 +267,7 @@ func TestLaunchRefusesUnsafeSharedPaths(t *testing.T) {
 			root := filepath.Join(home, ".acm")
 			marker := filepath.Join(home, "launched")
 			t.Setenv("ACM_TEST_LAUNCHED", marker)
-			runtime := core.ClientRuntime{Fetch: func(id, _, dest string) error {
+			runtime := core.ClientRuntime{Probe: fixtureVersionProbe, Fetch: func(id, _, dest string) error {
 				return os.WriteFile(filepath.Join(dest, id), []byte("#!/bin/sh\n: > \"$ACM_TEST_LAUNCHED\"\n"), 0o755)
 			}}
 			if _, err := core.InstallManagedClient(home, "gemini", "1.0.0", runtime); err != nil {

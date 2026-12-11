@@ -499,6 +499,7 @@ func jsonString(value map[string]any, key string) string {
 // atomicBeforeRename runs after the temporary file is complete and synced,
 // just before it replaces path. Tests use it to stop a write at that point.
 var atomicBeforeRename func(path string) error
+var atomicAfterRename func(path string)
 
 // writeFileAtomic writes data to a temporary file in the same directory,
 // syncs it, and renames it over path, so a write stopped at any point leaves
@@ -555,6 +556,9 @@ func replaceFileAtomicFrom(stageDir, path string, data []byte, mode os.FileMode)
 		return err
 	}
 	cleanup = false
+	if atomicAfterRename != nil {
+		atomicAfterRename(path)
+	}
 	return nil
 }
 

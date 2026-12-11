@@ -13,7 +13,7 @@ import (
 
 func TestManagedNPMTimeoutKillsProcessGroup(t *testing.T) {
 	home := t.TempDir()
-	_, err := InstallManagedClient(home, "codex", "1.0.0", ClientRuntime{
+	_, err := InstallManagedClient(home, "codex", "1.0.0", ClientRuntime{Probe: fixtureVersionProbe,
 		Fetch: func(id, _, dest string) error {
 			return os.WriteFile(filepath.Join(dest, id), []byte("#!/bin/sh\nprintf 'old fixture\n'\n"), 0o755)
 		},
@@ -41,6 +41,7 @@ wait
 	defer cancel()
 	start := time.Now()
 	rows, err := UpdateClients(home, "codex", false, ClientRuntime{
+		Probe:  fixtureVersionProbe,
 		Latest: func(string) (string, error) { return "2.0.0", nil },
 		Fetch: func(id, version, dest string) error {
 			return fetchManagedArchiveWithContext(ctx, id, version, dest)
@@ -57,6 +58,7 @@ wait
 		t.Fatalf("update rows after timeout: %+v", rows)
 	}
 	shim := exec.Command(shimPath(home, "codex"))
+	shim.Env = []string{"HOME=" + home, "PATH=/usr/bin:/bin"}
 	if out, err := shim.CombinedOutput(); err != nil || string(out) != "old fixture\n" {
 		t.Fatalf("previous shim is unavailable: %q, %v", out, err)
 	}
@@ -121,7 +123,7 @@ func TestManagedLauncherStaysInsidePublishedVersion(t *testing.T) {
 				}
 				fetch = func(string, string, string) error { t.Fatal("reusable version was restaged"); return nil }
 			}
-			_, err := InstallManagedClient(home, "codex", "2.0.0", ClientRuntime{Fetch: fetch})
+			_, err := InstallManagedClient(home, "codex", "2.0.0", ClientRuntime{Probe: fixtureVersionProbe, Fetch: fetch})
 			if mode == "npm chain" {
 				if err != nil {
 					t.Fatal(err)
