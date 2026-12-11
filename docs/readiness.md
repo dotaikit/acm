@@ -1,8 +1,18 @@
 # acm maturity scorecard
 
-Last updated 2026-12-10 (round 20 host L2). Confirmed on 2026-12-06: the target for all seven dimensions is L4.
+Last updated 2026-12-11 (round 22 host L2). Confirmed on 2026-12-06: the target for all seven dimensions is L4.
 
-The product as a whole is L2: all seven dimensions are L2. Reliability rose in round 15, when a restart drill on the author's macOS machine met the restart check (the author accepted a macOS restart as that evidence; a Linux restart is not measured). Round 13 and round 15 evidence comes from the published `0.1.0-pre.5` and `0.1.0-pre.6` installed on the author's machines on 2026-12-10; operations keeps its dated 2026-12-09 uninstall and rollback drill. No client was started, and evidence records hold no config bodies, names, endpoints, or keys. Round 17 rechecked the levels on the published `0.1.0-pre.7`. The fourth expert review agreed that every dimension stays L2 and found the defects listed under Round 17 open gaps, which block a commercial release. Rounds 18 and 19 fixed them and a macOS launch hang, and round 20 rechecked the levels on the published `0.1.0-pre.9`. The fifth expert review agreed that every dimension stays L2 and found the defects listed under Round 20 open gaps, which block the first formal release.
+The product as a whole is L2: all seven dimensions are L2. Reliability rose in round 15, when a restart drill on the author's macOS machine met the restart check (the author accepted a macOS restart as that evidence; a Linux restart is not measured). Round 13 and round 15 evidence comes from the published `0.1.0-pre.5` and `0.1.0-pre.6` installed on the author's machines on 2026-12-10; operations keeps its dated 2026-12-09 uninstall and rollback drill. No client was started, and evidence records hold no config bodies, names, endpoints, or keys. Round 17 rechecked the levels on the published `0.1.0-pre.7`. The fourth expert review agreed that every dimension stays L2 and found the defects listed under Round 17 open gaps, which block a commercial release. Rounds 18 and 19 fixed them and a macOS launch hang, and round 20 rechecked the levels on the published `0.1.0-pre.9`. The fifth expert review agreed that every dimension stays L2 and found the defects listed under Round 20 open gaps, which block the first formal release. Round 21 fixed them and set the CLI output standard, and round 22 rechecked the levels on the published `0.1.0-pre.11`. The sixth expert review agreed that every dimension stays L2 and found the defects listed under Round 22 open gaps; round 23 fixed them, and the first formal release moves to round 24.
+
+## Round 22 environment
+
+| Item | Value |
+| --- | --- |
+| Linux host | Author's Linux machine. Upgraded pre.10 → pre.11 with `acm upgrade --pre`. The first attempt failed at `checksums.txt` because the shell's local HTTP proxy reset TLS to the release download host; the error did not name TLS, the proxy, or the host (fixed in round 23). The second attempt, with the proxy bypassed, succeeded. `acm.old` is pre.10. Executable SHA-256 `cc7832251976ac47695ae9442ee4209a80e0611d3a261b54b52f9140804a3113` |
+| Read-only checks | `config status` and `config show` exit 0 with sentence-case labels, `Key: set`, and endpoints shown as scheme and host plus known API words (W1). Live credential files and Codex and Grok `config.toml` are 0600 (W2). `npm-bin` holds only `npm` (W5). `doctor` exits 0. `upgrade --check --pre` reports already up to date |
+| macOS | After the author's upgrade, `file "$(command -v acm)"` reports arm64; the earlier install was x86_64 under Rosetta (W8 confirmed on a real upgrade) |
+| Host timer | `go run ./internal/performance --binary ~/.local/bin/acm` at the pre.11 commit, exit 0, 77 of 77 targets, load average 8.5–11 |
+| Docker | At pre.11: default suite, race, vet, gofmt, and five cross-builds passed. Solo timer 77 of 77 at load about 10; one rerun at load 21–24 missed `gemini config use` p95 by 0.4 ms. End-to-end walk under a temporary HOME with stand-in clients, text and `-j`, with no fixture key in any output |
 
 ## Round 20 environment
 
@@ -363,11 +373,31 @@ The solo `go run ./internal/performance` run started after the other checks fini
 | G4 · Hosted Actions and public bootstrap | GitHub CLI fixtures and workflow checks covered scheduling and publication logic. The isolated bootstrap used loopback assets. | First formal release. Exercise hosted queues, reruns, and package publication, then run the isolated public bootstrap after the revised installers reach the default branch. Verify checksum, installed version, and effective channel. |
 | G5 · Provenance | The archive and checksum come from the same release. Signed provenance remains open. | User decision on whether to require signed provenance and which verification policy to adopt. |
 | G7 · B16 · Native Windows managed clients | Managed client install, update, and launch still need Windows-aware npm invocation, executable validation, and native shims. | Windows managed-client feature round. Use fixture packages in an isolated home to verify native install, `client run`, PATH shim launch, and prior-version preservation on failed update. |
-| G7 · C6 · Launcher start probe | Activation checks executable containment. It still needs a startup check for fresh and reused launchers. | Client-update reliability round. Add a bounded, client-appropriate startup or version probe before activation. Verify that an unusable or wrong-version candidate yields a failed row and leaves the prior shim runnable. |
+
+### Round 22 open gaps
+
+From the sixth expert review (2026-12-11). Round 21 closed W1–W15 and O1–O8 apart from the follow-ups below. The user chose to fix the findings in round 23, apart from R6 and R9, which the user dropped (pre.11 edit and save publication and the pre.11 package audit stay). Status after round 23: R1–R5, R7, R8, R10–R14, and the minors closed in the workspace; R15 carries to round 24. Round 23 also closed C6 (launcher start probe).
+
+| Gap | Open work |
+| --- | --- |
+| R1 · Terminal probe | Keystrokes typed after the query are read as part of the reply window (W4 follow-up) |
+| R2 · Shim refresh | An interrupted refresh across versions strands fallback shims; legacy `.acm-*` files in `npm-bin` block launch (W5 follow-up) |
+| R3 · Redaction and schema sources | A known API word in a credential position is shown; loopback schema sources accept dotted final segments and `localhost.` and go through a proxy (W1 follow-up) |
+| R4 · Structured values | A credential nested in an inline TOML or JSON value reaches diff and previews |
+| R5 · Confirmation binding | Remove and discard confirm against state read before the lock and journal replay |
+| R6 · Edit and save atomicity | Dropped by the user (2026-12-11) |
+| R7 · Activation probe | Activation can select a package that cannot start (C6) |
+| R8 · Release origins | Release metadata follows redirects to HTTP; asset URLs are not pinned to release origins |
+| R9 · Once-writable packages | Dropped by the user (2026-12-11); repaired packages keep the pre.11 audit |
+| R10–R12 · Output truth | `config save` claims a save the destination did not receive; interactive `upgrade -j` asks without the version record; some `-j` failures print no JSON |
+| R13 · README rollback | Rollback to pre.1–pre.6 with a broken live binary and a `~` selector stops |
+| R14 · Targets and harness | Scorecard targets differ from the harness bounds; thresholds and single samples are mislabelled |
+| R15 · Distribution gate | Hosted Latest, package jobs, native installs, and an independent walkthrough (round 24) |
+| Minor | Node `~>` ranges, East Asian Width data, control characters in previews and the standalone shim, checksum and metadata limits, mixed-batch exit status, credential mode wording and symlinks, migrate cancel, install help, README labels and `--endpoint-stdin`, network error naming TLS, proxy, and host, diff heading case, stderr notice style |
 
 ### Round 20 open gaps
 
-From the fifth expert review (2026-12-10). Rounds 18 and 19 closed U2, U4, U6, U8, and most of the round 17 minors; the rest of U1, U3, U5, U7, and U9 carries into the rows below. The user chose to fix all of these in round 21, together with a CLI output standard.
+From the fifth expert review (2026-12-10). Rounds 18 and 19 closed U2, U4, U6, U8, and most of the round 17 minors; the rest of U1, U3, U5, U7, and U9 carries into the rows below. The user chose to fix all of these in round 21, together with a CLI output standard. Status after round 22: all closed on pre.11 (W8 confirmed on a real upgrade); W1, W4, and W5 continue as R3, R1, and R2.
 
 | Gap | Open work |
 | --- | --- |
@@ -411,14 +441,11 @@ From the fourth expert review (2026-12-10). Round 16 closed the round 15 gaps S1
 
 ## Next round
 
-**r21 · Round 20 review findings and output standard.**
+**r24 · First formal release.**
 
-- Fix W1–W15 and O1–O8, ship a pre-release, repeat the host checks they touch (including the Rosetta → arm64 move on the Mac), and rerun the review.
-
-**r22 · First formal release.**
-
+- Publish the round 23 fixes as a pre-release and repeat the host checks they touch: interactive launch on macOS (terminal queries with DA1), `client install` and `client update` progress, the grouped `config list`, and the author's macOS launch timing (round 23 criterion 17).
 - Squash-merge to `main` and publish the first formal release. Record the hosted Latest marking, both package jobs, and the public bootstrap from the default branch. Use native PowerShell, Homebrew, and Scoop for the platform walkthroughs.
-- Track B1 and A20 in the operations follow-ups, B16 in the Windows managed-client feature round, and C6 in the client-update reliability round. G5 remains a user decision.
+- Track B1 and A20 in the operations follow-ups and B16 in the Windows managed-client feature round. G5 remains a user decision.
 
 ## History
 
@@ -456,5 +483,8 @@ From the fourth expert review (2026-12-10). Round 16 closed the round 15 gaps S1
 | 2026-12-10 | r18-review-fixes | Plan dated 2026-12-10, status done | Fixed U1–U9 and the minors. Docker gates passed; both timer modes 77 of 77. Published as `0.1.0-pre.8`. |
 | 2026-12-10 | r19-launch-query-fix | Plan dated 2026-12-10, status done | Fixed a macOS hang before every interactive launch (terminal query read on a shared descriptor) and the Rosetta architecture choice in the installer and updater. Docker gates passed. Published as `0.1.0-pre.9`. |
 | 2026-12-10 | r20-host-l2 | Published `0.1.0-pre.9` on the author's Linux machine; launch confirmed on macOS | Self-update pre.7 → pre.8 → pre.9, launch paths, endpoint display, credential mode round trip, and the host timer (77 of 77). All dimensions stay L2. The fifth review found W1–W15 for round 21, with the output standard. |
+| 2026-12-11 | r21-review-fixes | Plan dated 2026-12-10, status done | Fixed W1–W15 and set the CLI output standard (`docs/cli.md`, aligned rows and records, `-j`, cancel exits 0, control-character replacement, output contract test). Upgrade output gained step labels, an in-place download line, and a 45 s download idle limit. Docker gates passed; both timer modes 77 of 77. Published as `0.1.0-pre.11`. |
+| 2026-12-11 | r22-host-l2 | Published `0.1.0-pre.11` on the author's Linux machine and Mac | Upgrade pre.10 → pre.11, read-only checks, Rosetta → arm64 on the Mac, end-to-end walk, and the host timer (77 of 77). All dimensions stay L2. The sixth review found R1–R15 for round 23. |
+| 2026-12-11 | r23-review-fixes | Plan dated 2026-12-11, status done | Fixed R1–R5, R7, R8, R10–R14, and the minors; R6 and R9 dropped by the user. Terminal queries are followed by DA1; `client install` and `client update` show progress; `config list` is grouped again. Docker gates passed; `--binary` 77 of 77, default 92 of 93 under host load. Not yet published. |
 
 Conclusions through round 9 follow the earlier scorecard and plan summaries. Round 10 follows its host and Docker evidence. Round 11 follows its offline Docker evidence and review dispositions.
