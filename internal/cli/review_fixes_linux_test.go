@@ -293,6 +293,70 @@ func TestLaunchRefusesUnsafeSharedPaths(t *testing.T) {
 	}
 }
 
+func TestShimChecksSharedPathsOnlyForManagedDelegateOrFallback(t *testing.T) {
+	home := t.TempDir()
+	if _, err := core.InstallManagedClient(home, "gemini", "1.0.0", cliFixtureClientRuntime()); err != nil {
+		t.Fatal(err)
+	}
+	root := filepath.Join(home, ".acm")
+	managedDir := filepath.Join(root, "bin")
+	shim := filepath.Join(managedDir, "gemini")
+	if err := os.Chmod(managedDir, 0o775); err != nil {
+		t.Fatal(err)
+	}
+	const delegate = "#!/bin/sh\nprintf '<%s>\\n' \"$@\"\n"
+	managedACM := filepath.Join(managedDir, "acm")
+	mustWriteFile(t, managedACM, delegate, 0o755)
+	mustWriteFile(t, filepath.Join(home, "external", "acm"), delegate, 0o755)
+	alias := filepath.Join(home, "alias")
+	if err := os.Symlink(managedDir, alias); err != nil {
+		t.Fatal(err)
+	}
+	linked := filepath.Join(home, "linked")
+	if err := os.Mkdir(linked, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(managedACM, filepath.Join(linked, "acm")); err != nil {
+		t.Fatal(err)
+	}
+	for _, fixture := range []struct {
+		name, path string
+		wantExit   int
+	}{
+		{"external", "external", 0},
+		{"managed bin", managedDir, 126},
+		{"managed directory alias", alias, 126},
+		{"linked executable", linked, 126},
+		{"fallback", filepath.Join(home, "absent"), 126},
+	} {
+		t.Run(fixture.name, func(t *testing.T) {
+			command := exec.Command(shim, "with spaces", "--flag")
+			command.Dir = home
+			command.Env = []string{"HOME=" + home, "PATH=" + fixture.path}
+			out, err := command.CombinedOutput()
+			if fixture.wantExit == 0 {
+				if err != nil || string(out) != "<client>\n<run>\n<gemini>\n<-->\n<with spaces>\n<--flag>\n" {
+					t.Fatalf("delegation = %q, %v", out, err)
+				}
+				return
+			}
+			var exit *exec.ExitError
+			if !errors.As(err, &exit) || exit.ExitCode() != fixture.wantExit || !strings.Contains(string(out), "invalid managed path "+managedDir) {
+				t.Fatalf("unsafe tree = %q, %v", out, err)
+			}
+		})
+	}
+	t.Run("linked shim directory", func(t *testing.T) {
+		command := exec.Command(filepath.Join(alias, "gemini"))
+		command.Env = []string{"HOME=" + home, "PATH=" + filepath.Join(home, "external")}
+		out, err := command.CombinedOutput()
+		var exit *exec.ExitError
+		if !errors.As(err, &exit) || exit.ExitCode() != 126 || !strings.Contains(string(out), "invalid managed path "+alias) {
+			t.Fatalf("linked shim directory = %q, %v", out, err)
+		}
+	})
+}
+
 func TestRunAndShimRejectUnsafeSelectedTree(t *testing.T) {
 	for _, kind := range []string{"outside", "cycle", "special", "writable"} {
 		t.Run(kind, func(t *testing.T) {
@@ -342,7 +406,8 @@ func TestRunAndShimRejectUnsafeSelectedTree(t *testing.T) {
 			}
 			shim := exec.Command(filepath.Join(home, ".acm", "bin", "gemini"))
 			shim.Env = []string{"PATH=/usr/bin:/bin", "HOME=" + home}
-			if output, err := shim.CombinedOutput(); err == nil || !strings.Contains(string(output), path) ||
+			resolvedPath := filepath.Join(resolvedTestPath(t, filepath.Dir(path)), filepath.Base(path))
+			if output, err := shim.CombinedOutput(); err == nil || !strings.Contains(string(output), resolvedPath) ||
 				!strings.Contains(string(output), "client install gemini --reinstall") {
 				t.Fatalf("shim = %s, %v", output, err)
 			}

@@ -10,7 +10,7 @@ func TestClientShimDelegatesTerminalLaunch(t *testing.T) {
 		id := spec.ID
 		body := clientShim(spec)
 		// acm on PATH always gets the launch, terminal or not.
-		if !strings.Contains(body, "exec acm client run "+id+" -- \"$@\"") || strings.Contains(body, "[ -t 0 ]") ||
+		if !strings.Contains(body, "exec \"$acm\" client run "+id+" -- \"$@\"") || strings.Contains(body, "[ -t 0 ]") ||
 			!strings.Contains(body, generatedLine()) {
 			t.Fatalf("%s shim = %s", id, body)
 		}

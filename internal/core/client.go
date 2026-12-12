@@ -1314,10 +1314,7 @@ func clientShim(spec ManagedClient) string {
   exit 126
 }
 `, spec.ID) + `saved_path=$PATH
-PATH=/usr/bin:/bin
 case "$0" in */*) shim_dir=${0%/*} ;; *) shim_dir=. ;; esac
-here=$(CDPATH= cd -- "$shim_dir" && pwd -L)
-managed=${here%/*}
 safe_dir() {
   [ -d "$1" ] && [ ! -L "$1" ] && [ -O "$1" ] || refuse "$1"
 }
@@ -1325,7 +1322,11 @@ safe_modes() {
   writable=$(find "$@" -prune \( -perm -0020 -o -perm -0002 \) -print) || refuse "$1"
   [ -z "$writable" ] || refuse "$writable"
 }
-check_shared_paths() {
+check_shim_paths() {
+  PATH=/usr/bin:/bin
+  here=$(CDPATH= cd -- "$shim_dir" && pwd -L)
+  managed=${here%/*}
+  set -- "$managed" "$here" "$managed/libexec" "$managed/clients"
   for path do
     safe_dir "$path"
   done
@@ -1335,14 +1336,32 @@ check_shared_paths() {
     set -- "$@" "$wrapper"
   done
   safe_modes "$@"
+  PATH=$saved_path
 }
-check_shared_paths "$managed" "$here" "$managed/libexec" "$managed/clients"
-PATH=$saved_path
 `
-	delegate := fmt.Sprintf(`if command -v acm >/dev/null 2>&1; then
+	delegate := fmt.Sprintf(`# Check shared paths if acm is in this tree or either path is ambiguous.
+check_delegate_path() {
+  if [ -L "$1" ] || [ -L "$shim_dir" ]; then
+    check_shim_paths
+    return
+  fi
+  dir=${1%%/*}/.
+  while [ -d "$dir" ]; do
+    if [ "$dir" -ef "$shim_dir/.." ]; then
+      check_shim_paths
+      return
+    fi
+    [ "$dir" -ef / ] && break
+    dir=$dir/..
+  done
+}
+if acm=$(command -v acm); then
+  case "$acm" in /*) ;; *) acm=./$acm ;; esac
+  check_delegate_path "$acm"
   if [ -t 2 ]; then export %s=1; fi
-  exec acm client run %s -- "$@"
+  exec "$acm" client run %s -- "$@"
 fi
+check_shim_paths
 `, ClientShimNoticeEnv, spec.ID)
 	fallback := fmt.Sprintf(`PATH=/usr/bin:/bin
 client="$managed/clients/%s"

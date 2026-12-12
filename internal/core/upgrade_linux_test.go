@@ -152,13 +152,17 @@ func TestUpgradeReplacementSurvivesProcessKill(t *testing.T) {
 					check(filepath.Join(recovery, "current"), "0.1.0")
 				}
 			}
+			resolvedRecovery, err := filepath.EvalSymlinks(recovery)
+			if err != nil {
+				t.Fatal(err)
+			}
 			for _, flags := range [][]string{{"--yes"}, {"--check", "--json"}} {
 				restart := exec.Command(path, append([]string{"upgrade"}, flags...)...)
 				restart.Env = append(os.Environ(), "HOME="+dir)
 				output, err := restart.CombinedOutput()
 				var exitErr *exec.ExitError
 				if !errors.As(err, &exitErr) || exitErr.ExitCode() != 1 ||
-					!strings.Contains(string(output), recovery) || !strings.Contains(string(output), "finish publishing acm.old") ||
+					!strings.Contains(string(output), resolvedRecovery) || !strings.Contains(string(output), "finish publishing acm.old") ||
 					!strings.Contains(string(output), "discard it") {
 					t.Fatalf("restart %v exit %v, output %q", flags, err, output)
 				}
@@ -411,9 +415,13 @@ func TestUpgradeReportsRetainedRecoveryWhenCleanupFails(t *testing.T) {
 	if backup, err := os.ReadFile(path + ".old"); err != nil || string(backup) != string(old) {
 		t.Fatalf("rollback bytes %q, error %v", backup, err)
 	}
+	resolvedRecovery, err := filepath.EvalSymlinks(cleanup.path)
+	if err != nil {
+		t.Fatal(err)
+	}
 	_, err = CheckUpgrade(context.Background(), UpgradeOptions{Executable: path})
 	var recovery *UpgradeRecoveryError
-	if !errors.As(err, &recovery) || recovery.Path != cleanup.path {
+	if !errors.As(err, &recovery) || recovery.Path != resolvedRecovery {
 		t.Fatalf("restart did not report retained recovery: %v", err)
 	}
 }

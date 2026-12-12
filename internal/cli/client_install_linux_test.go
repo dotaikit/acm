@@ -279,7 +279,7 @@ func TestWritableExecutableAncestorsFollowBothHomePaths(t *testing.T) {
 	}
 	target := filepath.Join(given, "alias", "bin", "acm")
 	mustWriteFile(t, target, fixtureOldExecutable, 0o755)
-	for _, dir := range []string{given, resolved} {
+	for _, dir := range []string{given, resolvedTestPath(t, resolved)} {
 		if warnings := strings.Join(core.WritableExecutableAncestors(home, target), "\n"); !strings.Contains(warnings, "chmod go-w '"+dir+"'") {
 			t.Fatalf("upgrade omitted %s: %s", dir, warnings)
 		}
@@ -292,7 +292,7 @@ func TestWritableExecutableAncestorsFollowBothHomePaths(t *testing.T) {
 	if err != nil {
 		t.Fatalf("bootstrap: %v: %s", err, out)
 	}
-	for _, dir := range []string{given, resolved} {
+	for _, dir := range []string{given, resolvedTestPath(t, resolved)} {
 		if !strings.Contains(string(out), "chmod go-w '"+dir+"'") {
 			t.Fatalf("bootstrap omitted %s: %s", dir, out)
 		}
@@ -306,6 +306,77 @@ func cliFixtureClientRuntime() core.ClientRuntime {
 		Fetch: func(id, version, dest string) error {
 			return os.WriteFile(filepath.Join(dest, id), []byte("#!/bin/sh\nexit 88\n"), 0o755)
 		},
+	}
+}
+
+func TestClientInstallNPMNetworkFailure(t *testing.T) {
+	for _, failure := range []struct {
+		name, script, cause string
+		deadline            time.Duration
+	}{
+		{"unreachable", "printf 'npm ERR! code ENETUNREACH\\nnpm ERR! https://registry.example/private\\n' >&2\nexit 1\n", "could not reach the npm registry", 0},
+		{"npm timeout", "printf 'npm error code ETIMEDOUT\\n' >&2\nexit 1\n", "the request to the npm registry timed out", 0},
+		{"install deadline", "exec /bin/sleep 10\n", "npm install timed out", 100 * time.Millisecond},
+	} {
+		t.Run(failure.name, func(t *testing.T) {
+			bin := t.TempDir()
+			t.Setenv("PATH", bin)
+			mustWriteFile(t, filepath.Join(bin, "npm"), "#!/bin/sh\n"+failure.script, 0o755)
+			for _, install := range []struct {
+				name, current, state string
+			}{
+				{"fresh", "", "Nothing was installed"},
+				{"existing", "1.0.0", "The active version was kept"},
+			} {
+				for _, mode := range []string{"text", "json"} {
+					t.Run(install.name+"/"+mode, func(t *testing.T) {
+						home := t.TempDir()
+						t.Setenv("HOME", home)
+						if install.current != "" {
+							if _, err := core.InstallManagedClient(home, "gemini", install.current, cliFixtureClientRuntime()); err != nil {
+								t.Fatal(err)
+							}
+						}
+						options := Options{Home: home}
+						if failure.deadline != 0 {
+							options.Client.Fetch = func(id, version, dest string) error {
+								ctx, cancel := context.WithTimeout(context.Background(), failure.deadline)
+								defer cancel()
+								return core.FetchManagedClientContext(ctx, id, version, dest)
+							}
+						}
+						args := []string{"client", "install", "gemini", "--version", "2.0.0"}
+						if mode == "json" {
+							args = append(args, "-j")
+						}
+						var stdout, stderr bytes.Buffer
+						code := RunWithOptions(args, &stdout, &stderr, options)
+						want := "Checking latest versions\nInstalling gemini 2.0.0\nacm: error: " + failure.cause + ". " + install.state +
+							". Check npm's registry setting and network connection, then retry the install.\n"
+						if code != 1 || stderr.String() != want {
+							t.Fatalf("install = %d, stderr %q, want %q", code, &stderr, want)
+						}
+						if mode == "json" {
+							var result clientUpdateListJSON
+							want := clientUpdateJSON{Client: "gemini", State: "install failed", Current: install.current, Target: "2.0.0"}
+							if err := json.Unmarshal(stdout.Bytes(), &result); err != nil || len(result.Clients) != 1 || result.Clients[0] != want {
+								t.Fatalf("unexpected JSON output %q: %v", &stdout, err)
+							}
+						} else if stdout.Len() != 0 {
+							t.Fatalf("unexpected stdout %q", &stdout)
+						}
+						dir := filepath.Join(home, ".acm", "clients", "gemini")
+						current, err := os.Readlink(filepath.Join(dir, "current"))
+						if install.current == "" && !errors.Is(err, os.ErrNotExist) || current != install.current {
+							t.Fatalf("current after failed install = %q: %v", current, err)
+						}
+						if _, err := os.Lstat(filepath.Join(dir, "2.0.0")); !errors.Is(err, os.ErrNotExist) {
+							t.Fatalf("failed install published its target: %v", err)
+						}
+					})
+				}
+			}
+		})
 	}
 }
 

@@ -22,6 +22,15 @@ const npmInstallTimeout = 5 * time.Minute
 
 var ErrNPMInstall = errors.New("npm install failed")
 
+// NPMRegistryError records a network failure reported by npm without exposing its diagnostics.
+type NPMRegistryError struct {
+	Timeout bool
+	cause   error
+}
+
+func (e *NPMRegistryError) Error() string { return e.cause.Error() }
+func (e *NPMRegistryError) Unwrap() error { return e.cause }
+
 func ManagedClientLatest(id string) (string, error) {
 	return ManagedClientLatestContext(context.Background(), id)
 }
@@ -127,35 +136,47 @@ func fetchManagedArchiveWithContext(ctx context.Context, id, version, dest strin
 		}
 		var exit *exec.ExitError
 		if errors.As(err, &exit) {
-			if npmVersionResolutionFailed(diagnostics, args[len(args)-1]) {
-				return ErrClientVersionResolution
-			}
-			return fmt.Errorf("%w: %s", ErrNPMInstall, exit.ProcessState)
+			return npmInstallError(diagnostics, args[len(args)-1], fmt.Errorf("%w: %s", ErrNPMInstall, exit.ProcessState))
 		}
 		return fmt.Errorf("%w: could not start npm", ErrNPMInstall)
 	}
 	return linkNPMBin(dest, id)
 }
 
-func npmVersionResolutionFailed(diagnostics *os.File, requested string) bool {
+func npmInstallError(diagnostics *os.File, requested string, failure error) error {
 	if _, err := diagnostics.Seek(0, io.SeekStart); err != nil {
-		return false
+		return failure
 	}
 	lines := bufio.NewScanner(io.LimitReader(diagnostics, 64<<10))
 	code, missingVersion, missingPackage := "", false, false
+	var registryErr *NPMRegistryError
 	for lines.Scan() {
 		line := strings.TrimSpace(lines.Text())
-		line = strings.TrimPrefix(strings.TrimPrefix(line, "npm error "), "npm ERR! ")
-		switch line {
+		message := strings.TrimPrefix(strings.TrimPrefix(line, "npm error "), "npm ERR! ")
+		if message != line {
+			switch message {
+			case "code ENETUNREACH", "code EHOSTUNREACH", "code ECONNREFUSED", "code ECONNRESET", "code ENOTFOUND", "code EAI_AGAIN":
+				registryErr = &NPMRegistryError{cause: failure}
+			case "code ETIMEDOUT", "code ESOCKETTIMEDOUT", "code ERR_SOCKET_TIMEOUT":
+				registryErr = &NPMRegistryError{Timeout: true, cause: failure}
+			}
+		}
+		switch message {
 		case "code ETARGET", "code E404":
-			code = strings.TrimPrefix(line, "code ")
+			code = strings.TrimPrefix(message, "code ")
 		case "notarget No matching version found for " + requested + ".":
 			missingVersion = true
 		case "404  '" + requested + "' is not in this registry.", "404 '" + requested + "' is not in this registry.":
 			missingPackage = true
 		}
 	}
-	return (code == "ETARGET" && missingVersion) || (code == "E404" && missingPackage)
+	if (code == "ETARGET" && missingVersion) || (code == "E404" && missingPackage) {
+		return ErrClientVersionResolution
+	}
+	if registryErr != nil {
+		return registryErr
+	}
+	return failure
 }
 
 func npmLatest(ctx context.Context, client *http.Client, pkg string) (string, error) {

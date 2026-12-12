@@ -134,7 +134,7 @@ if ((TabExpansion2 $line $line.Length).CompletionMatches | Where-Object { $_.Com
 					break
 				}
 				t.Log("pwsh is absent; checking the generated native callback and driving its backend with a stand-in")
-				testPowerShellCompletionStandIn(t, generated, binary, run)
+				testPowerShellCompletionStandIn(t, generated, resolvedTestPath(t, binary), run)
 			}
 		})
 	}

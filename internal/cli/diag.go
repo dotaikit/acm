@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -115,6 +116,27 @@ func unwrapJoined(err error) []error {
 		return nil
 	}
 	return group.Unwrap()
+}
+
+func explainClientInstall(err error, result core.ClientUpdate) error {
+	var cause string
+	var registryErr *core.NPMRegistryError
+	switch {
+	case errors.Is(err, core.ErrNPMInstall) && errors.Is(err, context.DeadlineExceeded):
+		cause = "npm install timed out"
+	case errors.As(err, &registryErr):
+		cause = "could not reach the npm registry"
+		if registryErr.Timeout {
+			cause = "the request to the npm registry timed out"
+		}
+	default:
+		return explainClientExec(err, "install "+result.Client)
+	}
+	state := "Nothing was installed"
+	if result.Current != "" {
+		state = "The active version was kept"
+	}
+	return errors.New(core.JoinSentences(cause, state, "Check npm's registry setting and network connection, then retry the install"))
 }
 
 func explainClientExec(err error, action string) error {

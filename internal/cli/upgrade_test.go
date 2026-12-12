@@ -243,7 +243,7 @@ func TestRunUpgradeInstallsConfirmedReleaseWithoutRequery(t *testing.T) {
 			RefreshShims: func(executable string) error { refreshed = append(refreshed, executable); return nil }},
 	})
 	// The new binary is asked to rewrite the shims, once, after the swap.
-	if len(refreshed) != 1 || refreshed[0] != path {
+	if len(refreshed) != 1 || refreshed[0] != resolvedTestPath(t, path) {
 		t.Fatalf("shim refresh = %v", refreshed)
 	}
 	data, err := os.ReadFile(path)
@@ -407,7 +407,7 @@ func TestUpgradeJSONReportsRecoveryCreatedDuringConfirmation(t *testing.T) {
 		t.Fatalf("exit %d, stderr %s", code, stderr.String())
 	}
 	var result upgradeJSON
-	if err := json.Unmarshal(stdout.Bytes(), &result); err != nil || result.Status != "recovery pending" || result.Recovery != recovery || result.Channel != "stable" {
+	if err := json.Unmarshal(stdout.Bytes(), &result); err != nil || result.Status != "recovery pending" || result.Recovery != resolvedTestPath(t, recovery) || result.Channel != "stable" {
 		t.Fatalf("result %q: %v", stdout.String(), err)
 	}
 	if content, err := os.ReadFile(path); err != nil || string(content) != "old executable" {
@@ -438,7 +438,16 @@ func TestUpgradeReportsRecoveryBeforeReadingChannel(t *testing.T) {
 	code := RunWithOptions([]string{"upgrade", "--check", "--json"}, &stdout, &stderr, options)
 	var result upgradeJSON
 	if err := json.Unmarshal(stdout.Bytes(), &result); code != 1 || err != nil || result.Status != "recovery pending" ||
-		result.Recovery != recovery || result.Channel != "" || requests.Load() != 0 {
+		result.Recovery != resolvedTestPath(t, recovery) || result.Channel != "" || requests.Load() != 0 {
 		t.Fatalf("exit %d, stdout %q, stderr %q, decode %v, requests %d", code, stdout.String(), stderr.String(), err, requests.Load())
 	}
+}
+
+func resolvedTestPath(t *testing.T, path string) string {
+	t.Helper()
+	resolved, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return resolved
 }

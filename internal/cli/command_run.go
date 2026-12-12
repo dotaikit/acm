@@ -85,7 +85,7 @@ func runClientInstall(stdout, stderr io.Writer, options Options, call *parsed) i
 		writeClientUpdates(stdout, []core.ClientUpdate{result})
 	}
 	if err != nil {
-		return printCLIError(stderr, explainClientExec(err, "install "+id))
+		return printCLIError(stderr, explainClientInstall(err, result))
 	}
 	if !call.boolFlag("json") {
 		if result.State == "current" {
