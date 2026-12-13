@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"acm/internal/releasetest"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -33,7 +34,7 @@ func fixtureReleaseClient(asset string) *http.Client {
 		}
 		body := fmt.Sprintf(`{"tag_name":"v0.2.0","draft":false,"prerelease":false,"assets":[
 		  {"name":%q,"browser_download_url":"https://github.com/v1/opaque7"},
-		  {"name":"checksums.txt","browser_download_url":"https://github.com/v1/checksums.txt"}]}`, asset)
+		  {"name":"checksums.txt","browser_download_url":"https://github.com/v1/checksums.txt"},{"name":"checksums.txt.sig","browser_download_url":"https://github.com/checksums.txt.sig"},{"name":"checksums.txt.sshsig","browser_download_url":"https://github.com/checksums.txt.sshsig"}]}`, asset)
 		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body))}, nil
 	})}
 }
@@ -264,7 +265,7 @@ func outputContractHome(t *testing.T, path, input string, stdout io.Writer) (str
 				return command.Run()
 			},
 		},
-		Upgrade: UpgradeOptions{APIBaseURL: "https://release.example", GOOS: "linux", GOARCH: "amd64", Client: fixtureReleaseClient("acm_0.2.0_linux_amd64.tar.gz"),
+		Upgrade: UpgradeOptions{withdrawnVersions: []string{}, ReleaseKey: releasetest.PublicKey(), APIBaseURL: "https://release.example", GOOS: "linux", GOARCH: "amd64", Client: fixtureReleaseClient("acm_0.2.0_linux_amd64.tar.gz"),
 			install: func(context.Context, core.UpgradeOptions, core.UpgradeResult) (core.UpgradeResult, error) {
 				t.Error("the output contract must not download or replace acm")
 				return core.UpgradeResult{}, fmt.Errorf("unexpected install")
@@ -302,7 +303,7 @@ func TestR21UpgradeJSONExitPaths(t *testing.T) {
 			args := append([]string{"upgrade"}, strings.Fields(test.args)...)
 			code := RunWithOptions(append(args, "--json"), &stdout, &stderr, Options{
 				Home: home, IsTerminal: func() bool { return test.interactive }, Stdin: strings.NewReader("n\n"),
-				Upgrade: UpgradeOptions{GOOS: test.platform, GOARCH: "amd64", APIBaseURL: "https://release.example",
+				Upgrade: UpgradeOptions{withdrawnVersions: []string{}, ReleaseKey: releasetest.PublicKey(), GOOS: test.platform, GOARCH: "amd64", APIBaseURL: "https://release.example",
 					Executable: executable, Client: fixtureReleaseClient(test.asset)},
 			})
 			var report upgradeJSON
@@ -331,6 +332,7 @@ func TestR21UpgradeReportsNativeSameVersionInBothFormats(t *testing.T) {
 		}
 		var stdout, stderr bytes.Buffer
 		code := RunWithOptions(args, &stdout, &stderr, Options{Home: t.TempDir(), Upgrade: UpgradeOptions{
+			withdrawnVersions: []string{}, ReleaseKey: releasetest.PublicKey(),
 			APIBaseURL: "https://release.example", GOOS: "darwin", GOARCH: architecture, Client: fixtureReleaseClient(asset),
 		}})
 		if code != 0 || stderr.Len() != 0 || format == "" && !strings.Contains(stdout.String(), "(native build)") ||
@@ -385,7 +387,7 @@ func TestR21ReadmeRollbackWithBrokenLiveExecutable(t *testing.T) {
 		}
 		return start + script
 	}
-	helpers, rollback := block("acm_with_install_lock()"), block("requested=0.1.0\nprepare_legacy_selector()")
+	helpers, rollback := block("acm_probe()")+"\n"+block("acm_with_install_lock()"), block("requested=0.1.0\nprepare_legacy_selector()")
 	for _, test := range []struct {
 		name                     string
 		override, flock, prepare bool
@@ -433,7 +435,9 @@ case "$1" in
   *) exit 2 ;;
 esac
 `, 0o755)
-			env := []string{"HOME=" + home, "ACM_INSTALL_DIR=" + install, "PATH=/usr/bin:/bin"}
+			policy := filepath.Join(home, "withdrawn-versions.txt")
+			mustWriteFile(t, policy, "# fixture withdrawal policy\n", 0o600)
+			env := []string{"HOME=" + home, "ACM_INSTALL_DIR=" + install, "PATH=/usr/bin:/bin", "ACM_OFFLINE_POLICY=" + policy}
 			if test.override {
 				env = append(env, "candidate="+candidate)
 			}

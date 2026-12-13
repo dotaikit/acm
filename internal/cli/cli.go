@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"crypto/ed25519"
 	"errors"
 	"fmt"
 	"io"
@@ -40,11 +41,13 @@ type Options struct {
 }
 
 type UpgradeOptions struct {
-	APIBaseURL string
-	GOOS       string
-	GOARCH     string
-	Executable string
-	Client     *http.Client
+	APIBaseURL        string
+	GOOS              string
+	GOARCH            string
+	Executable        string
+	Client            *http.Client
+	ReleaseKey        ed25519.PublicKey
+	withdrawnVersions []string
 	// RefreshShims runs the new binary after an upgrade so it rewrites the
 	// shims it generates. Tests set it; nil runs '<executable> __refresh-shims'.
 	RefreshShims    func(executable string) error
@@ -239,16 +242,18 @@ func runUpgradeCommand(stdout, stderr io.Writer, options Options, call *parsed) 
 		}
 	}
 	upgradeOptions := core.UpgradeOptions{
-		APIBaseURL:      options.Upgrade.APIBaseURL,
-		Channel:         channel,
-		GOOS:            options.Upgrade.GOOS,
-		GOARCH:          options.Upgrade.GOARCH,
-		Executable:      options.Upgrade.Executable,
-		Client:          options.Upgrade.Client,
-		DownloadTimeout: options.Upgrade.downloadTimeout,
-		DownloadIdle:    options.Upgrade.downloadIdle,
-		Progress:        progress,
-		PhaseComplete:   recordPhase,
+		APIBaseURL:        options.Upgrade.APIBaseURL,
+		Channel:           channel,
+		GOOS:              options.Upgrade.GOOS,
+		GOARCH:            options.Upgrade.GOARCH,
+		Executable:        options.Upgrade.Executable,
+		Client:            options.Upgrade.Client,
+		ReleaseKey:        options.Upgrade.ReleaseKey,
+		WithdrawnVersions: options.Upgrade.withdrawnVersions,
+		DownloadTimeout:   options.Upgrade.downloadTimeout,
+		DownloadIdle:      options.Upgrade.downloadIdle,
+		Progress:          progress,
+		PhaseComplete:     recordPhase,
 	}
 	if !checkOnly {
 		progress(core.UpgradeProgress{Step: "check"})
@@ -256,6 +261,18 @@ func runUpgradeCommand(stdout, stderr io.Writer, options Options, call *parsed) 
 	start := time.Now()
 	check, err := core.CheckUpgrade(context.Background(), upgradeOptions)
 	recordPhase("release_lookup", time.Since(start))
+	if err != nil && check.CurrentWithdrawn {
+		endProgress()
+		if asJSON {
+			output := upgradeToJSON(check, upgradeCheckStatus(check))
+			output.Error = publicErrorText(err)
+			writeUpgradeJSON(output)
+		} else {
+			printUpgradeCheck(stdout, check)
+			report(formatErrorLine(err.Error()))
+		}
+		return 1
+	}
 	if err != nil {
 		if reportRecovery(err) {
 			return 1
@@ -266,10 +283,21 @@ func runUpgradeCommand(stdout, stderr io.Writer, options Options, call *parsed) 
 	if goos == "" {
 		goos = runtime.GOOS
 	}
+	status := upgradeCheckStatus(check)
+	if check.CurrentWithdrawn && (checkOnly || check.AssetURL == "" || goos == "windows") {
+		endProgress()
+		if asJSON {
+			output := upgradeToJSON(check, status)
+			output.Error = "The installed release was withdrawn."
+			writeUpgradeJSON(output)
+		} else {
+			printUpgradeCheck(stdout, check)
+		}
+		return 1
+	}
 	if !checkOnly && !check.AlreadyLatest && check.PackageManager == "" && goos == "windows" {
 		return failed(fmt.Errorf("%w: self-update is not supported on Windows. Current version kept. Run 'acm upgrade --check' with the same channel options, then follow the pinned Windows installer instructions in the README", core.ErrUpgradeInstall), check)
 	}
-	status := upgradeCheckStatus(check)
 	if !checkOnly {
 		for _, warning := range core.WritableExecutableAncestors(homeDir(options), options.Upgrade.Executable) {
 			report("acm: warning: " + publicText(warning))
@@ -315,7 +343,9 @@ func runUpgradeCommand(stdout, stderr io.Writer, options Options, call *parsed) 
 			return needAnswer(stderr, "replacing the acm binary needs confirmation", "--yes")
 		}
 		finishDiagnostics()
-		cliout.Record(stderr, upgradeVersionFields(check)...)
+		cliout.Record(stderr, append(upgradeVersionFields(check),
+			[2]string{"Executable", publicText(check.Executable)},
+			[2]string{"Rollback copy", publicText(check.Executable + ".old")})...)
 		if !confirm(options, stderr, "Upgrade now?") {
 			if asJSON {
 				writeUpgradeJSON(upgradeToJSON(check, "cancelled"))
@@ -386,6 +416,9 @@ func runUpgradeCommand(stdout, stderr io.Writer, options Options, call *parsed) 
 	if result.Updated {
 		printOutcome(statusOutput, "Updated acm to "+result.LatestVersion)
 		cliout.Record(statusOutput, [2]string{"executable", publicText(result.Executable)}, [2]string{"shims", shims})
+		if result.Rollback == "preserved" {
+			fmt.Fprintf(statusOutput, "Kept acm.old. The withdrawn executable is saved in %s. See README Rollback to clear recovery.\n", publicText(result.Recovery))
+		}
 	}
 	return exitCode
 }
@@ -655,16 +688,39 @@ func upgradeProgressOutput(write func(string), terminal bool) (func(core.Upgrade
 func printUpgradeCheck(stdout io.Writer, result core.UpgradeResult) {
 	cliout.Record(stdout, upgradeVersionFields(result)...)
 	switch {
+	case result.CurrentWithdrawn:
+		fmt.Fprintln(stdout, "Installed version was withdrawn. "+withdrawnInstallHelp(result))
+	case result.NoStableRelease:
+		fmt.Fprintln(stdout, "No formal release available.")
 	case result.CurrentIsNewer:
-		fmt.Fprintln(stdout, "Installed version is newer than the latest release.")
+		fmt.Fprintln(stdout, "Installed version is newer than the latest release. "+pinnedInstallHelp)
 	case result.AlreadyLatest:
 		fmt.Fprintln(stdout, "Already up to date.")
 	}
+	if result.PackageManager != "" {
+		fmt.Fprintln(stdout, packageReleasePolicy)
+	}
 }
+
+const pinnedInstallHelp = "See the pinned install instructions in the README to install the selected version."
+
+func withdrawnInstallHelp(result core.UpgradeResult) string {
+	if result.LatestVersion == "" {
+		return "No signed replacement was found on this channel. See the withdrawal runbook in the README."
+	}
+	return "See the withdrawal runbook in the README to install the replacement."
+}
+
+const packageReleasePolicy = "This install method receives formal releases only. See the standalone installer in the README for previews."
 
 func upgradeVersionFields(result core.UpgradeResult) [][2]string {
 	fields := [][2]string{{"Current version", result.CurrentVersion}}
-	if !result.AlreadyLatest && !result.CurrentIsNewer {
+	if result.CurrentWithdrawn && result.LatestVersion != "" {
+		fields = append(fields, [2]string{"Replacement version", result.LatestVersion})
+	} else if result.CurrentIsNewer {
+		fields = append(fields, [2]string{"Selected version", result.LatestVersion})
+	}
+	if !result.CurrentWithdrawn && !result.AlreadyLatest && !result.NoStableRelease {
 		target := result.LatestVersion
 		if strings.Contains(target, "-") {
 			target += " (pre-release)"
@@ -681,6 +737,12 @@ func upgradeVersionFields(result core.UpgradeResult) [][2]string {
 }
 
 func upgradeCheckStatus(result core.UpgradeResult) string {
+	if result.CurrentWithdrawn {
+		return "installed version withdrawn"
+	}
+	if result.NoStableRelease {
+		return "no formal release"
+	}
 	if result.ReinstallForArchitecture {
 		return "native reinstall available"
 	}

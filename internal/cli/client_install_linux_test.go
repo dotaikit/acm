@@ -223,10 +223,7 @@ func TestUpgradeRepairsLegacyManagedExecutableTree(t *testing.T) {
 func TestBootstrapSecuresExecutableDirectoryUnderUmask002(t *testing.T) {
 	home := t.TempDir()
 	executableDir := filepath.Join(home, ".local", "bin")
-	installer, err := filepath.Abs("../../install.sh")
-	if err != nil {
-		t.Fatal(err)
-	}
+	installer := fixtureInstaller(t)
 	downloads := completionDownloads(t)
 	for _, legacy := range []bool{false, true} {
 		if legacy {
@@ -285,7 +282,7 @@ func TestWritableExecutableAncestorsFollowBothHomePaths(t *testing.T) {
 		}
 	}
 	downloads := completionDownloads(t)
-	cmd := exec.Command("sh", "../../install.sh")
+	cmd := exec.Command("sh", fixtureInstaller(t))
 	cmd.Env = []string{"HOME=" + home, "PATH=" + filepath.Join(downloads, "bin") + ":/usr/bin:/bin",
 		"ACM_INSTALL_DIR=" + filepath.Dir(target), "ACM_VERSION=v1.2.3", "ACM_CHANNEL=pre", "ACM_COMPLETION=no", "FIXTURE_DOWNLOADS=" + downloads}
 	out, err := cmd.CombinedOutput()

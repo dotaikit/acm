@@ -3,6 +3,7 @@
 package cli
 
 import (
+	"acm/internal/releasetest"
 	"archive/tar"
 	"bytes"
 	"compress/gzip"
@@ -78,7 +79,7 @@ func TestUpgradeReplacedProcess(t *testing.T) {
 	defer server.Close()
 	var stderr bytes.Buffer
 	code := RunWithOptions([]string{"upgrade", "--yes"}, io.Discard, &stderr, Options{
-		Home: t.TempDir(), Upgrade: UpgradeOptions{APIBaseURL: server.URL, Client: server.Client()},
+		Home: t.TempDir(), Upgrade: UpgradeOptions{withdrawnVersions: []string{}, ReleaseKey: releasetest.PublicKey(), APIBaseURL: server.URL, Client: server.Client()},
 	})
 	if code != 1 || len(queried) != 0 || !strings.Contains(stderr.String(), "executable changed before the release query") {
 		t.Fatalf("upgrade exit %d, requests %d, stderr %q", code, len(queried), stderr.String())
@@ -103,7 +104,8 @@ func TestUpgradeDownloadBounds(t *testing.T) {
 				archive = oversizeUpgradeBinary(t)
 			}
 			requestClosed := make(chan struct{})
-			server := upgradeDownloadFixture(t, func(w http.ResponseWriter, r *http.Request, checksum bool) {
+			manifest := releasetest.Manifest("0.2.0", fmt.Sprintf("%x", sha256.Sum256(archive)), fixtureUpgradeAsset)
+			server := upgradeDownloadFixture(t, manifest, func(w http.ResponseWriter, r *http.Request, checksum bool) {
 				if checksum {
 					if test.name == "checksum oversize" {
 						w.Header().Set("Content-Length", "1048577")
@@ -113,7 +115,7 @@ func TestUpgradeDownloadBounds(t *testing.T) {
 						close(requestClosed)
 						return
 					}
-					fmt.Fprintf(w, "%x  %s\n", sha256.Sum256(archive), fixtureUpgradeAsset)
+					_, _ = w.Write(manifest)
 					return
 				}
 				switch test.name {
@@ -164,11 +166,11 @@ func TestUpgradeDownloadBounds(t *testing.T) {
 func TestUpgradeReportsSlowDownloadInTerminalAndInstalls(t *testing.T) {
 	t.Parallel()
 	archive := makeCLITarGzip(t, []byte(fixtureNewExecutable))
-	checksum := fmt.Sprintf("%x  %s\n", sha256.Sum256(archive), fixtureUpgradeAsset)
-	server := upgradeDownloadFixture(t, func(w http.ResponseWriter, r *http.Request, isChecksum bool) {
+	manifest := releasetest.Manifest("0.2.0", fmt.Sprintf("%x", sha256.Sum256(archive)), fixtureUpgradeAsset)
+	server := upgradeDownloadFixture(t, manifest, func(w http.ResponseWriter, r *http.Request, isChecksum bool) {
 		if isChecksum {
 			time.Sleep(1600 * time.Millisecond)
-			fmt.Fprint(w, checksum)
+			_, _ = w.Write(manifest)
 			return
 		}
 		// Stream the complete archive over 32 seconds, with data every two seconds.
@@ -230,9 +232,10 @@ func TestUpgradeReportsSlowDownloadInTerminalAndInstalls(t *testing.T) {
 func TestUpgradeStalledDownloadExitsWithUnreadTerminal(t *testing.T) {
 	t.Parallel()
 	archiveCancelled := make(chan struct{})
-	server := upgradeDownloadFixture(t, func(w http.ResponseWriter, r *http.Request, checksum bool) {
+	manifest := releasetest.Manifest("0.2.0", strings.Repeat("0", 64), fixtureUpgradeAsset)
+	server := upgradeDownloadFixture(t, manifest, func(w http.ResponseWriter, r *http.Request, checksum bool) {
 		if checksum {
-			fmt.Fprintf(w, "%064d  %s\n", 0, fixtureUpgradeAsset)
+			_, _ = w.Write(manifest)
 			return
 		}
 		defer close(archiveCancelled)
@@ -297,10 +300,11 @@ func TestUpgradeChecksumAndArchiveShareDownloadBudget(t *testing.T) {
 	t.Parallel()
 	archiveStarted := make(chan time.Time, 1)
 	archiveCancelled := make(chan struct{})
-	server := upgradeDownloadFixture(t, func(w http.ResponseWriter, r *http.Request, checksum bool) {
+	manifest := releasetest.Manifest("0.2.0", strings.Repeat("0", 64), fixtureUpgradeAsset)
+	server := upgradeDownloadFixture(t, manifest, func(w http.ResponseWriter, r *http.Request, checksum bool) {
 		if checksum {
 			time.Sleep(600 * time.Millisecond)
-			fmt.Fprintf(w, "%064d  %s\n", 0, fixtureUpgradeAsset)
+			_, _ = w.Write(manifest)
 			return
 		}
 		archiveStarted <- time.Now()
@@ -423,24 +427,27 @@ func TestUpgradeQueryProcess(t *testing.T) {
 
 func fixtureUpgradeOptions(home, endpoint string, client *http.Client) Options {
 	return Options{Home: home, Upgrade: UpgradeOptions{
+		withdrawnVersions: []string{}, ReleaseKey: releasetest.PublicKey(),
 		APIBaseURL: endpoint, Client: client, GOOS: "linux", GOARCH: "amd64", Executable: filepath.Join(home, "acm"),
 		downloadIdle: 5 * time.Second,
 	}}
 }
 
-func upgradeDownloadFixture(t *testing.T, serve func(http.ResponseWriter, *http.Request, bool)) *httptest.Server {
+func upgradeDownloadFixture(t *testing.T, manifest []byte, serve func(http.ResponseWriter, *http.Request, bool)) *httptest.Server {
 	t.Helper()
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/repos/dotaikit/acm/releases":
 			fmt.Fprint(w, "[]")
 		case "/repos/dotaikit/acm/releases/latest":
-			fmt.Fprintf(w, `{"draft":false,"tag_name":"v0.2.0","prerelease":false,"assets":[{"name":%q,"browser_download_url":%q},{"name":"checksums.txt","browser_download_url":%q}]}`,
-				fixtureUpgradeAsset, "https://"+r.Host+"/archive", "https://"+r.Host+"/checksum")
+			fmt.Fprintf(w, `{"draft":false,"tag_name":"v0.2.0","prerelease":false,"assets":[{"name":%q,"browser_download_url":%q},{"name":"checksums.txt","browser_download_url":%q},{"name":"checksums.txt.sig","browser_download_url":%q},{"name":"checksums.txt.sshsig","browser_download_url":"https://github.com/checksums.txt.sshsig"}]}`,
+				fixtureUpgradeAsset, "https://"+r.Host+"/archive", "https://"+r.Host+"/checksum", "https://"+r.Host+"/checksum.sig")
 		case "/archive":
 			serve(w, r, false)
 		case "/checksum":
 			serve(w, r, true)
+		case "/checksum.sig":
+			_, _ = w.Write(releasetest.Sign(manifest))
 		default:
 			http.NotFound(w, r)
 		}

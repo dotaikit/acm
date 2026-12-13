@@ -25,6 +25,7 @@ import (
 	"time"
 
 	"acm/internal/core"
+	"acm/internal/releasetest"
 )
 
 const releaseHost = "api.github.com"
@@ -45,17 +46,20 @@ func fixtureReleaseVersion(versionText string) string {
 	return number.Add(number, big.NewInt(1)).String() + ".0.0"
 }
 
-func measureUpgrade(acm cli, root, versionText, version string) {
+func measureUpgrade(acm cli, root, versionText, version string, signedFixture bool) {
 	asset := fmt.Sprintf("acm_%s_%s_%s.tar.gz", version, runtime.GOOS, runtime.GOARCH)
 	releasePath := "/repos/" + core.DefaultReleaseOwner + "/" + core.DefaultReleaseRepo + "/releases"
 	canary := "redaction-canary"
-	release := fmt.Sprintf(`{"draft":false,"tag_name":%q,"prerelease":false,"assets":[{"name":%q,"browser_download_url":%q},{"name":"checksums.txt","browser_download_url":%q}]}`,
-		"v"+version, asset, "https://"+releaseAssetHost+"/artifact?fixture="+canary, "https://"+releaseAssetHost+"/checksums.txt?fixture="+canary)
+	manifest := releasetest.Manifest(version, strings.Repeat("0", 64), asset)
+	release := fmt.Sprintf(`{"draft":false,"tag_name":%q,"prerelease":false,"assets":[{"name":%q,"browser_download_url":%q},{"name":"checksums.txt","browser_download_url":%q},{"name":"checksums.txt.sig","browser_download_url":%q},{"name":"checksums.txt.sshsig","browser_download_url":"https://github.com/checksums.txt.sshsig"}]}`,
+		"v"+version, asset, "https://"+releaseAssetHost+"/artifact?fixture="+canary, "https://"+releaseAssetHost+"/checksums.txt?fixture="+canary, "https://"+releaseAssetHost+"/checksums.txt.sig?fixture="+canary)
 	var stall atomic.Value
 	stall.Store("")
 	env, closeServer := localHTTPSFixture(acm.proxy, root, releaseHost, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		fault := stall.Load().(string)
 		switch r.URL.Path {
+		case "/repos/" + core.DefaultReleaseOwner + "/" + core.DefaultReleaseRepo + "/contents/deploy/withdrawn-versions.txt":
+			fmt.Fprintln(w, "# withdrawal policy fixture")
 		case releasePath:
 			if fault == "later page" {
 				if r.URL.Query().Get("page") == "1" {
@@ -78,7 +82,13 @@ func measureUpgrade(acm cli, root, versionText, version string) {
 				stallBody(w, r, false)
 				return
 			}
-			fmt.Fprintf(w, "%s  %s\n", strings.Repeat("0", 64), asset)
+			_, _ = w.Write(manifest)
+		case "/checksums.txt.sig":
+			if !signedFixture {
+				http.NotFound(w, r)
+				return
+			}
+			_, _ = w.Write(releasetest.Sign(manifest))
 		case "/artifact":
 			if fault == "archive body" {
 				stallBody(w, r, true)
@@ -110,15 +120,24 @@ func measureUpgrade(acm cli, root, versionText, version string) {
 		}
 		acm.run(label+" preserved binary", "", nil, 0, []string{versionText}, "version")
 	}
-	measure("upgrade checksum mismatch", writeBudget, func() time.Duration {
-		result := acm.execute("", env, "upgrade", "--yes")
-		assertFailure(result, "upgrade checksum mismatch", "verification failed: checksum mismatch",
-			"Report the failure before attempting another installation.")
-		return result.duration
-	})
-	stall.Store("HTTP status")
 	const retry = "Check the network connection, then retry 'acm upgrade'."
-	assertFailure(acm.execute("", env, "upgrade", "--yes"), "upgrade HTTP status", "download failed (archive): HTTP status 502", retry)
+	if signedFixture {
+		measure("upgrade checksum mismatch", writeBudget, func() time.Duration {
+			result := acm.execute("", env, "upgrade", "--yes")
+			assertFailure(result, "upgrade checksum mismatch", "verification failed: checksum mismatch",
+				"Report the failure before attempting another installation.")
+			return result.duration
+		})
+		stall.Store("HTTP status")
+		assertFailure(acm.execute("", env, "upgrade", "--yes"), "upgrade HTTP status", "download failed (archive): HTTP status 502", retry)
+	} else {
+		measure("upgrade missing signature", writeBudget, func() time.Duration {
+			result := acm.execute("", env, "upgrade", "--yes")
+			assertFailure(result, "upgrade missing signature", "could not download release manifest signature",
+				"Report the failure before attempting another installation.")
+			return result.duration
+		})
+	}
 
 	for _, probe := range []struct {
 		fault, arg, message          string
@@ -129,6 +148,9 @@ func measureUpgrade(acm cli, root, versionText, version string) {
 		{"checksum body", "--yes", "download failed (checksum): no bytes received for 45s", 45 * time.Second, 47 * time.Second, time.Second},
 		{"archive body", "--yes", "download failed (archive): no bytes received for 45s", 46 * time.Second, 48 * time.Second, time.Second},
 	} {
+		if probe.fault == "archive body" && !signedFixture {
+			continue
+		}
 		stall.Store(probe.fault)
 		label := "upgrade stall " + probe.fault
 		command := []string{"upgrade", probe.arg}

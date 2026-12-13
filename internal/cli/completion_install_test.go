@@ -1,6 +1,8 @@
 package cli
 
 import (
+	"acm/internal/releaseauth"
+	"acm/internal/releasetest"
 	"archive/tar"
 	"bytes"
 	"compress/gzip"
@@ -29,7 +31,7 @@ func TestInstallShellCompletion(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	installer := filepath.Join(root, "install.sh")
+	installer := fixtureInstaller(t)
 	readme := string(mustReadCLI(t, filepath.Join(root, "README.md")))
 	_, removal, _ := strings.Cut(readme, "### Remove installer-managed tab completion")
 	uninstall := map[string]string{
@@ -234,7 +236,9 @@ esac
 		t.Fatal(err)
 	}
 	mustWriteFile(t, filepath.Join(dir, archive), buffer.String(), 0o600)
-	mustWriteFile(t, filepath.Join(dir, "checksums.txt"), fmt.Sprintf("%x  %s\n", sha256.Sum256(buffer.Bytes()), archive), 0o600)
+	manifest := releasetest.Manifest("1.2.3", fmt.Sprintf("%x", sha256.Sum256(buffer.Bytes())), archive)
+	mustWriteFile(t, filepath.Join(dir, "checksums.txt"), string(manifest), 0o600)
+	mustWriteFile(t, filepath.Join(dir, "checksums.txt.sshsig"), string(releaseauth.SSHSignature(releasetest.PrivateKey(), manifest)), 0o600)
 	mustWriteFile(t, filepath.Join(dir, "bin", "curl"), `#!/bin/sh
 while [ "$#" -gt 0 ]; do
   case "$1" in
@@ -244,7 +248,10 @@ while [ "$#" -gt 0 ]; do
   esac
   shift
 done
-cp "$FIXTURE_DOWNLOADS/$asset" "$out"
+case "$asset" in
+  withdrawn-versions.txt?ref=main) printf '# fixture policy\n' > "$out"; printf '200 ' ;;
+  *) cp "$FIXTURE_DOWNLOADS/$asset" "$out" ;;
+esac
 `, 0o700)
 	return dir
 }
@@ -258,4 +265,26 @@ func sectionCode(t *testing.T, doc, section, language string) string {
 		t.Fatalf("%s has no %s block", section, language)
 	}
 	return code
+}
+
+func fixtureInstaller(t *testing.T) string {
+	t.Helper()
+	requireCompletionTool(t, "ssh-keygen")
+	source := string(mustReadCLI(t, "../../install.sh"))
+	path := filepath.Join(t.TempDir(), "install.sh")
+	signer := releaseauth.SSHSignerLine(releasetest.PublicKey())
+	const prefix = "acm_release_signer="
+	lines := strings.Split(source, "\n")
+	count := 0
+	for i, line := range lines {
+		if strings.HasPrefix(line, prefix) {
+			lines[i] = prefix + "'" + signer + "'"
+			count++
+		}
+	}
+	if count != 1 {
+		t.Fatalf("expected one installer signer assignment, got %d", count)
+	}
+	mustWriteFile(t, path, strings.Join(lines, "\n"), 0o700)
+	return path
 }

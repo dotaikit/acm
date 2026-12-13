@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"acm/internal/core"
+	"acm/internal/releasetest"
 )
 
 const samples = 25
@@ -131,7 +132,8 @@ func run() {
 		must(err)
 		fmt.Printf("binary\t%s\tsha256=%x\n", versionText, sha256.Sum256(digest))
 	} else {
-		build := exec.Command("go", "build", "-trimpath", "-ldflags=-s -w -X acm/internal/core.Version=0.1.0", "-o", acm.binary, "./cmd/acm")
+		flags := fmt.Sprintf("-s -w -X acm/internal/core.Version=0.1.0 -X acm/internal/releaseauth.publicKey=%x", releasetest.PublicKey())
+		build := exec.Command("go", "build", "-trimpath", "-buildvcs=false", "-ldflags="+flags, "-o", acm.binary, "./cmd/acm")
 		build.Env = append(os.Environ(), "HOME="+acm.home, "CGO_ENABLED=0", "GOTOOLCHAIN=local", "GOPROXY=off")
 		buildResult := captureCommand(build, "", 2*time.Minute)
 		buildResult.expect("build fixture acm", 0, "")
@@ -171,7 +173,7 @@ func run() {
 		measureLaunchChain(acm, root, node)
 	}
 	measureShims(acm, root)
-	measureUpgrade(acm, root, versionText, release)
+	measureUpgrade(acm, root, versionText, release, binary == "")
 }
 
 func measurePackageTrees(acm cli, root string) {

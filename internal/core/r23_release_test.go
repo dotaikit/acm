@@ -1,6 +1,7 @@
 package core
 
 import (
+	"acm/internal/releasetest"
 	"context"
 	"errors"
 	"fmt"
@@ -37,7 +38,9 @@ func TestReleaseRedirectsStayOnAllowedOrigins(t *testing.T) {
 							http.Redirect(w, r, destination.URL, http.StatusFound)
 							return
 						}
-						fmt.Fprintf(w, "%064x  %s\n", 1, asset)
+						_, _ = w.Write(releasetest.Manifest("2.0.0", fmt.Sprintf("%064x", 1), asset))
+					case "/checksum.sig":
+						_, _ = w.Write(releasetest.Sign(releasetest.Manifest("2.0.0", fmt.Sprintf("%064x", 1), asset)))
 					case "/archive":
 						http.Redirect(w, r, destination.URL, http.StatusFound)
 					default:
@@ -45,8 +48,8 @@ func TestReleaseRedirectsStayOnAllowedOrigins(t *testing.T) {
 							http.Redirect(w, r, destination.URL, http.StatusFound)
 							return
 						}
-						fmt.Fprintf(w, `{"tag_name":"v2.0.0","draft":false,"prerelease":false,"assets":[{"name":%q,"browser_download_url":%q},{"name":"checksums.txt","browser_download_url":%q}]}`,
-							asset, "https://"+r.Host+"/archive", "https://"+r.Host+"/checksum")
+						fmt.Fprintf(w, `{"tag_name":"v2.0.0","draft":false,"prerelease":false,"assets":[{"name":%q,"browser_download_url":%q},{"name":"checksums.txt","browser_download_url":%q},{"name":"checksums.txt.sig","browser_download_url":%q},{"name":"checksums.txt.sshsig","browser_download_url":"https://github.com/checksums.txt.sshsig"}]}`,
+							asset, "https://"+r.Host+"/archive", "https://"+r.Host+"/checksum", "https://"+r.Host+"/checksum.sig")
 					}
 				}))
 				defer origin.Close()
@@ -56,7 +59,7 @@ func TestReleaseRedirectsStayOnAllowedOrigins(t *testing.T) {
 						t.Fatal(err)
 					}
 				}
-				options := UpgradeOptions{APIBaseURL: origin.URL, Client: origin.Client(), Current: "1.0.0", Executable: executable, GOOS: "linux", GOARCH: "amd64"}
+				options := UpgradeOptions{WithdrawnVersions: []string{}, ReleaseKey: releasetest.PublicKey(), APIBaseURL: origin.URL, Client: origin.Client(), Current: "1.0.0", Executable: executable, GOOS: "linux", GOARCH: "amd64"}
 				if stage == "pre" {
 					options.Channel = "pre"
 				}
@@ -81,7 +84,7 @@ func TestReleaseRejectsAmbiguousMetadataAndChecksum(t *testing.T) {
 			fmt.Fprint(w, `{"tag_name":"v1.0.0","draft":false,"prerelease":false}`, extra)
 		}))
 		var release releaseInfo
-		err := getReleaseJSON(context.Background(), UpgradeOptions{Client: server.Client(), APIBaseURL: server.URL}, server.URL, &release)
+		err := getReleaseJSON(context.Background(), UpgradeOptions{WithdrawnVersions: []string{}, ReleaseKey: releasetest.PublicKey(), Client: server.Client(), APIBaseURL: server.URL}, server.URL, &release)
 		server.Close()
 		if err == nil {
 			t.Fatal("accepted ambiguous release metadata")

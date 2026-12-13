@@ -1,6 +1,7 @@
 package core
 
 import (
+	"acm/internal/releasetest"
 	"context"
 	"fmt"
 	"net/http"
@@ -16,6 +17,8 @@ func TestUpgradeSelectsNativeDarwinArm64(t *testing.T) {
 		"acm_0.2.0_linux_amd64.tar.gz",
 		"acm_0.2.0_linux_arm64.tar.gz",
 		"checksums.txt",
+		"checksums.txt.sig",
+		"checksums.txt.sshsig",
 	}
 	var server *httptest.Server
 	server = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -60,6 +63,7 @@ func TestUpgradeSelectsNativeDarwinArm64(t *testing.T) {
 				return test.translated, test.silicon
 			}
 			result, err := CheckUpgrade(context.Background(), UpgradeOptions{
+				WithdrawnVersions: []string{}, ReleaseKey: releasetest.PublicKey(),
 				APIBaseURL: server.URL,
 				Current:    "0.1.0",
 				GOOS:       test.goos,
@@ -80,6 +84,7 @@ func TestUpgradeSelectsNativeDarwinArm64(t *testing.T) {
 	t.Run("same-version Rosetta reinstall", func(t *testing.T) {
 		hostArchProbe = func() (bool, bool) { return true, true }
 		result, err := CheckUpgrade(context.Background(), UpgradeOptions{
+			WithdrawnVersions: []string{}, ReleaseKey: releasetest.PublicKey(),
 			APIBaseURL: server.URL, Current: "0.2.0", GOOS: "darwin", Client: server.Client(),
 		})
 		if err != nil || result.AlreadyLatest || !result.ReinstallForArchitecture ||

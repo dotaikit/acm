@@ -12,7 +12,7 @@ Stderr notices use `acm: note:` for backups and other completed actions, `acm: h
 | --- | --- |
 | `version` | `version`, `commit`, `build_date` |
 | `doctor` | `checks`, with `name`, `status`, and `detail` |
-| `upgrade` | `current`, `channel`, `latest`, `status`, `asset`, `managed_by`, `upgrade_command`, `executable`, `shims`, `rollback`, `recovery`, `timings_ms`; `error` on failure and `help` when requested with `--help` |
+| `upgrade` | `current`, `channel`, `latest`, `status`, `asset`, `managed_by`, `upgrade_command`, `executable`, `shims`, `rollback`, `recovery`, `timings_ms`. Optional fields include `requested_channel` and `release_policy` for package-manager installations, `error` on failure, and `help` for usage or recovery guidance. |
 | `client list` | `clients`, with `client`, `installed`, `version`, `path`, and an optional `problem` |
 | `client install`, `client update` | `clients`, with `client`, `state`, `current`, and `target` |
 | `config status` | `clients`, with `client`, `state`, `config`, `edited`, `base_edited`, and `problem` |
@@ -23,7 +23,9 @@ Stderr notices use `acm: note:` for backups and other completed actions, `acm: h
 | `config field list` | `client` and `fields`, with `file`, `key`, `scope`, and `custom` |
 | `schema list`, `schema show` | Schema records have `client`, `kind`, `location`, `version`, `fetched_at`, and `error`. The list wraps them in `schemas`. |
 
-Upgrade checks report `up-to-date`, `installed version is newer`, `update available`, or `native reinstall available`. Upgrade attempts can also report `updated`, `confirmation required`, `cancelled`, `failed`, or `recovery pending`. A result with `status` set to `updated` can still exit 1 if a post-install step failed. Diff changes include `file`, `key`, `label`, `from`, `to`, and `secret`. Secret changes use `changed` for both values.
+Upgrade checks report `up-to-date`, `installed version is newer`, `update available`, or `native reinstall available`. When the installed version is newer, `help` points to the pinned installer for the selected version. Homebrew and Scoop always use `stable` as the effective `channel`. Their `requested_channel` is the saved or one-shot selection and `release_policy` explains where previews are available. A package-manager check exits 0 with status `no formal release` and an empty `latest` when there is no signed formal release. If the installed version was withdrawn, the check exits 1 with status `installed version withdrawn`. In that case, `latest` contains the selected non-withdrawn version when available. If its lookup fails, `latest` is empty and `error` contains the lookup failure. A successful replacement of a withdrawn version reports `rollback: "preserved"` and the `recovery` directory containing the withdrawn executable.
+
+Upgrade attempts can also report `updated`, `confirmation required`, `cancelled`, `failed`, or `recovery pending`. A result with `status` set to `updated` can still exit 1 if a post-install step failed. Diff changes include `file`, `key`, `label`, `from`, `to`, and `secret`. Secret changes use `changed` for both values.
 
 ## Special formats
 
@@ -52,7 +54,7 @@ Unless specified below, 0 means success, including a cancelled prompt or a no-op
 | --- | --- |
 | `help`, `version`, `completion` | Follow the general rule. |
 | `doctor` | 1 if any check is `error`. Missing paths and warnings alone exit 0. |
-| `upgrade` | A check exits 0 for any successful lookup. Replacing the binary on Windows exits 1 when a manual update is available. Lookup, install, and shim refresh failures exit 1. |
+| `upgrade` | A successful check exits 0 for an allowed installed version and 1 for a withdrawn installed version. Replacing the binary on Windows exits 1 when a manual update is available. Lookup, install, and shim refresh failures exit 1. |
 | `upgrade channel` | Follow the general rule. |
 | `client list` | 1 if the named client's package cannot be validated. An all-client listing reports per-client problems in its rows. |
 | `client install`, `client remove`, `client pin`, `client unpin`, `client migrate` | Follow the general rule. |

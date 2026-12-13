@@ -1,8 +1,8 @@
 # acm maturity scorecard
 
-Last updated 2026-12-11 (round 22 host L2). Confirmed on 2026-12-06: the target for all seven dimensions is L4.
+Last updated 2026-12-13 (round 25 operations). Confirmed on 2026-12-06: the target for all seven dimensions is L4.
 
-The product as a whole is L2: all seven dimensions are L2. Reliability rose in round 15, when a restart drill on the author's macOS machine met the restart check (the author accepted a macOS restart as that evidence; a Linux restart is not measured). Round 13 and round 15 evidence comes from the published `0.1.0-pre.5` and `0.1.0-pre.6` installed on the author's machines on 2026-12-10; operations keeps its dated 2026-12-09 uninstall and rollback drill. No client was started, and evidence records hold no config bodies, names, endpoints, or keys. Round 17 rechecked the levels on the published `0.1.0-pre.7`. The fourth expert review agreed that every dimension stays L2 and found the defects listed under Round 17 open gaps, which block a commercial release. Rounds 18 and 19 fixed them and a macOS launch hang, and round 20 rechecked the levels on the published `0.1.0-pre.9`. The fifth expert review agreed that every dimension stays L2 and found the defects listed under Round 20 open gaps, which block the first formal release. Round 21 fixed them and set the CLI output standard, and round 22 rechecked the levels on the published `0.1.0-pre.11`. The sixth expert review agreed that every dimension stays L2 and found the defects listed under Round 22 open gaps; round 23 fixed them, and the first formal release moves to round 24.
+The product as a whole is L2: all seven dimensions are L2. Reliability rose in round 15, when a restart drill on the author's macOS machine met the restart check (the author accepted a macOS restart as that evidence; a Linux restart is not measured). Round 13 and round 15 evidence comes from the published `0.1.0-pre.5` and `0.1.0-pre.6` installed on the author's machines on 2026-12-10; operations keeps its dated 2026-12-09 uninstall and rollback drill. No client was started, and evidence records hold no config bodies, names, endpoints, or keys. Round 17 rechecked the levels on the published `0.1.0-pre.7`. The fourth expert review agreed that every dimension stays L2 and found the defects listed under Round 17 open gaps, which block a commercial release. Rounds 18 and 19 fixed them and a macOS launch hang, and round 20 rechecked the levels on the published `0.1.0-pre.9`. The fifth expert review agreed that every dimension stays L2 and found the defects listed under Round 20 open gaps, which block the first formal release. Round 21 fixed them and set the CLI output standard, and round 22 rechecked the levels on the published `0.1.0-pre.11`. The sixth expert review agreed that every dimension stays L2 and found the defects listed under Round 22 open gaps; round 23 fixed them, and the first formal release moves to round 24. Round 24 verified `0.1.0-pre.12` on the author's Mac and fixed its three findings. Round 25 reviewed operations three times; every dimension stays L2, the findings were fixed or deferred as listed under Round 25 open gaps, and the first formal release moves to round 26.
 
 ## Round 22 environment
 
@@ -315,16 +315,16 @@ Gaps:
 
 ## operations
 
-**Current L2. Target L4, confirmed on 2026-12-06.** The round 10 host drill met the uninstall, rollback, and boot-integration criterion. On 2026-12-09 the host completed a saved-channel self-update from `0.1.0-pre.3` to `0.1.0-pre.4`, which closed G6 and met the second L2 check. On 2026-12-10 the same channel self-updated to `0.1.0-pre.5` with `acm upgrade --yes` in 12.3 s; `acm.old` is the backed-up pre.4. Round 11 used the workspace build in Docker.
+**Current L2. Target L4, confirmed on 2026-12-06.** The round 10 host drill met the uninstall, rollback, and boot-integration criterion. On 2026-12-09 the host completed a saved-channel self-update from `0.1.0-pre.3` to `0.1.0-pre.4`, which closed G6 and met the second L2 check. On 2026-12-10 the same channel self-updated to `0.1.0-pre.5` with `acm upgrade --yes` in 12.3 s; `acm.old` is the backed-up pre.4. Round 11 used the workspace build in Docker. Round 25 (2026-12-13) re-ran the operations paths on the workspace build in offline Docker, added signed releases, the withdrawal policy, the performance-gate record, and the committed walkthrough harness. Operations stays L2: L3 still needs another user to finish install, upgrade, and rollback from the docs, and L4 needs hosted operation by someone other than the author.
 
 | Level | Checkable statement | 2026-12-09 |
 | --- | --- | --- |
 | L1 | The acm installed on this machine answers `version` and `help` | Met. Both exited 0 on the manually installed `0.1.0-pre.2`. Help shows the redesigned grammar. |
-| L1 | Image tests cover verified installation, checksum refusal, confirmation, package-managed installs, explicit channel selection and persistence, and Windows check and self-update behavior | Met. The final round 11 Docker suite passed. It covered checksum acceptance and refusal, confirmation and a competing install, package-manager instructions, stable and pre selection, one-shot `--pre`, and Windows up-to-date and unsupported paths. |
+| L1 | Image tests cover verified installation, checksum refusal, confirmation, package-managed installs, explicit channel selection and persistence, and Windows check and self-update behavior | Met; rechecked 2026-12-13, when the round 25 Docker suite with signature refusal, withdrawal, and package-managed formal-only cases passed. The final round 11 Docker suite passed. It covered checksum acceptance and refusal, confirmation and a competing install, package-manager instructions, stable and pre selection, one-shot `--pre`, and Windows up-to-date and unsupported paths. |
 | L2 | The author completes one upgrade on the saved channel, and the old binary still runs if it fails | **Met on 2026-12-09.** `0.1.0-pre.3`, the first release with the fixed updater, was installed by the README pinned bootstrap with `ACM_CHANNEL=pre` (94 s, checksum verified, `acm.old` byte-identical to the previous build). After `0.1.0-pre.4` was published, `acm upgrade --check` on the saved `pre` channel selected it, and `acm upgrade --yes --json` exited 0 in 95 s with `status: updated`, `shims: refreshed`, and `rollback: published`. `acm.old` was byte-identical to the pre.3 backup and reported pre.3; shims and the npm wrapper carried the pre.4 header; the channel stayed `pre`; no recovery directory remained; a second check reported `up-to-date`. In round 10 the old updater's three failed attempts left the previous executable runnable. |
 | L2 | Uninstall, rollback, and boot integration are checked on the author's machine | **Met.** Restored pre1 from `acm.old` and confirmed its version. Pre1 still listed managed clients and lacked the newer `config list` command. Restored pre2, moved the uninstall files to backup, and confirmed acm and its shims were absent from PATH. Read-only before and after scans found no acm-owned systemd, cron, launch-agent, or shell startup entries. The pre2 restore matched all 7,008 file checksums and the recorded modes and link targets. Boot evidence is the registration scan. |
-| L3 | Install, upgrade, and rollback have automated tests, and another user can finish them from the docs | Partly met. The author completed manual install, uninstall, and rollback on the host in round 10. Round 11 offline fixtures exercised the revised instructions. Independent operation and the committed installer harness remain open. |
-| L4 | Publishing, checksum, and channel rules can be operated by someone other than the author against the written targets | Open. The published `v0.1.0-pre.2` predates the revised workflow. Round 11 fixtures covered draft repair, published-release reconciliation, package hash verification, and independent retry paths. Hosted publication, native package managers, and independent operation remain open. |
+| L3 | Install, upgrade, and rollback have automated tests, and another user can finish them from the docs | Partly met. The author completed manual install, uninstall, and rollback on the host in round 10. Round 11 offline fixtures exercised the revised instructions. Independent operation and the committed installer harness remain open. On 2026-12-13 the offline installer, README, package, and release walkthroughs were committed under `deploy/testdata/operations` and passed in Docker; independent operation remains open. |
+| L4 | Publishing, checksum, and channel rules can be operated by someone other than the author against the written targets | Open. The published `v0.1.0-pre.2` predates the revised workflow. Round 11 fixtures covered draft repair, published-release reconciliation, package hash verification, and independent retry paths. Hosted publication, native package managers, and independent operation remain open. On 2026-12-13 release fixtures covered signing, the exact-commit gate record, withdrawal, signed-only Latest reconciliation, and package retry from signed release assets; hosted and independent operation remain open. |
 | L5 | Measured continuously, capacity and cost planned | Open. The workflow includes an advisory measurement and the release instructions include an operator gate. |
 
 | Round 10 evidence | 2026-12-09 result |
@@ -361,18 +361,42 @@ The solo `go run ./internal/performance` run started after the other checks fini
 | Upgrade stall on Latest, total | 10013.871 |
 | Upgrade stall on archive body, total | 6024.993 |
 
+### Round 25 evidence
+
+| Area | Verified on 2026-12-13 |
+| --- | --- |
+| Signed releases | The release workflow signs `checksums.txt` with Ed25519 twice: a raw signature checked by the updater and an SSHSIG signature checked by both installers with `ssh-keygen -Y verify`. The signed manifest binds the version. Every path checks signature, version, and checksum before running a candidate, and fails closed. Fixtures refused corrupt bytes, a substituted archive with a matching manifest, a missing signature, and another key, with the live binary and `acm.old` unchanged. Selection skips releases without signature assets. |
+| Withdrawal | `deploy/withdrawn-versions.txt` is honoured by Latest reconciliation, both updater channels, both installers, manual installs, the Scoop rollback, and package publication, and is rechecked immediately before promotion. A withdrawn live binary is never kept as `acm.old`. `upgrade --check` reports an installed withdrawn version with exit 1 and the safe version. |
+| Release gates | Formal publication requires a passing performance-gate record for the exact tagged commit; Latest reconciliation promotes only gated tags with verified signed assets. Formal and preview tags must descend from `main` or `dev`. The signing key lives in the `release` environment; only the owner can push. |
+| Packages | Homebrew and Scoop ship formal releases only; package-managed installs never announce a preview. Package metadata is generated at release, covered by the signature, and attached to the release; a retry republishes those bytes without the Actions artifact. A missing credential fails its job. The stale public tap and bucket entries were removed. |
+| Installers and recovery | Every executable probe is bounded at 5 s; a mkdir lock never runs the live binary. Recovery restored `acm.old` when the live binary hung. Installers and manual blocks refuse group- or world-writable existing executables before running them. |
+| Gates | Docker suite with `--network=none`, race, vet, gofmt, five cross-builds, both walkthrough replays, and host `go test ./...` with a temporary HOME passed. A solo performance run met 77 of 77 targets. The Windows PowerShell 5.1 fixture has not yet run natively. |
+
 ### Open gaps
 
 | Gap | Open work | Target |
 | --- | --- | --- |
-| G1 · B1 · Loaded executable identity | On macOS and systems without usable procfs, a pathname snapshot can accept a replacement made between exec and Go package initialization. | Operations follow-up. Bind self-update to the loaded executable or refuse replacement when its identity is unavailable. In a native test, replace the path before initialization and verify zero release requests and preservation of the live and rollback bytes. |
-| G2 · A20 · Installer fixture harness | The installer and README walkthrough harnesses used for round 11 still need to be committed. | Installer testing round. Commit an offline harness that reproduces the selection, lock, interruption, download, and recovery cases against fixture state. |
+| G1 · B1 · Loaded executable identity | On macOS and systems without usable procfs, a pathname snapshot can accept a replacement made between exec and Go package initialization. | Round 26 (O6). Bind self-update to the loaded executable or refuse replacement when its identity is unavailable. In a native test, replace the path before initialization and verify zero release requests and preservation of the live and rollback bytes. |
+| G2 · A20 · Installer fixture harness | Closed in round 25: the offline walkthroughs are committed under `deploy/testdata/operations`. | — |
 | G2/G3 · Native PowerShell | Installer and restore evidence comes from stand-ins. Native PowerShell, NTFS ACL enforcement, and the Restricted-policy instructions remain unverified. | Windows operations drill. Walk the installer, manual ZIP path, and state restore under native PowerShell, including timeout, interrupted replacement, and ACL checks in an isolated home. |
 | G3 · Native Homebrew | Rollback and return to the current version were exercised with a command stand-in. | Native macOS package drill. Perform rollback and return using Homebrew and verify the PATH-resolved version after each step. |
 | G3 · Native Scoop | Rollback, side-by-side installation, and version verification were exercised with stand-ins. | Native Windows package drill. Walk retained-version and cleaned-up-version rollback paths and verify the PATH-resolved version and availability of the working app. |
 | G4 · Hosted Actions and public bootstrap | GitHub CLI fixtures and workflow checks covered scheduling and publication logic. The isolated bootstrap used loopback assets. | First formal release. Exercise hosted queues, reruns, and package publication, then run the isolated public bootstrap after the revised installers reach the default branch. Verify checksum, installed version, and effective channel. |
-| G5 · Provenance | The archive and checksum come from the same release. Signed provenance remains open. | User decision on whether to require signed provenance and which verification policy to adopt. |
+| G5 · Provenance | Closed in round 25: Ed25519-signed checksum manifests are verified by the updater and both installers. Signing authority rests on owner-only write access; approval, a tag ruleset, or offline signing can be added later. | — |
 | G7 · B16 · Native Windows managed clients | Managed client install, update, and launch still need Windows-aware npm invocation, executable validation, and native shims. | Windows managed-client feature round. Use fixture packages in an isolated home to verify native install, `client run`, PATH shim launch, and prior-version preservation on failed update. |
+
+### Round 25 open gaps
+
+From the round 25 operations review (three reviews, 2026-12-12 to 2026-12-13). All five reviewers judged operations to block launch in each review. Round 25 fixed O1–O5, O7, O8, O10, N1, N3–N16, P1–P10, and the minors in the workspace; N2 closes with the round's commit. The user deferred the rows below.
+
+| Gap | Open work | Target |
+| --- | --- | --- |
+| O6 · G1 · Loaded executable identity | See G1 above | Round 26 |
+| O9 · Combined rollback | Rollback of state and binary is not resumable as one step | Round 26 |
+| P5 · Direct tag on an old commit | A tag pushed on a commit before the gated workflow runs that commit's own workflow; this relies on owner-only write access | Accepted risk; documented in the README |
+| Hosted rehearsal | A second operator runs the release, withdrawal, and package retry on hosted Actions | Round 26 formal release gate |
+| Native drills | Native PowerShell 5.1 (including `deploy/testdata/operations/windows-walk.ps1`), Homebrew, and Scoop walkthroughs | Round 26 formal release gate |
+| Signed pre-release | No published release is signed yet; the next pre-release is the first that signed installers and the updater accept | Round 26 |
 
 ### Round 22 open gaps
 
@@ -441,11 +465,11 @@ From the fourth expert review (2026-12-10). Round 16 closed the round 15 gaps S1
 
 ## Next round
 
-**r24 · First formal release.**
+**r26 · First formal release.**
 
-- Publish the round 23 fixes as a pre-release and repeat the host checks they touch: interactive launch on macOS (terminal queries with DA1), `client install` and `client update` progress, the grouped `config list`, and the author's macOS launch timing (round 23 criterion 17).
-- Squash-merge to `main` and publish the first formal release. Record the hosted Latest marking, both package jobs, and the public bootstrap from the default branch. Use native PowerShell, Homebrew, and Scoop for the platform walkthroughs.
-- Track B1 and A20 in the operations follow-ups and B16 in the Windows managed-client feature round. G5 remains a user decision.
+- Publish the round 25 work as the first signed pre-release and upgrade to it on the author's machines.
+- Gates before the formal tag: a solo performance run with a passing gate record for the tagged commit, the native PowerShell 5.1, Homebrew, and Scoop drills, and a hosted rehearsal by a second operator.
+- Close O6 and O9, then squash-merge to `main` and publish the first formal release. Record the hosted Latest marking, both package jobs, and the public bootstrap from the default branch.
 
 ## History
 
@@ -486,5 +510,8 @@ From the fourth expert review (2026-12-10). Round 16 closed the round 15 gaps S1
 | 2026-12-11 | r21-review-fixes | Plan dated 2026-12-10, status done | Fixed W1–W15 and set the CLI output standard (`docs/cli.md`, aligned rows and records, `-j`, cancel exits 0, control-character replacement, output contract test). Upgrade output gained step labels, an in-place download line, and a 45 s download idle limit. Docker gates passed; both timer modes 77 of 77. Published as `0.1.0-pre.11`. |
 | 2026-12-11 | r22-host-l2 | Published `0.1.0-pre.11` on the author's Linux machine and Mac | Upgrade pre.10 → pre.11, read-only checks, Rosetta → arm64 on the Mac, end-to-end walk, and the host timer (77 of 77). All dimensions stay L2. The sixth review found R1–R15 for round 23. |
 | 2026-12-11 | r23-review-fixes | Plan dated 2026-12-11, status done | Fixed R1–R5, R7, R8, R10–R14, and the minors; R6 and R9 dropped by the user. Terminal queries are followed by DA1; `client install` and `client update` show progress; `config list` is grouped again. Docker gates passed; `--binary` 77 of 77, default 92 of 93 under host load. Not yet published. |
+| 2026-12-11 | r24-mac-verify | Plan dated 2026-12-11, status done | Published `0.1.0-pre.12` checked on the author's Mac: upgrade, read-only listings, install progress, and interactive launch pass. Three findings: darwin temp-path test failures, contradicting npm network errors, and shim overhead of about 46 ms. |
+| 2026-12-12 | r24-mac-fixes | Plan dated 2026-12-12, status done | Fixed all three: tests compare resolved temp paths, a failed install prints one error naming the cause, and the shim skips its path audit when acm is outside the managed tree. |
+| 2026-12-13 | r25-operations | Plan dated 2026-12-12, status done | Three five-reviewer operations reviews. Added signed releases, the withdrawal policy, the exact-commit gate record, formal-only packages, bounded probes, and the committed walkthrough harness; closed G2 · A20 and G5. Operations stays L2; the first formal release moves to round 26. |
 
 Conclusions through round 9 follow the earlier scorecard and plan summaries. Round 10 follows its host and Docker evidence. Round 11 follows its offline Docker evidence and review dispositions.

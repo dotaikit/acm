@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"acm/internal/releasetest"
 	"bytes"
 	"context"
 	"crypto/sha256"
@@ -26,10 +27,11 @@ func TestUpgradeStableCheckReportsVersionOlderThanLocalPre(t *testing.T) {
 	core.Version = "0.2.0-pre.2"
 	t.Cleanup(func() { core.Version = saved })
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		fmt.Fprint(w, " {\"tag_name\":\"v0.1.0\",\"draft\":false,\"prerelease\":false} ")
+		fmt.Fprint(w, `{"tag_name":"v0.1.0","draft":false,"prerelease":false,"assets":[{"name":"checksums.txt.sig","browser_download_url":"https://github.com/checksums.txt.sig"},{"name":"checksums.txt.sshsig","browser_download_url":"https://github.com/checksums.txt.sshsig"}]}`)
 	}))
 	defer server.Close()
 	options := Options{Home: t.TempDir(), Upgrade: UpgradeOptions{
+		withdrawnVersions: []string{}, ReleaseKey: releasetest.PublicKey(),
 		APIBaseURL: server.URL, Client: server.Client(), Executable: filepath.Join(t.TempDir(), "acm"),
 	}}
 	for _, args := range [][]string{{"upgrade", "--check"}, {"upgrade", "--check", "--json"}} {
@@ -39,7 +41,7 @@ func TestUpgradeStableCheckReportsVersionOlderThanLocalPre(t *testing.T) {
 			t.Fatalf("check exit %d, stderr %q", code, stderr.String())
 		}
 		if len(args) == 2 {
-			if !strings.Contains(stdout.String(), "Current version: 0.2.0-pre.2\nInstalled version is newer than the latest release.\n") {
+			if !strings.Contains(stdout.String(), "Selected version:  0.1.0") {
 				t.Fatalf("check output %q", stdout.String())
 			}
 		} else {
@@ -56,6 +58,7 @@ func TestUpgradeJSONReportsFailedRollbackWithRefreshedShims(t *testing.T) {
 	server := newCLIUpgradeServer(t, "0.2.0", []byte(fixtureNewExecutable))
 	defer server.Close()
 	options := Options{Home: t.TempDir(), Upgrade: UpgradeOptions{
+		withdrawnVersions: []string{}, ReleaseKey: releasetest.PublicKey(),
 		APIBaseURL: server.URL, Client: server.Client(), GOOS: "linux", GOARCH: "amd64",
 		Executable: filepath.Join(t.TempDir(), "acm"),
 		install: func(_ context.Context, _ core.UpgradeOptions, result core.UpgradeResult) (core.UpgradeResult, error) {
@@ -86,7 +89,7 @@ func TestUpgradeJSONRefreshesShimsAndReportsFailure(t *testing.T) {
 			home := t.TempDir()
 			path := filepath.Join(home, "acm")
 			mustWriteFile(t, path, "original", 0o755)
-			opts := UpgradeOptions{APIBaseURL: server.URL, GOOS: "linux", GOARCH: "amd64", Executable: path, Client: server.Client()}
+			opts := UpgradeOptions{withdrawnVersions: []string{}, ReleaseKey: releasetest.PublicKey(), APIBaseURL: server.URL, GOOS: "linux", GOARCH: "amd64", Executable: path, Client: server.Client()}
 			if fail {
 				opts.RefreshShims = func(string) error { return errors.New("fixture refresh failure") }
 			}
@@ -124,13 +127,13 @@ func TestWindowsUpToDateUpgradeSucceeds(t *testing.T) {
 	core.Version = "0.1.0"
 	defer func() { core.Version = savedVersion }()
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		fmt.Fprint(w, `{"draft":false,"tag_name":"v0.1.0","prerelease":false}`)
+		fmt.Fprint(w, `{"draft":false,"tag_name":"v0.1.0","prerelease":false,"assets":[{"name":"checksums.txt.sig","browser_download_url":"https://github.com/checksums.txt.sig"},{"name":"checksums.txt.sshsig","browser_download_url":"https://github.com/checksums.txt.sshsig"}]}`)
 	}))
 	defer server.Close()
 	var stdout, stderr bytes.Buffer
 	code := RunWithOptions([]string{"upgrade"}, &stdout, &stderr, Options{
 		Home: t.TempDir(), IsTerminal: func() bool { return true },
-		Upgrade: UpgradeOptions{APIBaseURL: server.URL, GOOS: "windows", GOARCH: "amd64", Client: server.Client()},
+		Upgrade: UpgradeOptions{withdrawnVersions: []string{}, ReleaseKey: releasetest.PublicKey(), APIBaseURL: server.URL, GOOS: "windows", GOARCH: "amd64", Client: server.Client()},
 	})
 	if code != 0 || stdout.String() != "Current version: 0.1.0\nAlready up to date.\n" || stderr.String() != "Checking version\n" {
 		t.Fatalf("exit %d, stdout %q, stderr %q", code, stdout.String(), stderr.String())
@@ -162,6 +165,7 @@ func TestUpgradeRefusesCompetingInstallDuringPrompt(t *testing.T) {
 	mustWriteFile(t, path+".old", "older", 0o755)
 	options := func(server *httptest.Server) Options {
 		return Options{Home: home, Upgrade: UpgradeOptions{
+			withdrawnVersions: []string{}, ReleaseKey: releasetest.PublicKey(),
 			APIBaseURL: server.URL, GOOS: "linux", GOARCH: "amd64", Executable: path, Client: server.Client(),
 		}}
 	}
@@ -188,7 +192,7 @@ func TestUpgradeRefusesCompetingInstallDuringPrompt(t *testing.T) {
 func TestWindowsUpgradeReportsUnsupportedWithoutConfirmation(t *testing.T) {
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasSuffix(r.URL.Path, "/latest") {
-			fmt.Fprint(w, `{"draft":false,"tag_name":"v0.2.0","prerelease":false,"assets":[{"name":"acm_0.2.0_windows_amd64.zip","browser_download_url":"https://github.com/acm.zip"},{"name":"checksums.txt","browser_download_url":"https://github.com/checksums.txt"}]}`)
+			fmt.Fprint(w, `{"draft":false,"tag_name":"v0.2.0","prerelease":false,"assets":[{"name":"acm_0.2.0_windows_amd64.zip","browser_download_url":"https://github.com/acm.zip"},{"name":"checksums.txt","browser_download_url":"https://github.com/checksums.txt"},{"name":"checksums.txt.sig","browser_download_url":"https://github.com/checksums.txt.sig"},{"name":"checksums.txt.sshsig","browser_download_url":"https://github.com/checksums.txt.sshsig"}]}`)
 		} else {
 			fmt.Fprint(w, "[]")
 		}
@@ -197,7 +201,7 @@ func TestWindowsUpgradeReportsUnsupportedWithoutConfirmation(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	code := RunWithOptions([]string{"upgrade"}, &stdout, &stderr, Options{
 		Home: t.TempDir(), IsTerminal: func() bool { return true },
-		Upgrade: UpgradeOptions{APIBaseURL: server.URL, GOOS: "windows", GOARCH: "amd64", Client: server.Client()},
+		Upgrade: UpgradeOptions{withdrawnVersions: []string{}, ReleaseKey: releasetest.PublicKey(), APIBaseURL: server.URL, GOOS: "windows", GOARCH: "amd64", Client: server.Client()},
 	})
 	if code != 1 || !strings.Contains(stderr.String(), "self-update is not supported on Windows") || strings.Contains(stderr.String(), "[y/N]") {
 		t.Fatalf("exit %d, stderr %q", code, stderr.String())
@@ -222,12 +226,14 @@ func TestRunUpgradeInstallsConfirmedReleaseWithoutRequery(t *testing.T) {
 				http.Error(w, "latest release changed", http.StatusGone)
 				return
 			}
-			fmt.Fprintf(w, `{"draft":false,"tag_name":"v%s","prerelease":false,"assets":[{"name":%q,"browser_download_url":%q},{"name":"checksums.txt","browser_download_url":%q}]}`,
-				version, asset, "https://"+r.Host+"/archive", "https://"+r.Host+"/checksum")
+			fmt.Fprintf(w, `{"draft":false,"tag_name":"v%s","prerelease":false,"assets":[{"name":%q,"browser_download_url":%q},{"name":"checksums.txt","browser_download_url":%q},{"name":"checksums.txt.sig","browser_download_url":%q},{"name":"checksums.txt.sshsig","browser_download_url":"https://github.com/checksums.txt.sshsig"}]}`,
+				version, asset, "https://"+r.Host+"/archive", "https://"+r.Host+"/checksum", "https://"+r.Host+"/checksum.sig")
 		case "/archive":
 			_, _ = w.Write(archive)
 		case "/checksum":
-			fmt.Fprintf(w, "%x  %s\n", sha256.Sum256(archive), asset)
+			_, _ = w.Write(releasetest.Manifest(version, fmt.Sprintf("%x", sha256.Sum256(archive)), asset))
+		case "/checksum.sig":
+			_, _ = w.Write(releasetest.Sign(releasetest.Manifest(version, fmt.Sprintf("%x", sha256.Sum256(archive)), asset)))
 		}
 	}))
 	defer server.Close()
@@ -239,7 +245,7 @@ func TestRunUpgradeInstallsConfirmedReleaseWithoutRequery(t *testing.T) {
 	var refreshed []string
 	code := RunWithOptions([]string{"upgrade"}, &stdout, &stderr, Options{
 		Home: home, Stdin: strings.NewReader("yes\n"), IsTerminal: func() bool { return true },
-		Upgrade: UpgradeOptions{APIBaseURL: server.URL, GOOS: "linux", GOARCH: "amd64", Executable: path, Client: server.Client(),
+		Upgrade: UpgradeOptions{withdrawnVersions: []string{}, ReleaseKey: releasetest.PublicKey(), APIBaseURL: server.URL, GOOS: "linux", GOARCH: "amd64", Executable: path, Client: server.Client(),
 			RefreshShims: func(executable string) error { refreshed = append(refreshed, executable); return nil }},
 	})
 	// The new binary is asked to rewrite the shims, once, after the swap.
@@ -247,7 +253,12 @@ func TestRunUpgradeInstallsConfirmedReleaseWithoutRequery(t *testing.T) {
 		t.Fatalf("shim refresh = %v", refreshed)
 	}
 	data, err := os.ReadFile(path)
-	question := "New version:      " + version + "\nUpgrade now? [y/N] "
+	question := "Upgrade now? [y/N] "
+	if !strings.Contains(stderr.String(), "New version:      "+version) ||
+		!strings.Contains(stderr.String(), "Executable:       "+resolvedTestPath(t, path)) ||
+		!strings.Contains(stderr.String(), "Rollback copy:    "+resolvedTestPath(t, path)+".old") {
+		t.Fatalf("confirmation is missing release and path information: %s", &stderr)
+	}
 	if code != 0 || !strings.Contains(stderr.String(), question) || err != nil || string(data) != fixtureNewExecutable {
 		t.Fatalf("confirmed release not installed, exit=%d, read error=%v", code, err)
 	}
@@ -280,14 +291,16 @@ func TestRunUpgradeFailureStagesPreserveBinaryAndRedactURLs(t *testing.T) {
 						http.Error(w, canary, http.StatusBadGateway)
 						return
 					}
-					fmt.Fprintf(w, `{"draft":false,"tag_name":"v0.2.0","prerelease":false,"assets":[{"name":%q,"browser_download_url":%q},{"name":"checksums.txt","browser_download_url":%q}]}`,
-						asset, "https://"+r.Host+"/archive?canary="+canary, "https://"+r.Host+"/checksum?canary="+canary)
+					fmt.Fprintf(w, `{"draft":false,"tag_name":"v0.2.0","prerelease":false,"assets":[{"name":%q,"browser_download_url":%q},{"name":"checksums.txt","browser_download_url":%q},{"name":"checksums.txt.sig","browser_download_url":%q},{"name":"checksums.txt.sshsig","browser_download_url":"https://github.com/checksums.txt.sshsig"}]}`,
+						asset, "https://"+r.Host+"/archive?canary="+canary, "https://"+r.Host+"/checksum?canary="+canary, "https://"+r.Host+"/checksum.sig")
 				case "/checksum":
 					if tc.stage == "checksum download" {
 						http.Error(w, canary, http.StatusBadGateway)
 						return
 					}
-					fmt.Fprintf(w, "%s  %s\n", strings.Repeat("0", 64), asset)
+					_, _ = w.Write(releasetest.Manifest("0.2.0", strings.Repeat("0", 64), asset))
+				case "/checksum.sig":
+					_, _ = w.Write(releasetest.Sign(releasetest.Manifest("0.2.0", strings.Repeat("0", 64), asset)))
 				case "/archive":
 					if tc.stage == "archive download" {
 						http.Error(w, canary, http.StatusBadGateway)
@@ -303,7 +316,7 @@ func TestRunUpgradeFailureStagesPreserveBinaryAndRedactURLs(t *testing.T) {
 			var stdout, stderr bytes.Buffer
 			code := RunWithOptions([]string{"upgrade", "--yes"}, &stdout, &stderr, Options{
 				Home:    home,
-				Upgrade: UpgradeOptions{APIBaseURL: server.URL, GOOS: "linux", GOARCH: "amd64", Executable: path, Client: server.Client()},
+				Upgrade: UpgradeOptions{withdrawnVersions: []string{}, ReleaseKey: releasetest.PublicKey(), APIBaseURL: server.URL, GOOS: "linux", GOARCH: "amd64", Executable: path, Client: server.Client()},
 			})
 			want := "acm: error: " + tc.message + ". Current version kept. " + tc.next + "\n"
 			if code != 1 || !strings.HasSuffix(stderr.String(), want) {
@@ -313,7 +326,7 @@ func TestRunUpgradeFailureStagesPreserveBinaryAndRedactURLs(t *testing.T) {
 			stderr.Reset()
 			code = RunWithOptions([]string{"upgrade", "--yes", "--json"}, &stdout, &stderr, Options{
 				Home:    home,
-				Upgrade: UpgradeOptions{APIBaseURL: server.URL, GOOS: "linux", GOARCH: "amd64", Executable: path, Client: server.Client()},
+				Upgrade: UpgradeOptions{withdrawnVersions: []string{}, ReleaseKey: releasetest.PublicKey(), APIBaseURL: server.URL, GOOS: "linux", GOARCH: "amd64", Executable: path, Client: server.Client()},
 			})
 			var result upgradeJSON
 			if code != 1 || json.Unmarshal(stdout.Bytes(), &result) != nil || result.Status != "failed" ||
@@ -348,7 +361,7 @@ func TestRunUpgradeChannelRepairAndNetworkRetry(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	options := Options{
 		Home:    home,
-		Upgrade: UpgradeOptions{Client: &http.Client{Transport: failingUpgradeTransport{}}},
+		Upgrade: UpgradeOptions{withdrawnVersions: []string{}, ReleaseKey: releasetest.PublicKey(), Client: &http.Client{Transport: failingUpgradeTransport{}}},
 	}
 	var result upgradeJSON
 	if code := RunWithOptions([]string{"upgrade", "--check", "--json"}, &stdout, &stderr, options); code != 1 ||
@@ -385,7 +398,7 @@ func TestUpgradeJSONReportsRecoveryCreatedDuringConfirmation(t *testing.T) {
 			return
 		}
 		origin := "https://" + r.Host
-		fmt.Fprintf(w, `{"draft":false,"tag_name":"v0.2.0","prerelease":false,"assets":[{"name":"checksums.txt","browser_download_url":%q},{"name":"acm_0.2.0_linux_amd64.tar.gz","browser_download_url":%q}]}`,
+		fmt.Fprintf(w, `{"draft":false,"tag_name":"v0.2.0","prerelease":false,"assets":[{"name":"checksums.txt","browser_download_url":%q},{"name":"checksums.txt.sig","browser_download_url":"https://github.com/checksums.txt.sig"},{"name":"checksums.txt.sshsig","browser_download_url":"https://github.com/checksums.txt.sshsig"},{"name":"acm_0.2.0_linux_amd64.tar.gz","browser_download_url":%q}]}`,
 			origin+"/checksums.txt", origin+"/archive")
 	}))
 	defer server.Close()
@@ -400,7 +413,7 @@ func TestUpgradeJSONReportsRecoveryCreatedDuringConfirmation(t *testing.T) {
 				t.Fatal(err)
 			}
 		}},
-		Upgrade: UpgradeOptions{APIBaseURL: server.URL, Client: server.Client(), Executable: path, GOOS: "linux", GOARCH: "amd64"},
+		Upgrade: UpgradeOptions{withdrawnVersions: []string{}, ReleaseKey: releasetest.PublicKey(), APIBaseURL: server.URL, Client: server.Client(), Executable: path, GOOS: "linux", GOARCH: "amd64"},
 	}
 	var stdout, stderr bytes.Buffer
 	if code := RunWithOptions([]string{"upgrade", "--json"}, &stdout, &stderr, options); code != 1 {
@@ -433,7 +446,7 @@ func TestUpgradeReportsRecoveryBeforeReadingChannel(t *testing.T) {
 		http.Error(w, "unexpected request", http.StatusServiceUnavailable)
 	}))
 	defer server.Close()
-	options := Options{Home: home, Upgrade: UpgradeOptions{Executable: path, APIBaseURL: server.URL, Client: server.Client()}}
+	options := Options{Home: home, Upgrade: UpgradeOptions{withdrawnVersions: []string{}, ReleaseKey: releasetest.PublicKey(), Executable: path, APIBaseURL: server.URL, Client: server.Client()}}
 	var stdout, stderr bytes.Buffer
 	code := RunWithOptions([]string{"upgrade", "--check", "--json"}, &stdout, &stderr, options)
 	var result upgradeJSON
@@ -450,4 +463,104 @@ func resolvedTestPath(t *testing.T, path string) string {
 		t.Fatal(err)
 	}
 	return resolved
+}
+
+func TestPackageManagedPreviewRequestsUseFormalChannel(t *testing.T) {
+	configHome := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", configHome)
+	t.Setenv("SCOOP", "")
+	t.Setenv("SCOOP_GLOBAL", "")
+	mustWriteFile(t, filepath.Join(configHome, "scoop", "config.json"),
+		`{"root_path":"D:\\User Packages","global_path":"E:\\Global Packages"}`, 0o600)
+	for _, manager := range []struct {
+		name, executable, command string
+	}{
+		{"homebrew", "/fixture/Cellar/acm/0.2.0/bin/acm", "brew update && brew upgrade acm"},
+		{"scoop", "/fixture/scoop/apps/acm/0.2.0/acm.exe", "scoop update; if ($?) { scoop update acm }"},
+		{"scoop", "/fixture/ProgramData/scoop/apps/acm/0.2.0/acm.exe", "scoop update; if ($?) { scoop update -g acm }"},
+		{"scoop", `D:\User Packages\apps\acm\0.2.0\acm.exe`, "scoop update; if ($?) { scoop update acm }"},
+		{"scoop", `E:\Global Packages\apps\acm\0.2.0\acm.exe`, "scoop update; if ($?) { scoop update -g acm }"},
+	} {
+		t.Run(manager.name, func(t *testing.T) {
+			for _, source := range []string{"flag", "saved"} {
+				t.Run(source, func(t *testing.T) {
+					var formalRequests atomic.Int32
+					server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+						switch r.URL.Path {
+						case "/repos/dotaikit/acm/contents/deploy/withdrawn-versions.txt":
+							fmt.Fprintln(w, "# fixture withdrawal policy")
+						case "/repos/dotaikit/acm/releases/latest":
+							formalRequests.Add(1)
+							fmt.Fprintln(w, `{"tag_name":"v0.2.0","draft":false,"prerelease":false,"assets":[{"name":"checksums.txt.sig","browser_download_url":"https://github.com/checksums.txt.sig"},{"name":"checksums.txt.sshsig","browser_download_url":"https://github.com/checksums.txt.sshsig"}]}`)
+						default:
+							t.Errorf("unexpected request: %s", r.URL)
+							http.NotFound(w, r)
+						}
+					}))
+					defer server.Close()
+					home := t.TempDir()
+					args := []string{"upgrade"}
+					if source == "flag" {
+						args = append(args, "--pre")
+					} else if err := core.WriteUpdateChannel(home, "pre"); err != nil {
+						t.Fatal(err)
+					}
+					options := Options{Home: home, Upgrade: UpgradeOptions{
+						APIBaseURL: server.URL, Client: server.Client(), Executable: manager.executable,
+					}}
+					var stdout, stderr bytes.Buffer
+					if code := RunWithOptions(args, &stdout, &stderr, options); code != 0 ||
+						!strings.Contains(stdout.String(), packageReleasePolicy) ||
+						!strings.Contains(stdout.String(), manager.command) ||
+						!strings.Contains(stdout.String(), "0.2.0") {
+						t.Fatalf("text exit %d stdout %q stderr %q", code, &stdout, &stderr)
+					}
+					stdout.Reset()
+					stderr.Reset()
+					if code := RunWithOptions(append(args, "-j"), &stdout, &stderr, options); code != 0 {
+						t.Fatalf("JSON exit %d stderr %q", code, &stderr)
+					}
+					var result upgradeJSON
+					if err := json.Unmarshal(stdout.Bytes(), &result); err != nil ||
+						result.Latest != "0.2.0" || result.Channel != "stable" || result.RequestedChannel != "pre" ||
+						result.Status != "update available" || result.ReleasePolicy != packageReleasePolicy ||
+						result.ManagedBy != manager.name || result.UpgradeCommand != manager.command {
+						t.Fatalf("JSON result %q: %v", &stdout, err)
+					}
+					if formalRequests.Load() != 2 {
+						t.Fatalf("formal requests = %d", formalRequests.Load())
+					}
+				})
+			}
+		})
+	}
+}
+
+func TestUpgradeNoFormalReleaseJSONContract(t *testing.T) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/repos/dotaikit/acm/releases/latest" {
+			t.Errorf("unexpected request: %s", r.URL)
+		}
+		http.NotFound(w, r)
+	}))
+	defer server.Close()
+	options := Options{Home: t.TempDir(), Upgrade: UpgradeOptions{
+		withdrawnVersions: []string{}, APIBaseURL: server.URL, Client: server.Client(),
+		Executable: "/fixture/Cellar/acm/0.2.0/bin/acm",
+	}}
+	var stdout, stderr bytes.Buffer
+	code := RunWithOptions([]string{"upgrade", "--check", "--pre", "-j"}, &stdout, &stderr, options)
+	var result upgradeJSON
+	if code != 0 || stderr.Len() != 0 || json.Unmarshal(stdout.Bytes(), &result) != nil ||
+		result.Status != "no formal release" || result.Current != core.Version || result.Latest != "" ||
+		result.Channel != "stable" || result.RequestedChannel != "pre" || result.ReleasePolicy != packageReleasePolicy ||
+		result.ManagedBy != "homebrew" || result.UpgradeCommand != "brew update && brew upgrade acm" || result.Error != "" {
+		t.Fatalf("exit %d stdout %q stderr %q", code, &stdout, &stderr)
+	}
+	docs := string(mustReadCLI(t, "../../docs/cli.md"))
+	for _, field := range []string{"requested_channel", "release_policy", "no formal release"} {
+		if !strings.Contains(docs, "`"+field+"`") {
+			t.Errorf("docs/cli.md is missing %q", field)
+		}
+	}
 }

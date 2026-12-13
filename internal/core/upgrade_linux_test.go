@@ -3,6 +3,7 @@
 package core
 
 import (
+	"acm/internal/releasetest"
 	"context"
 	"errors"
 	"net/http"
@@ -171,7 +172,7 @@ func TestUpgradeReplacementSurvivesProcessKill(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := replaceExecutable(context.Background(), path, []byte(replacementFixture), "0.2.0", original); err == nil || !strings.Contains(err.Error(), recovery) {
+			if err := executableReplacement().replace(context.Background(), path, []byte(replacementFixture), "0.2.0", original); err == nil || !strings.Contains(err.Error(), recovery) {
 				t.Fatalf("retry did not identify the retained recovery directory: %v", err)
 			}
 		})
@@ -255,7 +256,7 @@ func TestUpgradeReplacementSerializesAndRejectsStaleExecutable(t *testing.T) {
 	}
 	go func() { result <- holder.replace(context.Background(), path, newBinary, "0.2.0", info) }()
 	<-locked
-	err = replaceExecutable(context.Background(), path, newBinary, "0.2.0", info)
+	err = executableReplacement().replace(context.Background(), path, newBinary, "0.2.0", info)
 	close(resume)
 	if err == nil || !strings.Contains(err.Error(), "holds the install lock") {
 		t.Fatalf("competing upgrade error: %v", err)
@@ -263,7 +264,7 @@ func TestUpgradeReplacementSerializesAndRejectsStaleExecutable(t *testing.T) {
 	if err := <-result; err != nil {
 		t.Fatal(err)
 	}
-	if err := replaceExecutable(context.Background(), path, newBinary, "0.2.0", info); err == nil || !strings.Contains(err.Error(), "changed after the upgrade started") {
+	if err := executableReplacement().replace(context.Background(), path, newBinary, "0.2.0", info); err == nil || !strings.Contains(err.Error(), "changed after the upgrade started") {
 		t.Fatalf("stale upgrade error: %v", err)
 	}
 	got, err := os.ReadFile(path + ".old")
@@ -283,7 +284,7 @@ func TestDownloadUpgradeAssetDoesNotWaitForProgressCallback(t *testing.T) {
 	defer server.Close()
 	entered, unblock := make(chan struct{}, 1), make(chan struct{})
 	defer close(unblock)
-	options := UpgradeOptions{Client: server.Client(), DownloadIdle: 5 * time.Second, APIBaseURL: server.URL}
+	options := UpgradeOptions{WithdrawnVersions: []string{}, ReleaseKey: releasetest.PublicKey(), Client: server.Client(), DownloadIdle: 5 * time.Second, APIBaseURL: server.URL}
 	progress := func(int64, int64) {
 		select {
 		case entered <- struct{}{}:
@@ -419,7 +420,7 @@ func TestUpgradeReportsRetainedRecoveryWhenCleanupFails(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = CheckUpgrade(context.Background(), UpgradeOptions{Executable: path})
+	_, err = CheckUpgrade(context.Background(), UpgradeOptions{WithdrawnVersions: []string{}, ReleaseKey: releasetest.PublicKey(), Executable: path})
 	var recovery *UpgradeRecoveryError
 	if !errors.As(err, &recovery) || recovery.Path != resolvedRecovery {
 		t.Fatalf("restart did not report retained recovery: %v", err)

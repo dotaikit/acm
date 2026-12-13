@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"acm/internal/releasetest"
 	"archive/tar"
 	"bytes"
 	"compress/gzip"
@@ -69,6 +70,7 @@ func TestRunUpgradeCheck(t *testing.T) {
 
 	code := RunWithOptions([]string{"upgrade", "--check"}, &stdout, &stderr, Options{
 		Upgrade: UpgradeOptions{
+			withdrawnVersions: []string{}, ReleaseKey: releasetest.PublicKey(),
 			APIBaseURL: server.URL,
 			GOOS:       "linux",
 			GOARCH:     "amd64",
@@ -92,6 +94,7 @@ func TestRunUpgradeRequiresConfirmation(t *testing.T) {
 	mustWriteFile(t, executable, "old-binary", 0o755)
 
 	upgrade := UpgradeOptions{
+		withdrawnVersions: []string{}, ReleaseKey: releasetest.PublicKey(),
 		APIBaseURL: server.URL,
 		GOOS:       "linux",
 		GOARCH:     "amd64",
@@ -103,7 +106,7 @@ func TestRunUpgradeRequiresConfirmation(t *testing.T) {
 		IsTerminal: func() bool { return true },
 		Upgrade:    upgrade,
 	})
-	if code != 0 || stdout.Len() != 0 || !strings.HasSuffix(stderr.String(), "Current version:  0.1.0-dev\nNew version:      0.2.0\nUpgrade now? [y/N] Cancelled. Nothing was changed.\n") || strings.Contains(stdout.String(), "Upgrade now?") {
+	if code != 0 || stdout.Len() != 0 || !strings.HasSuffix(stderr.String(), "Upgrade now? [y/N] Cancelled. Nothing was changed.\n") || !strings.Contains(stderr.String(), executable+".old") || strings.Contains(stdout.String(), "Upgrade now?") {
 		t.Fatalf("cancelled upgrade = %d %q %q", code, stdout.String(), stderr.String())
 	}
 	stdout.Reset()
@@ -134,6 +137,7 @@ func TestRunUpgradeYesInstallsUpdate(t *testing.T) {
 
 	code := RunWithOptions([]string{"upgrade", "--yes"}, &stdout, &stderr, Options{
 		Upgrade: UpgradeOptions{
+			withdrawnVersions: []string{}, ReleaseKey: releasetest.PublicKey(),
 			APIBaseURL: server.URL,
 			GOOS:       "linux",
 			GOARCH:     "amd64",
@@ -164,6 +168,7 @@ func TestRunUpgradePackageManagedInstallPrintsCommand(t *testing.T) {
 	code := RunWithOptions([]string{"upgrade", "--yes"}, &stdout, &stderr, Options{
 		Home: t.TempDir(),
 		Upgrade: UpgradeOptions{
+			withdrawnVersions: []string{}, ReleaseKey: releasetest.PublicKey(),
 			APIBaseURL: server.URL,
 			GOOS:       "linux",
 			GOARCH:     "amd64",
@@ -188,7 +193,7 @@ func TestUpgradeChannelFlagDoesNotSave(t *testing.T) {
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/repos/dotaikit/acm/releases":
-			fmt.Fprint(w, `[{"draft":false,"tag_name":"v0.1.0-pre.4","prerelease":true,"assets":[{"name":"acm_0.1.0-pre.4_linux_amd64.tar.gz","browser_download_url":"https://github.com/acm"},{"name":"checksums.txt","browser_download_url":"https://github.com/checksums.txt"}]}]`)
+			fmt.Fprint(w, `[{"draft":false,"tag_name":"v0.1.0-pre.4","prerelease":true,"assets":[{"name":"acm_0.1.0-pre.4_linux_amd64.tar.gz","browser_download_url":"https://github.com/acm"},{"name":"checksums.txt","browser_download_url":"https://github.com/checksums.txt"},{"name":"checksums.txt.sig","browser_download_url":"https://github.com/checksums.txt.sig"},{"name":"checksums.txt.sshsig","browser_download_url":"https://github.com/checksums.txt.sshsig"}]}]`)
 		case "/repos/dotaikit/acm/releases/latest":
 			http.NotFound(w, r)
 		default:
@@ -200,6 +205,7 @@ func TestUpgradeChannelFlagDoesNotSave(t *testing.T) {
 	options := Options{
 		Home: home,
 		Upgrade: UpgradeOptions{
+			withdrawnVersions: []string{}, ReleaseKey: releasetest.PublicKey(),
 			APIBaseURL: server.URL,
 			GOOS:       "linux",
 			GOARCH:     "amd64",
@@ -472,14 +478,16 @@ func newCLIUpgradeServer(t *testing.T, version string, binary []byte) *httptest.
 	server = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/repos/dotaikit/acm/releases/latest":
-			fmt.Fprintf(w, `{"draft":false,"tag_name":"v%s","prerelease":false,"assets":[{"name":"%s","browser_download_url":"%s/%s"},{"name":"checksums.txt","browser_download_url":"%s/checksums.txt"}]}`,
-				version, assetName, server.URL, assetName, server.URL)
+			fmt.Fprintf(w, `{"draft":false,"tag_name":"v%s","prerelease":false,"assets":[{"name":"%s","browser_download_url":"%s/%s"},{"name":"checksums.txt","browser_download_url":"%s/checksums.txt"},{"name":"checksums.txt.sig","browser_download_url":"%s/checksums.txt.sig"},{"name":"checksums.txt.sshsig","browser_download_url":"https://github.com/checksums.txt.sshsig"}]}`,
+				version, assetName, server.URL, assetName, server.URL, server.URL)
 		case "/repos/dotaikit/acm/releases":
 			fmt.Fprintf(w, `[{"draft":false,"tag_name":"v%s","prerelease":false}]`, version)
 		case "/" + assetName:
 			_, _ = w.Write(archive)
 		case "/checksums.txt":
-			fmt.Fprintf(w, "%s  %s\n", checksum, assetName)
+			_, _ = w.Write(releasetest.Manifest(version, checksum, assetName))
+		case "/checksums.txt.sig":
+			_, _ = w.Write(releasetest.Sign(releasetest.Manifest(version, checksum, assetName)))
 		default:
 			http.NotFound(w, r)
 		}

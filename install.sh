@@ -10,8 +10,47 @@ fail() {
 	exit 1
 }
 
+case "${ACM_CHANNEL:-}" in
+	""|stable|pre) ;;
+	*) fail "ACM_CHANNEL must be stable or pre" ;;
+esac
+
+# Replace this placeholder with the allowed signer line from release-sign keygen.
+acm_release_signer='acm-release ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJ21lZzT5PgE+o0qhJMqLdL8q0loSuHplzxGeppG5sdc'
+
+acm_probe() (
+	trap - EXIT
+	# Keep descendants from holding the caller's output pipe open.
+	probe_dir=$(mktemp -d "${TMPDIR:-/tmp}/acm-probe.XXXXXXXX") || exit 1
+	unset GH_TOKEN GITHUB_TOKEN
+	if [ "$1" = --legacy-lock ]; then
+		shift
+		"$@" <&3 > "$probe_dir/out" 2> "$probe_dir/err" 3<&- &
+	else
+		"$@" <&3 > "$probe_dir/out" 2> "$probe_dir/err" 3<&- 9>&- &
+	fi
+	probe_pid=$!
+	(
+		sleep 5 &
+		timer=$!
+		trap 'kill "$timer" 2>/dev/null || :; exit 0' TERM
+		wait "$timer" || exit
+		kill -KILL "$probe_pid" 2>/dev/null || :
+	) </dev/null >/dev/null 2>&1 3<&- 9>&- &
+	watchdog=$!
+	# Only the process that reads the output should remove it.
+	trap 'rm -rf "$probe_dir"' EXIT
+	probe_status=0
+	wait "$probe_pid" || probe_status=$?
+	kill "$watchdog" 2>/dev/null || :
+	wait "$watchdog" 2>/dev/null || :
+	cat "$probe_dir/out" || exit 1
+	cat "$probe_dir/err" >&2 || exit 1
+	exit "$probe_status"
+) 3<&0
+
 command -v curl >/dev/null 2>&1 || fail "curl is required to download acm"
-curl_version=$(curl -q --version) || fail "could not read the curl version"
+curl_version=$(acm_probe curl -q --version) || fail "could not read the curl version"
 if ! printf '%s\n' "$curl_version" | awk 'NR == 1 {
 	split($2, v, ".")
 	exit !(v[1] > 7 || (v[1] == 7 && v[2] >= 83))
@@ -47,14 +86,16 @@ fetch() (
 	ulimit -f "$((limit / 512 + 1))" || exit
 	case "$kind" in
 		metadata) accept=application/vnd.github+json; deadline=15 ;;
+		policy) accept=application/vnd.github.raw+json; deadline=15 ;;
 		asset) accept=application/octet-stream; deadline=3600 ;;
 		*) exit 1 ;;
 	esac
 	set -- -q -fsS --proto '=https' --proto-redir '=https' --connect-timeout 10 \
 		--speed-limit 1 --speed-time 10 --max-time "$deadline" --max-filesize "$limit" -H "Accept: $accept"
+	if [ "$kind" = policy ]; then set -- "$@" -H 'Cache-Control: no-cache'; fi
 	case "$transport" in
 		api)
-			case "$url" in https://api.github.com/repos/"$repo"/releases*) ;; *) exit 1 ;; esac
+			case "$url" in https://api.github.com/repos/"$repo"/releases*|https://api.github.com/repos/"$repo"/contents/deploy/withdrawn-versions.txt\?ref=main) ;; *) exit 1 ;; esac
 			if [ -n "$token" ]; then set -- "$@" -H "@$tmp_dir/headers"; fi
 			if ! response=$(curl "$@" -w '%{http_code} %{redirect_url}' "$url" -o "$out"); then
 				[ "$response" != '404 ' ] || exit 44
@@ -81,7 +122,7 @@ fetch() (
 	[ "$(wc -c < "$out")" -le "$limit" ]
 )
 
-os="$(uname -s | tr '[:upper:]' '[:lower:]')"
+os="$(acm_probe uname -s | tr '[:upper:]' '[:lower:]')"
 case "$os" in
 darwin | linux) ;;
 *) fail "unsupported OS: $os" ;;
@@ -91,12 +132,12 @@ esac
 # native arm64 build even then: hw.optional.arm64 is 1 on those machines.
 arch=
 if [ "$os" = darwin ]; then
-	if [ "$(sysctl -n hw.optional.arm64 2>/dev/null || true)" = 1 ]; then
+	if [ "$(acm_probe sysctl -n hw.optional.arm64 2>/dev/null || true)" = 1 ]; then
 		arch=arm64
 	fi
 fi
 if [ -z "$arch" ]; then
-	machine="$(uname -m)"
+	machine="$(acm_probe uname -m)"
 	case "$machine" in
 	x86_64 | amd64) arch="amd64" ;;
 	arm64 | aarch64) arch="arm64" ;;
@@ -110,7 +151,7 @@ release_version="$formal_version(-pre\.[1-9][0-9]*)?"
 read_release_json() {
 	# Assign release and asset roles only to objects at their expected paths.
 	LC_ALL=C ACM_RELEASE_VERSION_PATTERN="^v?$release_version$" awk \
-		-v mode="$1" -v wanted="${3:-}" '
+		-v mode="$1" -v wanted="${3:-}" -v policy="$tmp_dir/withdrawn" '
 		function string_token(    start, char, escape, hex, code, i) {
 			start = cursor
 			while (cursor <= line_end) {
@@ -177,20 +218,23 @@ read_release_json() {
 			sub(/^[[:space:]]+/, "", tag)
 			sub(/[[:space:]]+$/, "", tag)
 			pre = tag ~ /-pre\./
-			if (draft || pre != prerelease || tag !~ version_pattern) return
-			if (mode == "stable") {
-				if (!pre) print tag
-				return
-			}
 			version = tag
 			sub(/^v/, "", version)
+			if (mode != "stable" && withdrawn[version]) return
+			if (mode == "formal-list" && pre) return
+			if (draft || pre != prerelease || tag !~ version_pattern) return
+			if (mode == "stable") {
+				if (!pre) print tag, (raw == 1 && sshsig == 1 ? "signed" : "unsigned")
+				return
+			}
+			if (raw != 1 || sshsig != 1) return
 			split(version, parts, /[.-]/)
 			rank = number_rank(parts[1]) number_rank(parts[2]) number_rank(parts[3])
 			rank = rank (pre ? "0" number_rank(parts[5]) : "1")
 			print rank, tag
 		}
 		function object(role, depth,    field, child, seen_draft, seen_pre, seen_tag) {
-			if (role == "release") { tag = ""; draft = prerelease = 0 }
+			if (role == "release") { tag = ""; draft = prerelease = raw = sshsig = 0 }
 			if (role == "asset") { name = id = "" }
 			next_token()
 			if (token != "}") {
@@ -218,7 +262,8 @@ read_release_json() {
 					} else if (role == "asset") {
 						if (field == "name" && token == "string") name = value
 						if (field == "id" && token == "number" && value ~ /^[0-9]+$/) id = value
-					} else if (role == "metadata" && field == "assets") {
+					}
+					if ((role == "release" || role == "metadata") && field == "assets") {
 						child = "asset list"
 						if (token != "[" && token != "null") exit 1
 					}
@@ -232,7 +277,11 @@ read_release_json() {
 				if (mode == "stable" && !(seen_draft && seen_pre && seen_tag)) exit 1
 				emit_release()
 			}
-			if (role == "asset" && name == wanted && id != "" && asset_id == "") asset_id = id
+			if (role == "asset") {
+				if (name == "checksums.txt.sig") raw++
+				if (name == "checksums.txt.sshsig") sshsig++
+				if (name == wanted && id != "" && asset_id == "") asset_id = id
+			}
 			next_token()
 		}
 		function array(role, depth,    item) {
@@ -263,14 +312,21 @@ read_release_json() {
 			escapes["b"] = "\b"; escapes["f"] = "\f"; escapes["n"] = "\n"
 			escapes["r"] = "\r"; escapes["t"] = "\t"
 			version_pattern = ENVIRON["ACM_RELEASE_VERSION_PATTERN"]
+			if (mode == "pre" || mode == "formal-list") {
+				while ((getline line < policy) > 0) {
+					sub(/^v/, "", line)
+					withdrawn[line] = 1
+				}
+				close(policy)
+			}
 			cursor = 1
 			next_token()
-			if (mode == "pre" && token == "[") parse_value("release list", 0)
+			if ((mode == "pre" || mode == "formal-list") && token == "[") parse_value("release list", 0)
 			else if (mode == "stable" && token == "{") parse_value("release", 0)
 			else if (mode == "assets" && token == "{") parse_value("metadata", 0)
 			else exit 1
 			if (token != "eof") exit 1
-			if (mode == "pre") print count + 0
+			if (mode == "pre" || mode == "formal-list") print count + 0
 			if (mode == "assets" && asset_id != "") print asset_id
 			exit
 		}
@@ -279,7 +335,7 @@ read_release_json() {
 
 require_legacy_lock() {
 	[ "${ACM_ALLOW_LEGACY_UNLOCKED:-}" = 1 ] ||
-		fail "the installed acm cannot take the legacy lock without flock. Install flock and retry, or confirm no older acm upgrade is running or will start during replacement, then retry with ACM_ALLOW_LEGACY_UNLOCKED=1"
+	fail "the candidate cannot take the legacy lock without flock. Install flock and retry, or confirm no older acm upgrade is running or will start during replacement, then retry with ACM_ALLOW_LEGACY_UNLOCKED=1"
 }
 
 secure_install_directory() {
@@ -329,49 +385,8 @@ warn_writable_ancestors() (
 	check_path "$physical_home" "$physical_dir"
 )
 
-warn_writable_ancestors "$install_dir"
-secure_install_directory "$install_dir"
-[ -w "$install_dir" ] || fail "${install_dir} is not writable"
-target="$install_dir/acm"
-[ ! -L "$target" ] || fail "managed executable $target must be a regular file"
-if [ -e "$target" ]; then
-	[ -f "$target" ] || fail "managed executable $target must be a regular file"
-	[ -O "$target" ] || fail "managed executable $target is owned by another user. Verify its contents, then have an administrator run: sudo chown $(id -u) \"$target\""
-	chmod go-w "$target" || fail "could not secure managed executable $target"
-fi
-lock_file="$install_dir/.acm.upgrade.lock"
-recovery="$install_dir/.acm.upgrade-recovery"
-if [ -e "$recovery" ] || [ -L "$recovery" ]; then
-	fail "install recovery is pending in $recovery; see README Rollback before retrying"
-fi
-(umask 077; mkdir "$lock_file.d") 2>/dev/null ||
-	fail "another installer holds the install lock at $lock_file.d; see README Rollback if it was interrupted"
-lock_dir="$lock_file.d"
-printf '%s\n' "$$" > "$lock_dir/pid"
-# Also respect the file lock used by older updaters where flock is available.
-if command -v flock >/dev/null 2>&1; then
-	exec 9>>"$lock_file"
-	flock -n 9 || fail "another installer holds the install lock or the lock is unavailable"
-elif [ -e "$target" ] || [ -L "$target" ]; then
-	lock_status=2
-	if [ -x "$target" ] && [ ! -L "$target" ]; then
-		exec 9>>"$lock_file"
-		if lock_result=$("$target" __install-lock 2>/dev/null); then
-			[ "$lock_result" = locked ] || fail "the installed executable could not confirm the install lock"
-			lock_status=0
-		else
-			lock_status=$?
-			[ "$lock_status" -eq 2 ] || fail "another installer holds the install lock or the lock is unavailable"
-		fi
-	fi
-	[ "$lock_status" -eq 0 ] || require_legacy_lock
-fi
-if [ -e "$recovery" ] || [ -L "$recovery" ]; then
-	fail "install recovery is pending in $recovery; see README Rollback before retrying"
-fi
-
 if [ -z "$token" ] && command -v gh >/dev/null 2>&1; then
-	token="$(gh auth token --hostname github.com 2>/dev/null || true)"
+	token="$(acm_probe gh auth token --hostname github.com 2>/dev/null || true)"
 fi
 case "$token" in *[!A-Za-z0-9_.-]*) fail "invalid GitHub token format" ;; esac
 (
@@ -381,27 +396,53 @@ case "$token" in *[!A-Za-z0-9_.-]*) fail "invalid GitHub token format" ;; esac
 	fi
 )
 
+load_withdrawal_policy() {
+	fetch "https://api.github.com/repos/$repo/contents/deploy/withdrawn-versions.txt?ref=main" \
+		"$tmp_dir/policy" 65536 policy api || fail "could not fetch the release withdrawal policy"
+	LC_ALL=C awk -v pattern="^v$release_version$" '
+		{ sub(/^[[:space:]]+/, ""); sub(/[[:space:]]+$/, "") }
+		/^($|#)/ { next }
+		$0 !~ pattern { exit 1 }
+		{ print }
+	' "$tmp_dir/policy" > "$tmp_dir/withdrawn" || fail "invalid release withdrawal policy"
+}
+
+is_withdrawn() {
+	grep -Fxq "v${1#v}" "$tmp_dir/withdrawn"
+}
+load_withdrawal_policy
+
+ranked_release() {
+	ranks="$tmp_dir/ranks"
+	: > "$ranks"
+	page=1
+	while [ "$page" -le 3 ]; do
+		fetch "https://api.github.com/repos/${repo}/releases?per_page=100&page=${page}" "$tmp_dir/page.json" 4194304 metadata api ||
+			fail "could not fetch the release list"
+		read_release_json "$1" "$tmp_dir/page.json" > "$tmp_dir/page-ranks" ||
+			fail "could not read the release list"
+		sed '$d' "$tmp_dir/page-ranks" >> "$ranks"
+		count=$(tail -n 1 "$tmp_dir/page-ranks")
+		[ "$count" -eq 100 ] || break
+		page=$((page + 1))
+	done
+	tag=$(LC_ALL=C sort -r "$ranks" | awk 'NR == 1 { print $2 }')
+	printf '%s\n' "$tag"
+}
+
 if [ "$version_input" = "latest" ] || [ -z "$version_input" ]; then
 	if [ "${ACM_CHANNEL:-}" = "pre" ]; then
-		ranks="$tmp_dir/ranks"
-		: > "$ranks"
-		page=1
-		while [ "$page" -le 3 ]; do
-			fetch "https://api.github.com/repos/${repo}/releases?per_page=100&page=${page}" "$tmp_dir/page.json" 4194304 metadata api ||
-				fail "could not fetch the pre channel release list"
-			read_release_json pre "$tmp_dir/page.json" > "$tmp_dir/page-ranks" ||
-				fail "could not read the pre channel release list"
-			sed '$d' "$tmp_dir/page-ranks" >> "$ranks"
-			count=$(tail -n 1 "$tmp_dir/page-ranks")
-			[ "$count" -eq 100 ] || break
-			page=$((page + 1))
-		done
-		tag=$(LC_ALL=C sort -r "$ranks" | awk 'NR == 1 { print $2 }')
-		[ -n "$tag" ] || fail "could not resolve a pre-release channel release for ${repo}"
+		tag=$(ranked_release pre)
+		[ -n "$tag" ] || fail "no signed release available on the pre channel; see the README"
 	else
 		if fetch "https://api.github.com/repos/$repo/releases/latest" "$tmp_dir/latest.json" 4194304 metadata api; then
-			tag=$(read_release_json stable "$tmp_dir/latest.json") || fail "invalid formal release metadata from GitHub"
+			metadata=$(read_release_json stable "$tmp_dir/latest.json") || fail "invalid formal release metadata from GitHub"
+			tag=${metadata%% *}
 			[ -n "$tag" ] || fail "GitHub Latest is not a valid formal release"
+			if is_withdrawn "$tag" || [ "${metadata##* }" != signed ]; then
+				tag=$(ranked_release formal-list)
+				[ -n "$tag" ] || fail "no signed formal release available; see the withdrawal and pinned install instructions in the README"
+			fi
 		else
 			status=$?
 			[ "$status" -ne 44 ] ||
@@ -420,6 +461,7 @@ version="${tag#v}"
 printf '%s\n' "$version" | LC_ALL=C grep -Eq "^$release_version$" ||
 	fail "invalid release version"
 case "$version" in *[!0-9.pre-]*) fail "invalid release version" ;; esac
+is_withdrawn "$tag" && fail "release $tag was withdrawn; choose another version"
 archive="acm_${version}_${os}_${arch}.tar.gz"
 base_url="https://github.com/${repo}/releases/download/${tag}"
 
@@ -444,7 +486,26 @@ fetch_release_asset() {
 	fail "download failed or exceeded the size limit for $name; check the connection and retry"
 }
 
+case "$acm_release_signer" in
+	acm-release\ ssh-ed25519\ *) ;;
+	*) fail "release verification key is not configured" ;;
+esac
+command -v ssh-keygen >/dev/null 2>&1 || fail "OpenSSH 8.1 or newer with ssh-keygen -Y verify is required"
+verifier_help=$(LC_ALL=C acm_probe ssh-keygen -Y verify -n acm-release </dev/null 2>&1) || :
+case "$verifier_help" in
+	'Too few arguments for verify:'*) ;;
+	*) fail "OpenSSH 8.1 or newer with ssh-keygen -Y verify is required" ;;
+esac
 fetch_release_asset checksums.txt 1048576
+fetch_release_asset checksums.txt.sshsig 4096
+printf '%s\n' "$acm_release_signer" > "$tmp_dir/allowed_signers"
+acm_probe ssh-keygen -Y verify -f "$tmp_dir/allowed_signers" -I acm-release -n acm-release \
+	-s "$tmp_dir/checksums.txt.sshsig" < "$tmp_dir/checksums.txt" ||
+	fail "release signature verification failed"
+awk -v tag="v$version" '
+	/^# acm-version / { count++; if ($0 != "# acm-version " tag) invalid = 1 }
+	END { exit(invalid || count != 1) }
+' "$tmp_dir/checksums.txt" || fail "signed release version mismatch"
 fetch_release_asset "$archive" 67108864
 
 (
@@ -471,10 +532,45 @@ fetch_release_asset "$archive" 67108864
 binary="$tmp_dir/acm"
 [ -f "$binary" ] || fail "release archive did not contain acm binary"
 
+warn_writable_ancestors "$install_dir"
+secure_install_directory "$install_dir"
+[ -w "$install_dir" ] || fail "${install_dir} is not writable"
+target="$install_dir/acm"
 stage=$(mktemp -d "$install_dir/.acm-install.XXXXXXXX")
 cp "$binary" "$stage/acm"
 chmod 0755 "$stage/acm"
-reported=$("$stage/acm" version) || fail "the verified executable could not run version"
+lock_file="$install_dir/.acm.upgrade.lock"
+recovery="$install_dir/.acm.upgrade-recovery"
+if [ -e "$recovery" ] || [ -L "$recovery" ]; then
+	fail "install recovery is pending in $recovery; see README Rollback before retrying"
+fi
+(umask 077; mkdir "$lock_file.d") 2>/dev/null ||
+	fail "another installer holds the install lock at $lock_file.d; see README Rollback if it was interrupted"
+lock_dir="$lock_file.d"
+printf '%s\n' "$$" > "$lock_dir/pid"
+# Also respect the file lock used by older updaters where flock is available.
+if command -v flock >/dev/null 2>&1; then
+	exec 9>>"$lock_file"
+	acm_probe --legacy-lock flock -n 9 || fail "another installer holds the install lock or the lock is unavailable"
+elif [ -e "$target" ] || [ -L "$target" ]; then
+	lock_status=2
+	if [ -x "$stage/acm" ]; then
+		exec 9>>"$lock_file"
+		if lock_result=$(acm_probe --legacy-lock "$stage/acm" __install-lock 2>/dev/null); then
+			[ "$lock_result" = locked ] || fail "the candidate executable could not confirm the install lock"
+			lock_status=0
+		else
+			lock_status=$?
+			[ "$lock_status" -eq 2 ] || fail "another installer holds the install lock or the lock is unavailable"
+		fi
+	fi
+	[ "$lock_status" -eq 0 ] || require_legacy_lock
+fi
+if [ -e "$recovery" ] || [ -L "$recovery" ]; then
+	fail "install recovery is pending in $recovery; see README Rollback before retrying"
+fi
+
+reported=$(acm_probe "$stage/acm" version) || fail "the verified executable could not run version"
 case "$reported" in
 	"acm $version"|"acm $version "*) ;;
 	*) fail "the verified executable reported an unexpected version" ;;
@@ -484,10 +580,17 @@ esac
 same_version=no
 same_bytes=no
 unreadable=no
+live_version=
+live_withdrawn=no
 saved="$recovery/current"
-if [ -e "$target" ]; then
+if [ -e "$target" ] || [ -L "$target" ]; then
 	[ -f "$target" ] || fail "invalid executable path"
-	if current_version=$("$target" version 2>/dev/null) && [ "${current_version#acm }" != "$current_version" ]; then
+	[ -O "$target" ] || fail "managed executable $target must be owned by the current user"
+	mode=$(stat -c '%a' "$target" 2>/dev/null || stat -f '%Lp' "$target") ||
+		fail "could not inspect permissions on $target"
+	case "$mode" in ""|*[!0-7]*) fail "invalid permissions on $target" ;; esac
+	[ "$((0$mode & 022))" -eq 0 ] || fail "managed executable $target grants write access to its group or others"
+	if current_version=$(acm_probe "$target" version 2>/dev/null) && [ "${current_version#acm }" != "$current_version" ]; then
 		live_version=${current_version#acm }
 		live_version=${live_version%% *}
 		if printf '%s\n' "$live_version" | LC_ALL=C grep -Eq "^$release_version$"; then
@@ -515,6 +618,13 @@ if [ "${ACM_CHANNEL:-}" = "pre" ] && [ -n "${HOME:-}" ]; then
 	[ ! -d "${HOME}/.acm/update.json" ] || fail "update channel path is a directory"
 fi
 
+load_withdrawal_policy
+is_withdrawn "$tag" && fail "release $tag was withdrawn during installation; current executable and acm.old kept"
+if [ -n "$live_version" ] && is_withdrawn "$live_version"; then
+	live_withdrawn=yes
+	saved="$recovery/repair"
+fi
+
 # Moving the copy to a fixed location before promotion keeps it out of
 # the exit trap, including a signal delivered immediately after mv.
 if [ -f "$stage/current" ]; then
@@ -536,20 +646,24 @@ if [ -n "$tmp_channel" ] && ! mv -f "$tmp_channel" "${HOME}/.acm/update.json"; t
 	fail "could not save the pre channel; the new executable is installed"
 fi
 if [ -f "$saved" ]; then
-	if [ "$unreadable" = yes ]; then
-		echo "Replaced an unreadable executable. Its bytes are in $saved. acm.old was preserved. See README Rollback to clear recovery." >&2
+	if [ "$unreadable" = yes ] || [ "$live_withdrawn" = yes ]; then
+		echo "Replaced an unreadable or withdrawn executable. Its bytes are in $saved. acm.old was preserved. See README Rollback to clear recovery." >&2
 	elif [ "$same_version" = yes ]; then
 		rm -f "$saved" || fail "the executable was repaired but recovery remains in $recovery"
 	else
 		mv -f "$saved" "$target.old" ||
 			fail "installed the new executable but could not publish acm.old; recover the previous executable from $saved"
 	fi
-	if [ "$unreadable" = no ]; then
+	if [ "$unreadable" = no ] && [ "$live_withdrawn" = no ]; then
 		rmdir "$recovery" || fail "the executable was installed but recovery remains in $recovery"
 	fi
 fi
 echo "installed acm ${version} to ${target}"
 
+resolved=$(command -v acm || :)
+if [ -n "$resolved" ] && ! [ "$resolved" -ef "$target" ]; then
+	echo "Warning: $resolved shadows $target on PATH. Run $target directly or put $install_dir first on PATH." >&2
+fi
 case ":$PATH:" in
 *":$install_dir:"*) ;;
 *)

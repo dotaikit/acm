@@ -259,8 +259,8 @@ func buildCommands() *cmdNode {
 			{
 				name: "upgrade", summary: "Check for or install an acm release.",
 				flags: []flagSpec{
-					{name: "check", help: "Only check for a newer release."},
-					{name: "pre", help: "Use the pre-release channel for this run."},
+					{name: "check", help: "Check release availability and withdrawal status without installing."},
+					{name: "pre", help: "Use the pre-release channel for this run. Package managers use formal releases only."},
 					{name: "timing", help: "Print upgrade phase durations in milliseconds to stderr."},
 					yes, jsonFlag,
 				},

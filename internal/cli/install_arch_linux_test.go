@@ -14,10 +14,8 @@ import (
 )
 
 func TestInstallScriptArch(t *testing.T) {
-	installer, err := filepath.Abs("../../install.sh")
-	if err != nil {
-		t.Fatal(err)
-	}
+	installer := fixtureInstaller(t)
+	downloads := completionDownloads(t)
 	cases := []struct {
 		name, unameS, machine, arm64, want string
 		sysctl                             bool
@@ -72,10 +70,8 @@ if [ "$show_version" -eq 1 ]; then
 fi
 printf '%s\n' "$url" >> "$ACM_URL_LOG"
 case "$url" in
-  */checksums.txt)
-    printf 'unused\n' > "$out"
-    exit 0
-    ;;
+  */withdrawn-versions.txt?ref=main) printf '# fixture policy\n' > "$out"; printf '200 '; exit 0 ;;
+  */checksums.txt|*/checksums.txt.sshsig) cp "$FIXTURE_DOWNLOADS/${url##*/}" "$out"; exit 0 ;;
 esac
 exit 1
 `, 0o755)
@@ -97,6 +93,7 @@ exit 1
 				"STUB_UNAME_M=" + test.machine,
 				"STUB_ARM64=" + test.arm64,
 				"ACM_URL_LOG=" + urlLog,
+				"FIXTURE_DOWNLOADS=" + downloads,
 				"ACM_SYSCTL_LOG=" + sysctlLog,
 			}
 			out, err := cmd.CombinedOutput()
