@@ -92,18 +92,20 @@ fetch() (
 	esac
 	set -- -q -fsS --proto '=https' --proto-redir '=https' --connect-timeout 10 \
 		--speed-limit 1 --speed-time 10 --max-time "$deadline" --max-filesize "$limit" -H "Accept: $accept"
-	if [ "$kind" = policy ]; then set -- "$@" -H 'Cache-Control: no-cache'; fi
+	if [ "$kind" = policy ]; then set -- "$@" --no-fail -H 'Cache-Control: no-cache'; fi
 	case "$transport" in
 		api)
 			case "$url" in https://api.github.com/repos/"$repo"/releases*|https://api.github.com/repos/"$repo"/contents/deploy/withdrawn-versions.txt\?ref=main) ;; *) exit 1 ;; esac
 			if [ -n "$token" ]; then set -- "$@" -H "@$tmp_dir/headers"; fi
 			if ! response=$(curl "$@" -w '%{http_code} %{redirect_url}' "$url" -o "$out"); then
-				[ "$response" != '404 ' ] || exit 44
+				if [ "$kind" != policy ] && [ "$response" = '404 ' ]; then exit 44; fi
 				exit 1
 			fi
 			case "$response" in
 				'200 ') ;;
-				'404 ') exit 44 ;;
+				'404 ')
+					if [ "$kind" = policy ]; then [ "$(wc -c < "$out")" -le "$limit" ] || exit 1; fi
+					exit 44 ;;
 				30[12378]\ https://*)
 					[ "$accept" = application/octet-stream ] || exit 1
 					redirect="${response#* }"
@@ -397,8 +399,14 @@ case "$token" in *[!A-Za-z0-9_.-]*) fail "invalid GitHub token format" ;; esac
 )
 
 load_withdrawal_policy() {
+	policy_status=0
 	fetch "https://api.github.com/repos/$repo/contents/deploy/withdrawn-versions.txt?ref=main" \
-		"$tmp_dir/policy" 65536 policy api || fail "could not fetch the release withdrawal policy"
+		"$tmp_dir/policy" 65536 policy api || policy_status=$?
+	case "$policy_status" in
+		0) ;;
+		44) : > "$tmp_dir/withdrawn" || fail "could not fetch the release withdrawal policy"; return ;;
+		*) fail "could not fetch the release withdrawal policy" ;;
+	esac
 	LC_ALL=C awk -v pattern="^v$release_version$" '
 		{ sub(/^[[:space:]]+/, ""); sub(/[[:space:]]+$/, "") }
 		/^($|#)/ { next }

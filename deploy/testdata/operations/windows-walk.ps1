@@ -8,7 +8,8 @@ $Installer = [Management.Automation.Language.Parser]::ParseFile(
     (Join-Path $Source "install.ps1"), [ref]$Tokens, [ref]$Errors)
 if ($Errors.Count) { throw ($Errors -join "`n") }
 $Functions = @("Fail", "Read-ReleaseMetadata", "Test-SignatureAssets", "Release-Rank",
-    "Get-RankedRelease", "Assert-ManagedOwner", "Assert-PrivateExecutable")
+    "Get-RankedRelease", "Assert-ManagedOwner", "Assert-PrivateExecutable", "Read-WithdrawalPolicy",
+    "Download", "Copy-Limited", "Time-Left")
 foreach ($Name in $Functions) {
     $Definition = $Installer.Find({
         param($Node)
@@ -18,10 +19,65 @@ foreach ($Name in $Functions) {
     Invoke-Expression $Definition.Extent.Text
 }
 
+Add-Type -TypeDefinition @'
+using System;
+using System.IO;
+using System.Net;
+using System.Text;
+
+public sealed class AcmPolicyResponse : WebResponse {
+    private readonly byte[] body = Encoding.UTF8.GetBytes("v0.1.0\n");
+    public AcmPolicyResponse(int status) { StatusCode = status; }
+    public int StatusCode { get; private set; }
+    public override long ContentLength { get { return body.Length; } }
+    public override Stream GetResponseStream() { return new MemoryStream(body); }
+    public override void Close() {}
+}
+
+public sealed class AcmPolicyRequest : WebRequest, IWebRequestCreate {
+    public static int Status;
+    public bool AllowAutoRedirect { get; set; }
+    public string UserAgent { get; set; }
+    public string Accept { get; set; }
+    public int ReadWriteTimeout { get; set; }
+    public override int Timeout { get; set; }
+    public override WebHeaderCollection Headers { get; set; }
+
+    public AcmPolicyRequest() { Headers = new WebHeaderCollection(); }
+    WebRequest IWebRequestCreate.Create(Uri uri) { return new AcmPolicyRequest(); }
+    public override WebResponse GetResponse() {
+        if (AllowAutoRedirect || Accept != "application/vnd.github.raw+json" || Headers["Cache-Control"] != "no-cache")
+            throw new InvalidOperationException("Unexpected policy request options");
+        var response = new AcmPolicyResponse(Status);
+        if (Status == 200) return response;
+        throw new WebException("fixture HTTP " + Status, null, WebExceptionStatus.ProtocolError, response);
+    }
+}
+'@
+
 $Tmp = Join-Path ([IO.Path]::GetTempPath()) ("acm-windows-fixture-" + [guid]::NewGuid())
 [void][IO.Directory]::CreateDirectory($Tmp)
 try {
-    $Api = "https://api.github.com/repos/dotaikit/acm/releases"
+    $Repo = "fixture/acm"
+    $Headers = @{}
+    $DownloadDeadline = 3600000
+    $PolicyUrl = "https://api.github.com/repos/$Repo/contents/deploy/withdrawn-versions.txt"
+    if (-not [Net.WebRequest]::RegisterPrefix($PolicyUrl, [AcmPolicyRequest]::new())) { throw "Could not register policy fixture" }
+    [AcmPolicyRequest]::Status = 200
+    if (-not (Read-WithdrawalPolicy).ContainsKey("v0.1.0")) { throw "Installer missed the fixture withdrawal" }
+    [AcmPolicyRequest]::Status = 404
+    if ((Read-WithdrawalPolicy).Count -ne 0) { throw "Installer did not clear its policy after HTTP 404" }
+    [AcmPolicyRequest]::Status = 500
+    $Refused = $false
+    try {
+        [void](Read-WithdrawalPolicy)
+    } catch {
+        if ("$_" -notlike "*the release download failed*") { throw }
+        $Refused = $true
+    }
+    if (-not $Refused) { throw "Installer accepted policy HTTP 500" }
+
+    $Api = "https://api.github.com/repos/$Repo/releases"
     $MetadataLimit = 4MB
     $Withdrawn = @{ "v6.0.0" = $true }
     $SignedAssets = @(@{ name = "checksums.txt.sig" }, @{ name = "checksums.txt.sshsig" })
@@ -73,8 +129,24 @@ try {
         if ($Tag -cne "v0.1.0" -or $Asset -cne "scoop-acm.json") { throw "Unexpected signed asset request" }
     }
     function Invoke-WebRequest {
-        return @{ Content = "v0.1.0`n" }
+        if ($PolicyStatus -ne 200) {
+            throw [Net.WebException]::new("fixture HTTP $PolicyStatus", $null,
+                [Net.WebExceptionStatus]::ProtocolError, [AcmPolicyResponse]::new($PolicyStatus))
+        }
+        return @{ StatusCode = 200; RawContentLength = 7; Content = "v0.1.0`n" }
     }
+    $PolicyStatus = 404
+    Assert-AcmNotWithdrawn "v0.1.0"
+    $PolicyStatus = 500
+    $Refused = $false
+    try {
+        Assert-AcmNotWithdrawn "v0.1.0"
+    } catch {
+        if ("$_" -notlike "*fixture HTTP 500*") { throw }
+        $Refused = $true
+    }
+    if (-not $Refused) { throw "README accepted policy HTTP 500" }
+    $PolicyStatus = 200
     function scoop { throw "A withdrawn release reached Scoop" }
     Push-Location $Tmp
     try {

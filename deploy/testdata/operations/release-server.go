@@ -39,6 +39,20 @@ func main() {
 		const prefix = "/dotaikit/acm/releases/download/"
 		switch {
 		case r.URL.Path == "/repos/dotaikit/acm/contents/deploy/withdrawn-versions.txt":
+			switch string(mode) {
+			case "policy-404":
+				http.NotFound(w, r)
+				return
+			case "policy-500":
+				http.Error(w, "fixture outage", http.StatusInternalServerError)
+				return
+			case "policy-redirect":
+				http.Redirect(w, r, "/missing-policy", http.StatusFound)
+				return
+			case "policy-oversized":
+				fmt.Fprint(w, strings.Repeat("#\n", 32769))
+				return
+			}
 			if data, err := os.ReadFile(filepath.Join(root, "withdrawn")); err == nil {
 				w.Write(data)
 			} else {
@@ -89,9 +103,15 @@ func main() {
 				}
 				http.ServeFile(w, r, filepath.Join(root, version, name))
 			case name == "acm_"+version+"_linux_amd64.tar.gz":
-				if string(mode) == "withdraw-during-archive" {
+				switch string(mode) {
+				case "withdraw-during-archive":
 					if err := os.WriteFile(filepath.Join(root, "withdrawn"), []byte("v"+version+"\n"), 0o600); err != nil {
 						http.Error(w, "fixture could not withdraw version", http.StatusInternalServerError)
+						return
+					}
+				case "policy-error-during-archive":
+					if err := os.WriteFile(filepath.Join(root, "mode"), []byte("policy-500"), 0o600); err != nil {
+						http.Error(w, "fixture could not change policy response", http.StatusInternalServerError)
 						return
 					}
 				}

@@ -155,9 +155,16 @@ acm_check_withdrawal() (
     policy=$ACM_OFFLINE_POLICY
   else
     policy="$policy_dir/withdrawn-versions.txt"
-    curl -q --fail --silent --show-error --proto '=https' --max-time 10 --max-filesize 65536 \
+    curl_status=0
+    status=$(ulimit -f 128 && curl -q --fail --silent --show-error --proto '=https' --max-time 10 --max-filesize 65536 \
       -H 'Accept: application/vnd.github.raw+json' -H 'Cache-Control: no-cache' \
-      'https://api.github.com/repos/dotaikit/acm/contents/deploy/withdrawn-versions.txt?ref=main' -o "$policy" || exit 1
+      -w '%{http_code}' 'https://api.github.com/repos/dotaikit/acm/contents/deploy/withdrawn-versions.txt?ref=main' \
+      -o "$policy" 2> "$policy_dir/curl-error") || curl_status=$?
+    case "$curl_status:$status" in
+      0:200) [ "$(wc -c < "$policy")" -le 65536 ] || exit 1 ;;
+      22:404) : > "$policy" ;;
+      *) cat "$policy_dir/curl-error" >&2; printf 'Could not fetch the release withdrawal policy.\n' >&2; exit 1 ;;
+    esac
   fi
   LC_ALL=C awk -v tag="$tag" '
     BEGIN { version = "^v(0|[1-9][0-9]*)[.](0|[1-9][0-9]*)[.](0|[1-9][0-9]*)(-pre[.][1-9][0-9]*)?$" }
@@ -291,9 +298,17 @@ function Assert-AcmNotWithdrawn([string]$Tag, [string]$OfflinePolicy = "") {
     if ($OfflinePolicy) {
         $Lines = [IO.File]::ReadAllLines((Get-Item -LiteralPath $OfflinePolicy -ErrorAction Stop).FullName)
     } else {
-        $Response = Invoke-WebRequest -UseBasicParsing -TimeoutSec 10 -MaximumRedirection 0 -ErrorAction Stop `
-            -Uri 'https://api.github.com/repos/dotaikit/acm/contents/deploy/withdrawn-versions.txt?ref=main' `
-            -Headers @{ Accept = 'application/vnd.github.raw+json'; 'Cache-Control' = 'no-cache' }
+        try {
+            $Response = Invoke-WebRequest -UseBasicParsing -TimeoutSec 10 -MaximumRedirection 0 -ErrorAction Stop `
+                -Uri 'https://api.github.com/repos/dotaikit/acm/contents/deploy/withdrawn-versions.txt?ref=main' `
+                -Headers @{ Accept = 'application/vnd.github.raw+json'; 'Cache-Control' = 'no-cache' }
+        } catch {
+            $ErrorResponse = $_.Exception.GetBaseException().Response
+            if ($ErrorResponse -and [int]$ErrorResponse.StatusCode -eq 404) { return }
+            throw
+        }
+        if ([int]$Response.StatusCode -ne 200) { throw "Unexpected release withdrawal policy response" }
+        if ($Response.RawContentLength -gt 64KB) { throw "Release withdrawal policy exceeds its size limit" }
         $Content = $Response.Content
         if ($Content -is [byte[]]) { $Content = [Text.Encoding]::UTF8.GetString($Content) }
         $Lines = $Content -split '\r?\n'
@@ -1661,7 +1676,7 @@ go run ./deploy/release-sign keygen -private "$key_dir/acm.key" -public "$key_di
 gh secret set ACM_SIGNING_KEY --env release < "$key_dir/acm.key"
 ```
 
-Replace the placeholder in `internal/releaseauth/release.pub` with the hex public key from `acm.pub`. Replace the allowed signer placeholder in both `install.sh` and `install.ps1` with the full line printed by `keygen`. Keep the private key offline and out of the repository. Make the current scripts and `deploy/withdrawn-versions.txt` available on main before directing users to bootstrap. Older unsigned releases require their historical installation procedure. Signed updates require a release that embeds the public key, or a fresh install with the current installer.
+Replace the placeholder in `internal/releaseauth/release.pub` with the hex public key from `acm.pub`. Replace the allowed signer placeholder in both `install.sh` and `install.ps1` with the full line printed by `keygen`. Keep the private key offline and out of the repository. Make the current installer scripts available on main before directing users to bootstrap. Older unsigned releases require their historical installation procedure. Signed updates require a release that embeds the public key, or a fresh install with the current installer.
 
 This setup assumes the owner is the only account with repository write access. The tagged revision supplies the workflow and signer code, so a compromised owner account or anyone who gains write access could push a tag that runs code with access to the signing key. Before creating a tag, review the tagged revision and confirm it contains the intended release workflow and signer.
 
@@ -1691,6 +1706,8 @@ Inspect the current [Homebrew formula](https://raw.githubusercontent.com/dotaiki
 If a stale advertised version sorts above the first formal release, clients may skip an ordinary upgrade. After the feeds serve the corrected metadata, users can preserve their state and install the formal release by running `brew update && brew reinstall dotaikit/tap/acm` or `scoop update`, `scoop uninstall acm`, and `scoop install dotaikit/acm` in order. For a global Scoop install, use `-g` on uninstall and install. Check the resolved executable and version afterwards.
 
 ### Withdraw a release
+
+An HTTP 404 for `deploy/withdrawn-versions.txt` on `main` means nothing is withdrawn. Starting with the first formal release, `main` must carry this file. To withdraw a version before the first formal release, add the file to `main` with that version's exact tag.
 
 1. Pause publication or let in-flight release and package jobs finish. Add the exact tag, such as `v0.1.0` or `v0.1.0-pre.3`, to `deploy/withdrawn-versions.txt` on main. The current updater and installers read this file before selecting releases and again before promotion. Stable skips a withdrawn Latest in favor of the highest remaining formal version, and pre skips withdrawn versions across both release types. Pinned installer requests for a withdrawn version fail. Keep the entry on main when rerunning releases or package jobs.
 2. If a formal predecessor exists, select **Actions → Release → Run workflow** on `main`, enable **Reconcile Latest**, leave the package selection at `none`, and enter the highest remaining formal tag. The job verifies that tag's published performance record and signed assets, refreshes withdrawal policy, and reads back Latest. It uses the published release as its input and needs no new measurement, build, or signing key. If the withdrawn release was a preview, Latest can stay on the existing formal release. Remove the withdrawn release from public distribution after preserving its assets for investigation. Keep its tag and policy entry. Users already running it can restore a known-good `acm.old` or install a known-good signed version with `ACM_VERSION`, using the current installer. Publish the exact replacement tag in the incident notice.

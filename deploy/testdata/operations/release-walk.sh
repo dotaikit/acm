@@ -18,6 +18,32 @@ cp -R go.mod go.sum cmd deploy internal vendor README.md "$HOME/source/"
 cd "$HOME/source"
 export GITHUB_REF_NAME=v0.2.0 GITHUB_SHA=$FIXTURE_COMMIT SOURCE_DATE_EPOCH=1700000000
 export GITHUB_OUTPUT="$HOME/action-output"
+export GH_TOKEN=fixture GITHUB_REPOSITORY=dotaikit/acm
+unset GH_REPO GH_HOST
+
+curl() {
+  local output status
+  [[ $1 == -q && $* == *'--max-time 15 --max-filesize 65536'* &&
+    $* == *'https://api.github.com/repos/dotaikit/acm/contents/deploy/withdrawn-versions.txt?ref=main'* ]] || return 99
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      -L|--location) return 99 ;;
+      -o) output=$2; shift ;;
+    esac
+    shift
+  done
+  [[ $(cat) == 'Authorization: Bearer fixture' ]] || return 99
+  status=${FIXTURE_POLICY_STATUS:-200}
+  case "$status" in
+    200) cat "$FIXTURE_REMOTE/withdrawn" > "$output" ;;
+    302|404|500) printf 'fixture HTTP %s\n' "$status" > "$output" ;;
+    oversized) head -c 65537 /dev/zero > "$output"; status=200 ;;
+    transport) printf 404; return 28 ;;
+    *) return 99 ;;
+  esac
+  printf '%s' "$status"
+}
+export -f curl
 
 run() {
   expected=$1
@@ -78,8 +104,16 @@ printf 'commit=%s\nresult=pass\n' 2222222222222222222222222222222222222222 > per
 refuse "$gate_message" bash deploy/publish-release.sh v0.2.0
 mv "$HOME/passing" performance-gate.txt
 
-run 0 bash deploy/publish-release.sh v0.2.0
+echo '## Missing withdrawal policy permits publication, but other failures block it'
+for status in 302 500 oversized transport; do
+  refuse 'Could not read the withdrawal policy on main.' env FIXTURE_POLICY_STATUS="$status" bash deploy/publish-release.sh v0.2.0
+done
+printf 'invalid fixture policy\n' > "$FIXTURE_REMOTE/withdrawn"
+refuse 'Invalid withdrawn release tag on main.' bash deploy/publish-release.sh v0.2.0
+: > "$FIXTURE_REMOTE/withdrawn"
+run 0 env FIXTURE_POLICY_STATUS=404 bash deploy/publish-release.sh v0.2.0
 run 0 grep -F 'release create v0.2.0 --verify-tag --draft' "$FIXTURE_REMOTE/mutations"
+run 0 grep -Fx false "$FIXTURE_REMOTE/draft"
 run 0 grep -Fx v0.2.0 "$FIXTURE_REMOTE/latest"
 printf 'true\n' > "$FIXTURE_REMOTE/draft"
 printf 'true\n' > "$FIXTURE_REMOTE/prerelease"

@@ -547,8 +547,9 @@ func withdrawnReleaseVersions(ctx context.Context, options UpgradeOptions) (map[
 	lines := options.WithdrawnVersions
 	if lines == nil {
 		location := fmt.Sprintf("%s/repos/%s/%s/contents/deploy/withdrawn-versions.txt?ref=main", strings.TrimRight(options.APIBaseURL, "/"), options.Owner, options.Repo)
-		data, err := getReleaseData(ctx, options, location, "application/vnd.github.raw+json", 64<<10)
-		if err != nil {
+		data, err := getReleaseData(ctx, options, location, releasePolicyAccept, 64<<10)
+		var responseErr *upgradeHTTPError
+		if err != nil && !(errors.As(err, &responseErr) && responseErr.status == http.StatusNotFound) {
 			return nil, err
 		}
 		lines = strings.Split(string(data), "\n")
@@ -670,6 +671,7 @@ func fetchLatestRelease(ctx context.Context, options UpgradeOptions) (releaseInf
 }
 
 const releaseMetadataLimit = 4 << 20
+const releasePolicyAccept = "application/vnd.github.raw+json"
 
 var errUpgradeAPIOrigin = errors.New("release metadata requires HTTPS on the release API origin")
 
@@ -695,10 +697,13 @@ func getReleaseData(ctx context.Context, options UpgradeOptions, location, accep
 	}
 	request.Header.Set("Accept", accept)
 	request.Header.Set("User-Agent", "acm")
-	if accept == "application/vnd.github.raw+json" {
+	if accept == releasePolicyAccept {
 		request.Header.Set("Cache-Control", "no-cache")
 	}
 	client := releaseHTTPClient(options.Client, func(target *url.URL) error {
+		if accept == releasePolicyAccept {
+			return http.ErrUseLastResponse
+		}
 		if !sameHTTPSOrigin(target, origin) {
 			return errUpgradeAPIOrigin
 		}

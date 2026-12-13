@@ -124,6 +124,21 @@ expect 0 cmp "$HOME/.local/bin/acm" "$work/0.1.0/acm"
 expect 0 cmp "$HOME/.local/bin/acm.old" "$work/0.3.0-pre.1/acm"
 expect 0 env HOME="$work/direct-home" ACM_VERSION=v0.1.0 sh "$work/install.sh"
 
+echo '## Missing policy permits a signed install, but policy errors block installation'
+printf '%s' policy-404 > "$work/mode"
+expect 0 env ACM_CHANNEL=pre ACM_INSTALL_DIR="$work/missing-policy-install" sh "$work/install.sh"
+expect 0 cmp "$work/missing-policy-install/acm" "$work/0.3.0-pre.1/acm"
+for mode in policy-500 policy-redirect policy-oversized; do
+  printf '%s' "$mode" > "$work/mode"
+  refuse 'could not fetch the release withdrawal policy' env ACM_CHANNEL=pre ACM_INSTALL_DIR="$work/failed-policy-install" sh "$work/install.sh"
+  expect 0 test ! -e "$work/failed-policy-install/acm"
+done
+printf '%s' policy-error-during-archive > "$work/mode"
+refuse 'could not fetch the release withdrawal policy' env ACM_INSTALL_DIR="$work/failed-policy-install" sh "$work/install.sh"
+expect 0 grep -Fx policy-500 "$work/mode"
+expect 0 test ! -e "$work/failed-policy-install/acm"
+: > "$work/mode"
+
 echo '## Invalid release and withdrawal policy'
 for mode in bad-checksum substituted missing-signature other-key wrong-version; do
   printf '%s' "$mode" > "$work/mode"
@@ -219,8 +234,29 @@ cp "$work/allowed_signers" "$work/0.2.0/"
   expect 0 test ! -e "$work/manual-private/acm"
   : > "$work/withdrawn"
   expect 0 env ACM_INSTALL_DIR="$work/manual-private" ACM_OFFLINE_POLICY="$work/withdrawn" sh "$work/manual.sh"
+  printf '%s' policy-404 > "$work/mode"
+  expect 0 env ACM_INSTALL_DIR="$work/manual-missing-policy" sh "$work/manual.sh"
+  expect 0 cmp "$work/manual-missing-policy/acm" "$work/0.2.0/acm"
+  for mode in policy-500 policy-redirect; do
+    printf '%s' "$mode" > "$work/mode"
+    refuse 'Could not fetch the release withdrawal policy.' env ACM_INSTALL_DIR="$work/manual-failed-policy" sh "$work/manual.sh"
+    expect 0 test ! -e "$work/manual-failed-policy/acm"
+  done
+  : > "$work/mode"
 )
 expect 0 cmp "$work/manual-private/acm" "$work/0.2.0/acm"
+
+echo '## README rollback accepts a missing policy and refuses a failed read'
+mkdir "$work/rollback-policy"
+cp "$work/0.2.0/acm" "$work/rollback-policy/acm"
+cp "$work/0.1.0/acm" "$work/rollback-policy/acm.old"
+printf '%s' policy-500 > "$work/mode"
+refuse 'Could not fetch the release withdrawal policy.' env ACM_INSTALL_DIR="$work/rollback-policy" sh "$work/readme-rollback.sh"
+expect 0 cmp "$work/rollback-policy/acm" "$work/0.2.0/acm"
+printf '%s' policy-404 > "$work/mode"
+expect 0 env ACM_INSTALL_DIR="$work/rollback-policy" sh "$work/readme-rollback.sh"
+expect 0 cmp "$work/rollback-policy/acm" "$work/0.1.0/acm"
+: > "$work/mode"
 
 echo '## Upgrades and recovery'
 expect 0 acm upgrade channel stable
@@ -292,7 +328,7 @@ sed 's/^requested=0.1.0$/requested=0.2.0/' "$work/readme-rollback.sh" > "$work/r
 printf '#!/bin/sh\nwhile :; do :; done\n' > "$HOME/.local/bin/acm"
 cp "$HOME/.local/bin/acm.old" "$work/known-good"
 mkdir "$work/no-flock"
-for command in sh mkdir mktemp cat mv rmdir cmp rm cp sleep readlink grep stat awk curl; do
+for command in sh mkdir mktemp cat mv rmdir cmp rm cp sleep readlink grep stat awk curl wc; do
   ln -s "$(command -v "$command")" "$work/no-flock/$command"
 done
 mkdir "$work/fresh-home"

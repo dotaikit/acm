@@ -49,6 +49,5 @@ case "$1 $2" in
       esac
     done ;;
   'api --paginate') cat "$FIXTURE_REMOTE/published" ;;
-  'api -H') cat "$FIXTURE_REMOTE/withdrawn" ;;
   *) exit 99 ;;
 esac

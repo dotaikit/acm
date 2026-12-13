@@ -97,7 +97,7 @@ function Copy-Limited($InputStream, $OutFile, [long]$Limit, $Clock = $null, [int
     }
 }
 
-function Download([uri]$Url, $OutFile, [long]$Limit, $Accept = "application/octet-stream", [switch]$LatestMetadata) {
+function Download([uri]$Url, $OutFile, [long]$Limit, $Accept = "application/octet-stream", [switch]$LatestMetadata, [switch]$WithdrawalPolicy) {
     $Authenticated = $Headers.ContainsKey("Authorization") -and
         $Url.GetLeftPart([UriPartial]::Authority) -eq "https://api.github.com"
     $Clock = [Diagnostics.Stopwatch]::StartNew()
@@ -125,13 +125,14 @@ function Download([uri]$Url, $OutFile, [long]$Limit, $Accept = "application/octe
             if ($ErrorResponse) {
                 $Status = [int]$ErrorResponse.StatusCode
                 $ErrorResponse.Dispose()
-                if ($LatestMetadata -and $Status -eq 404) { return $false }
+                if (($LatestMetadata -or $WithdrawalPolicy) -and $Status -eq 404) { return $false }
             }
             Fail "the release download failed"
         }
         try {
             if ([int]$Response.StatusCode -ge 300 -and [int]$Response.StatusCode -lt 400 -and $Response.Headers["Location"]) {
                 if ($LatestMetadata) { Fail "unexpected redirect for formal release metadata" }
+                if ($WithdrawalPolicy) { Fail "unexpected release download response" }
                 $Url = [uri]::new($Url, $Response.Headers["Location"])
                 if ($Url.GetLeftPart([UriPartial]::Authority) -ne "https://api.github.com") {
                     $Authenticated = $false
@@ -146,7 +147,7 @@ function Download([uri]$Url, $OutFile, [long]$Limit, $Accept = "application/octe
             } finally {
                 $Stream.Dispose()
             }
-            if ($LatestMetadata) { return $true }
+            if ($LatestMetadata -or $WithdrawalPolicy) { return $true }
             return
         } finally {
             $Response.Dispose()
@@ -542,8 +543,9 @@ try {
     $Api = "https://api.github.com/repos/$Repo/releases"
     function Read-WithdrawalPolicy {
         $PolicyPath = Join-Path $Tmp "withdrawn-versions.txt"
-        Download "https://api.github.com/repos/$Repo/contents/deploy/withdrawn-versions.txt?ref=main" $PolicyPath 64KB "application/vnd.github.raw+json"
         $Policy = @{}
+        if (-not (Download "https://api.github.com/repos/$Repo/contents/deploy/withdrawn-versions.txt?ref=main" `
+                $PolicyPath 64KB "application/vnd.github.raw+json" -WithdrawalPolicy)) { return $Policy }
         foreach ($Line in [IO.File]::ReadAllLines($PolicyPath)) {
             $Entry = $Line.Trim()
             if (-not $Entry -or $Entry.StartsWith("#")) { continue }
