@@ -78,7 +78,7 @@ run 1 sh deploy/check-release-ref.sh v0.3.0-pre.0
 
 : > "$FIXTURE_REMOTE/withdrawn"
 : > "$FIXTURE_REMOTE/mutations"
-printf 'v0.1.0\n' > "$FIXTURE_REMOTE/published"
+: > "$FIXTURE_REMOTE/published"
 printf 'commit=%s\nresult=pass\n' "$FIXTURE_COMMIT" > performance-gate.txt
 
 echo '## Signed build, draft repair, and flag read-back'
@@ -114,18 +114,53 @@ refuse 'Invalid withdrawn release tag on main.' bash deploy/publish-release.sh v
 run 0 env FIXTURE_POLICY_STATUS=404 bash deploy/publish-release.sh v0.2.0
 run 0 grep -F 'release create v0.2.0 --verify-tag --draft' "$FIXTURE_REMOTE/mutations"
 run 0 grep -Fx false "$FIXTURE_REMOTE/draft"
-run 0 grep -Fx v0.2.0 "$FIXTURE_REMOTE/latest"
+run 0 test ! -e "$FIXTURE_REMOTE/latest"
+run 0 grep -Fx 'release edit v0.2.0 --draft=false --prerelease=false --latest=false' "$FIXTURE_REMOTE/mutations"
+printf 'v0.1.0\n' > "$FIXTURE_REMOTE/published"
+printf 'v0.1.0\n' > "$FIXTURE_REMOTE/latest"
 printf 'true\n' > "$FIXTURE_REMOTE/draft"
 printf 'true\n' > "$FIXTURE_REMOTE/prerelease"
 : > "$FIXTURE_REMOTE/assets/checksums.txt"
 printf 'truncated\n' > "$FIXTURE_REMOTE/assets/acm.rb"
 cp dist/acm_0.2.0_linux_amd64.tar.gz "$FIXTURE_REMOTE/assets/"
 run 0 bash deploy/publish-release.sh v0.2.0
-run 0 grep -Fx latest=true "$GITHUB_OUTPUT"
 run 0 grep -Fx false "$FIXTURE_REMOTE/draft"
 run 0 grep -Fx false "$FIXTURE_REMOTE/prerelease"
+run 0 grep -Fx v0.1.0 "$FIXTURE_REMOTE/latest"
+run 0 test ! -e "$GITHUB_OUTPUT"
+
+echo '## Promote only after the native jobs and permit a safe rerun'
+printf 'v0.2.0\n' >> "$FIXTURE_REMOTE/published"
+run 1 env PACKAGE_TOKEN=fixture bash deploy/publish-package.sh scoop v0.2.0
+run 0 test ! -e "$FIXTURE_PUBLISHED/scoop"
+run 0 bash deploy/publish-release.sh --promote-latest v0.2.0
+run 0 grep -Fx latest=true "$GITHUB_OUTPUT"
 run 0 grep -Fx v0.2.0 "$FIXTURE_REMOTE/latest"
 run 0 bash deploy/publish-release.sh v0.2.0
+run 0 bash deploy/publish-release.sh --promote-latest v0.2.0
+run 0 grep -Fx v0.2.0 "$FIXTURE_REMOTE/latest"
+run 0 test "$(grep -Fc -- '--latest=true' "$FIXTURE_REMOTE/mutations")" = 1
+
+echo '## Previews stay off Latest'
+mv dist "$HOME/formal-dist"
+(
+  export FIXTURE_REMOTE="$HOME/preview"
+  mkdir -p "$FIXTURE_REMOTE/assets"
+  : > "$FIXTURE_REMOTE/withdrawn"
+  : > "$FIXTURE_REMOTE/mutations"
+  printf 'v0.2.0\n' > "$FIXTURE_REMOTE/latest"
+  export GITHUB_REF_NAME=v0.3.0-pre.1
+  run 0 bash deploy/build-release.sh
+  ACM_SIGNING_KEY=$(cat "$HOME/fixture.key") go run ./deploy/release-sign sign
+  run 0 bash deploy/publish-release.sh "$GITHUB_REF_NAME"
+  run 0 grep -Fx false "$FIXTURE_REMOTE/draft"
+  run 0 grep -Fx true "$FIXTURE_REMOTE/prerelease"
+  run 0 grep -Fx v0.2.0 "$FIXTURE_REMOTE/latest"
+  run 1 grep -F -- '--latest=true' "$FIXTURE_REMOTE/mutations"
+  refuse 'Latest requires a formal release tag.' bash deploy/publish-release.sh --promote-latest "$GITHUB_REF_NAME"
+)
+mv dist "$HOME/preview-dist"
+mv "$HOME/formal-dist" dist
 
 echo '## Independent package status, missing credentials, and artifact-free retry'
 : > "$GITHUB_OUTPUT"
@@ -176,16 +211,26 @@ refuse "v0.3.0 is withdrawn and cannot be published to scoop" env PACKAGE_TOKEN=
 refuse "v0.3.0 is withdrawn and cannot be published to homebrew" env PACKAGE_TOKEN=fixture bash deploy/publish-package.sh homebrew v0.3.0
 run 0 grep -Fx v0.2.0 "$FIXTURE_REMOTE/latest"
 
-echo '## Another release needs its own signed passing gate and verified assets'
+echo '## A lower tag cannot promote an undrilled higher tag'
 mkdir "$FIXTURE_REMOTE/higher"
 for file in dist/acm_0.2.0_* dist/{install.sh,install.ps1,acm.rb,scoop-acm.json}; do
   name=${file##*/}
   cp "$file" "$FIXTURE_REMOTE/higher/${name/acm_0.2.0_/acm_0.4.0_}"
 done
 printf 'v0.4.0\n' >> "$FIXTURE_REMOTE/published"
-refuse "Formal publication requires a passing performance gate for 4444" bash deploy/publish-release.sh v0.2.0
+before=$(wc -l < "$FIXTURE_REMOTE/mutations")
+: > "$GITHUB_OUTPUT"
+run 0 bash deploy/publish-release.sh v0.2.0
+run 0 bash deploy/publish-release.sh --promote-latest v0.2.0
+run 0 grep -Fx latest=false "$GITHUB_OUTPUT"
+run 0 grep -Fx v0.2.0 "$FIXTURE_REMOTE/latest"
+run 0 test "$(wc -l < "$FIXTURE_REMOTE/mutations")" -eq "$before"
+refuse 'v0.2.0 must be the highest eligible published formal release.' bash deploy/publish-release.sh --reconcile-latest v0.2.0
+
+echo '## Promoting the higher tag requires its own signed passing gate and verified assets'
+refuse "Formal publication requires a passing performance gate for 4444" bash deploy/publish-release.sh --promote-latest v0.4.0
 printf 'commit=%s\nresult=pass\n' "$FIXTURE_COMMIT" > "$FIXTURE_REMOTE/higher/performance-gate.txt"
-refuse "Formal publication requires a passing performance gate for 4444" bash deploy/publish-release.sh v0.2.0
+refuse "Formal publication requires a passing performance gate for 4444" bash deploy/publish-release.sh --promote-latest v0.4.0
 printf 'commit=%s\nresult=pass\n' 4444444444444444444444444444444444444444 > "$FIXTURE_REMOTE/higher/performance-gate.txt"
 (
   cd "$FIXTURE_REMOTE/higher"
@@ -195,14 +240,41 @@ printf 'commit=%s\nresult=pass\n' 4444444444444444444444444444444444444444 > "$F
 ACM_SIGNING_KEY=$(cat "$HOME/fixture.key") go run ./deploy/release-sign sign -sums "$FIXTURE_REMOTE/higher/checksums.txt"
 mv "$FIXTURE_REMOTE/higher/checksums.txt.sig" "$HOME/higher.sig"
 cp dist/checksums.txt.sig "$FIXTURE_REMOTE/higher/"
-refuse "invalid release manifest signature" bash deploy/publish-release.sh v0.2.0
+refuse "invalid release manifest signature" bash deploy/publish-release.sh --promote-latest v0.4.0
 mv "$HOME/higher.sig" "$FIXTURE_REMOTE/higher/checksums.txt.sig"
 printf '!' | dd of="$FIXTURE_REMOTE/higher/acm.rb" bs=1 conv=notrunc status=none
-refuse "Invalid or unsigned release asset acm.rb for v0.4.0" bash deploy/publish-release.sh v0.2.0
+refuse "Invalid or unsigned release asset acm.rb for v0.4.0" bash deploy/publish-release.sh --promote-latest v0.4.0
 cp dist/acm.rb "$FIXTURE_REMOTE/higher/"
-run 0 bash deploy/publish-release.sh v0.2.0
+run 0 bash deploy/publish-release.sh --promote-latest v0.4.0
 run 0 grep -Fx v0.4.0 "$FIXTURE_REMOTE/latest"
 
 run 0 grep -F 'environment: release' "$source_dir/.github/workflows/release.yml"
 run 0 grep -F 'fail-fast: false' "$source_dir/.github/workflows/release.yml"
 run 0 grep -F 'GITHUB_STEP_SUMMARY' "$source_dir/.github/workflows/release.yml"
+
+echo '## Native jobs gate tag publication and manual Latest reconciliation'
+job() {
+  awk -v job="$1:" '$0 == "  " job { found = 1; next } found && /^  [^ ]/ { exit } found' \
+    "$FIXTURE_RELEASE_WORKFLOW"
+}
+for name in windows macos; do
+  native=$(job "$name")
+  run 0 grep -Fx '    needs: release' <<< "$native"
+  run 0 grep -F "needs.release.result == 'success'" <<< "$native"
+  run 0 grep -F "github.event_name == 'workflow_dispatch' && inputs.reconcile_latest" <<< "$native"
+  run 0 grep -F 'github.ref_name || inputs.release_tag' <<< "$native"
+  run 1 grep -E 'continue-on-error:|secrets\.|environment:' <<< "$native"
+done
+latest_job=$(job latest)
+run 0 grep -Fx '    needs: [windows, macos]' <<< "$latest_job"
+run 0 grep -F "needs.windows.result == 'success' && needs.macos.result == 'success'" <<< "$latest_job"
+run 0 grep -F "startsWith(github.ref, 'refs/tags/') && !contains(github.ref_name, '-pre.') && !inputs.reconcile_latest" <<< "$latest_job"
+run 0 grep -F -- '--promote-latest "$GITHUB_REF_NAME"' <<< "$latest_job"
+run 0 grep -F -- '--reconcile-latest "$RELEASE_TAG"' <<< "$latest_job"
+packages=$(job packages)
+run 0 grep -Fx '    needs: latest' <<< "$packages"
+run 0 grep -F "needs.latest.result == 'success' && needs.latest.outputs.latest == 'true'" <<< "$packages"
+run 0 grep -F "needs.latest.result == 'success' && github.ref_name || inputs.release_tag" <<< "$packages"
+run 0 grep -F "github.event_name == 'workflow_dispatch' && (inputs.package == 'homebrew' || inputs.package == 'scoop')" <<< "$packages"
+run 0 grep -Fx '  workflow_dispatch:' "$source_dir/.github/workflows/native.yml"
+run 1 grep -Fx '  push:' "$source_dir/.github/workflows/native.yml"

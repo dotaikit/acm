@@ -2,10 +2,9 @@
 set -euo pipefail
 
 mode=publish
-if [[ "${1:-}" == --reconcile-latest ]]; then
-  mode=reconcile
-  shift
-fi
+case "${1:-}" in
+  --promote-latest|--reconcile-latest) mode=${1#--}; shift ;;
+esac
 tag=${1:?release tag required}
 source deploy/release-policy.sh
 [[ "$tag" =~ $release_tag ]] || { echo "Invalid release tag." >&2; exit 1; }
@@ -52,32 +51,45 @@ verify_release_assets() {
   )
 }
 
-if [[ "$mode" == reconcile ]]; then
+if [[ "$mode" != publish ]]; then
   if [[ ! "$tag" =~ $formal_tag ]]; then
-    echo "Latest reconciliation requires a formal release tag." >&2
+    echo "Latest requires a formal release tag." >&2
     exit 1
   fi
   sh deploy/check-release-ref.sh "$tag"
-  if [[ "$(highest_formal_release)" != "$tag" ||
-        "$(gh release view "$tag" --json isDraft,isPrerelease --jq '.isDraft == false and .isPrerelease == false')" != true ]]; then
-    echo "$tag must be the highest eligible published formal release." >&2
+  if [[ "$(gh release view "$tag" --json isDraft,isPrerelease --jq '.isDraft == false and .isPrerelease == false')" != true ]]; then
+    echo "$tag must be a published formal release." >&2
     exit 1
   fi
   mkdir "$verify_dir/assets"
   gh release download "$tag" --dir "$verify_dir/assets"
   verify_release_assets "$tag" "$verify_dir/assets"
   load_withdrawal_policy
-  if is_withdrawn "$tag" || [[ "$(highest_formal_release)" != "$tag" ]]; then
-    echo "Release eligibility changed during Latest reconciliation." >&2
+  if is_withdrawn "$tag"; then
+    echo "$tag was withdrawn during Latest verification." >&2
     exit 1
   fi
-  designated=$(gh release view --json tagName --jq .tagName) || designated=
-  if [[ "$designated" != "$tag" ]]; then
-    gh release edit "$tag" --latest=true
+  highest=$(highest_formal_release)
+  latest=false
+  if [[ "$highest" == "$tag" ]]; then
+    designated=$(gh release view --json tagName --jq .tagName) || designated=
+    if [[ "$designated" != "$tag" ]]; then
+      gh release edit "$tag" --latest=true
+    fi
+    [[ "$(gh release view --json tagName --jq .tagName)" == "$tag" ]]
+    [[ "$(gh release view "$tag" --json isDraft,isPrerelease --jq '.isDraft == false and .isPrerelease == false')" == true ]]
+    latest=true
+    echo "Verified published assets for $tag and confirmed it is Latest."
+  elif [[ "$mode" == promote-latest && -n "$highest" &&
+          "$(printf '%s\n' "$tag" "$highest" | LC_ALL=C sort -V | tail -n 1)" == "$highest" ]]; then
+    echo "$highest is the highest eligible published formal release. Leaving Latest unchanged."
+  else
+    echo "$tag must be the highest eligible published formal release." >&2
+    exit 1
   fi
-  [[ "$(gh release view --json tagName --jq .tagName)" == "$tag" ]]
-  [[ "$(gh release view "$tag" --json isDraft,isPrerelease --jq '.isDraft == false and .isPrerelease == false')" == true ]]
-  echo "Verified published assets for $tag and confirmed it is Latest."
+  if [[ -n "${GITHUB_OUTPUT:-}" ]]; then
+    printf 'latest=%s\n' "$latest" >> "$GITHUB_OUTPUT"
+  fi
   exit 0
 fi
 
@@ -148,48 +160,15 @@ if is_withdrawn "$tag"; then
   exit 1
 fi
 
-latest=false
-if [[ "$expected_pre" == true ]]; then
-  if [[ "$draft" == true ]]; then
-    gh release edit "$tag" --draft=false --prerelease=true --latest=false
-  fi
-else
-  highest=$(highest_formal_release "$tag")
-  if [[ "$tag" == "$highest" ]]; then latest=true; fi
-  designated=$(gh release view --json tagName --jq .tagName) || designated=
-  reconcile=false
-  if [[ "$highest" != "$tag" && "$designated" != "$highest" ]]; then
-    candidate_assets="$verify_dir/candidate"
-    mkdir "$candidate_assets"
-    if ! gh release download "$highest" --dir "$candidate_assets" ||
-       ! verify_release_assets "$highest" "$candidate_assets"; then
-      echo "Cannot mark $highest Latest without its passing gate and verified signed assets. Run publication for $highest." >&2
-      exit 1
-    fi
-    load_withdrawal_policy
-    if is_withdrawn "$highest" || is_withdrawn "$tag"; then
-      echo "Release eligibility changed during Latest reconciliation. Retry publication." >&2
-      exit 1
-    fi
-    reconcile=true
-  fi
-  if [[ "$draft" == true ]]; then
-    gh release edit "$tag" --draft=false --prerelease=false "--latest=$latest"
-  fi
-  designated=$(gh release view --json tagName --jq .tagName) || designated=
-  if [[ "$designated" != "$highest" && ( "$highest" == "$tag" || "$reconcile" == true ) ]]; then
-    gh release edit "$highest" --latest=true
-  fi
+if [[ "$draft" == true ]]; then
+  gh release edit "$tag" --draft=false "--prerelease=$expected_pre" --latest=false
 fi
 
 [[ "$(gh release view "$tag" --json isDraft --jq .isDraft)" == false ]]
 [[ "$(gh release view "$tag" --json isPrerelease --jq .isPrerelease)" == "$expected_pre" ]]
-if [[ "$expected_pre" == false ]]; then
-  [[ "$(gh release view --json tagName --jq .tagName)" == "$highest" ]]
-elif designated=$(gh release view --json tagName --jq .tagName 2>/dev/null); then
-  [[ "$designated" != "$tag" ]]
+if [[ "$expected_pre" == true ]]; then
+  if designated=$(gh release view --json tagName --jq .tagName 2>/dev/null); then
+    [[ "$designated" != "$tag" ]]
+  fi
 fi
-echo "Verified the published assets for $tag (Latest: $latest)."
-if [[ -n "${GITHUB_OUTPUT:-}" ]]; then
-  printf 'latest=%s\n' "$latest" >> "$GITHUB_OUTPUT"
-fi
+echo "Verified the published assets for $tag."

@@ -1,0 +1,54 @@
+name: Native release drills
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Published signed release tag
+        type: string
+        required: true
+        default: v0.1.0-pre.14
+
+permissions:
+  contents: read
+
+env:
+  ACM_NATIVE_TAG: ${{ inputs.tag || 'v0.1.0-pre.14' }}
+
+jobs:
+  windows:
+    name: Windows PowerShell 5.1 and Scoop
+    runs-on: windows-latest
+    timeout-minutes: 25
+    defaults:
+      run:
+        shell: powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "& '{0}'"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Run the Windows drills
+        run: |
+          $ErrorActionPreference = "Stop"
+          ./deploy/testdata/native/windows.ps1
+          exit $LASTEXITCODE
+
+  macos:
+    name: macOS installer, rollback, and Homebrew
+    runs-on: macos-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Run the macOS drills
+        shell: bash
+        run: bash deploy/testdata/native/unix.sh

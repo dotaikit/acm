@@ -1,0 +1,146 @@
+package main
+
+import (
+	"bytes"
+	"crypto/ed25519"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/json"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"acm/internal/releaseauth"
+)
+
+func TestPredecessor(t *testing.T) {
+	const all = `[{"name":"checksums.txt"},{"name":"checksums.txt.sig"},{"name":"checksums.txt.sshsig"}]`
+	input := `[
+		{"tag_name":"v0.2.0","draft":true,"assets":` + all + `},
+		{"tag_name":"v0.1.1","assets":` + all + `},
+		{"tag_name":"v0.1.0-pre.15","prerelease":true,"assets":` + all + `},
+		{"tag_name":"v0.1.0-pre.14","prerelease":true,"assets":[{"name":"checksums.txt"}]},
+		{"tag_name":"v0.1.0-pre.13","prerelease":true,"assets":` + all + `},
+		{"tag_name":"v0.1.0-pre.2","prerelease":true,"assets":` + all + `},
+		{"tag_name":"v0.1.0-pre.10","prerelease":true,"assets":` + all + `}
+	]`
+	var releases []release
+	if err := json.Unmarshal([]byte(input), &releases); err != nil {
+		t.Fatal(err)
+	}
+	withdrawn := map[string]bool{"v0.1.0-pre.13": true}
+	for target, want := range map[string]string{
+		"v0.1.0-pre.2":  "",
+		"v0.1.0-pre.15": "v0.1.0-pre.10",
+		"v0.1.0":        "v0.1.0-pre.15",
+		"v0.2.1":        "v0.1.1",
+	} {
+		if got := predecessor(releases, target, withdrawn); got != want {
+			t.Errorf("predecessor of %s = %s, want %s", target, got, want)
+		}
+	}
+}
+
+func TestDigestRequiresOneMatchingEntry(t *testing.T) {
+	asset := []byte("package metadata")
+	line := fmt.Sprintf("%x  acm.rb\n", sha256.Sum256(asset))
+	if !matchDigest([]byte(line), "acm.rb", asset) {
+		t.Fatal("valid checksum was rejected")
+	}
+	for _, manifest := range []string{"", line + line, strings.Replace(line, "acm.rb", "other.rb", 1)} {
+		if matchDigest([]byte(manifest), "acm.rb", asset) {
+			t.Fatal("missing or ambiguous checksum was accepted")
+		}
+	}
+	if matchDigest([]byte(line), "acm.rb", []byte("changed package metadata")) {
+		t.Fatal("changed metadata was accepted")
+	}
+}
+
+func TestTamperTransport(t *testing.T) {
+	dir := t.TempDir()
+	tag := "v0.1.0-pre.14"
+	t.Setenv("ACM_NATIVE_TAG", tag)
+	t.Setenv("ACM_NATIVE_RELEASE", dir)
+	t.Setenv("GITHUB_REPOSITORY", "fixture/acm")
+	key, private, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	manifest := []byte("# acm-version " + tag + "\n")
+	raw := ed25519.Sign(private, manifest)
+	ssh := releaseauth.SSHSignature(private, manifest)
+	if err := releaseauth.Verify(key, manifest, raw, tag); err != nil {
+		t.Fatal(err)
+	}
+	for file, data := range map[string][]byte{"checksums.txt": manifest, "checksums.txt.sshsig": ssh} {
+		if err := write(dir, file, data); err != nil {
+			t.Fatal(err)
+		}
+	}
+	out := filepath.Join(dir, "unix-manifest")
+	url := "https://github.com/fixture/acm/releases/download/" + tag + "/checksums.txt"
+	if err := fakeCurl([]string{"-q", "-fsSL", url, "-o", out}); err != nil {
+		t.Fatal(err)
+	}
+	unix, err := os.ReadFile(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var windows, sshOut bytes.Buffer
+	if err := serveAsset("checksums.txt", &windows); err != nil {
+		t.Fatal(err)
+	}
+	if err := serveAsset("checksums.txt.sshsig", &sshOut); err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(unix, windows.Bytes()) || !bytes.Equal(ssh, sshOut.Bytes()) ||
+		releaseauth.Verify(key, unix, raw, tag) == nil {
+		t.Fatal("the transports must alter the manifest and preserve the signature")
+	}
+	if _, err := os.Stat(filepath.Join(dir, "tamper-served")); err != nil {
+		t.Fatal(err)
+	}
+	if err := serveAsset("acm.zip", &windows); err == nil {
+		t.Fatal("the negative fixture unexpectedly served an archive")
+	}
+}
+
+func TestReadmeExamples(t *testing.T) {
+	readme := filepath.Join("..", "..", "..", "README.md")
+	for kind, files := range map[string]map[string]string{
+		"windows": {
+			"probe.ps1":    "function Assert-AcmPrivateExecutable",
+			"manual.ps1":   `$Requested = "0.1.0-pre.14"`,
+			"rollback.ps1": `$Requested = "0.0.0"`,
+		},
+		"darwin": {
+			"probe.sh":    "acm_probe() (",
+			"lock.sh":     "acm_with_install_lock() (",
+			"rollback.sh": "requested=0.0.0\n",
+		},
+	} {
+		dir := t.TempDir()
+		if err := renderReadme(readme, dir, kind, "v0.1.0-pre.14", "arm64"); err != nil {
+			t.Fatal(err)
+		}
+		for name, want := range files {
+			path := filepath.Join(dir, name)
+			body, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(string(body), want) {
+				t.Errorf("%s is missing the expected code", name)
+			}
+			if strings.HasSuffix(name, ".sh") {
+				if out, err := exec.Command("bash", "-n", path).CombinedOutput(); err != nil {
+					t.Errorf("%s: %v\n%s", name, err, out)
+				}
+			}
+		}
+	}
+}

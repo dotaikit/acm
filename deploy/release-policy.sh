@@ -71,6 +71,5 @@ highest_formal_release() {
         printf '%s\n' "$candidate"
       fi
     done <<< "$published"
-    if [[ -n "${1:-}" ]] && ! is_withdrawn "$1"; then printf '%s\n' "$1"; fi
   } | LC_ALL=C sort -V | tail -n 1
 }

@@ -6,6 +6,7 @@ case "$1" in
     case "$*" in
       'merge-base --is-ancestor v0.1.0^{commit} refs/remotes/origin/main'|\
       'merge-base --is-ancestor v0.2.0^{commit} refs/remotes/origin/main'|\
+      'merge-base --is-ancestor v0.4.0^{commit} refs/remotes/origin/main'|\
       'merge-base --is-ancestor v0.3.0-pre.1^{commit} refs/remotes/origin/dev'|\
       'merge-base --is-ancestor v0.3.0-pre.2^{commit} refs/remotes/origin/main') exit 0 ;;
       *) exit 1 ;;
@@ -14,7 +15,7 @@ case "$1" in
     case "$2" in
       'v0.1.0^{commit}:.github/workflows/release.yml')
         printf 'run: gh release create\n' ;;
-      'v0.2.0^{commit}:.github/workflows/release.yml')
+      'v0.2.0^{commit}:.github/workflows/release.yml'|'v0.4.0^{commit}:.github/workflows/release.yml')
         cat "$FIXTURE_RELEASE_WORKFLOW" ;;
       *) exit 1 ;;
     esac ;;
