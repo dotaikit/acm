@@ -30,24 +30,17 @@ import (
 const fixtureUpgradeAsset = "acm_0.2.0_linux_amd64.tar.gz"
 const fixtureOldExecutable = "#!/bin/sh\nprintf 'fixture old\\n'\n"
 
-func TestUpgradeWithdrawalPolicyHTTPResponses(t *testing.T) {
+func TestUpgradeStableAndPreviewReleaseRequests(t *testing.T) {
 	for _, channel := range []string{"stable", "pre"} {
-		t.Run(channel, func(t *testing.T) {
-			for _, mode := range []string{"--check", "--yes"} {
-				for _, status := range []int{404, 403, 500, 302} {
-					t.Run(fmt.Sprintf("%s/%d", mode, status), func(t *testing.T) {
-						testUpgradeWithdrawalPolicy(t, channel, mode, status, false)
-					})
-				}
-			}
-			t.Run("failure before promotion", func(t *testing.T) {
-				testUpgradeWithdrawalPolicy(t, channel, "--yes", 500, true)
+		for _, mode := range []string{"--check", "--yes"} {
+			t.Run(channel+"/"+mode, func(t *testing.T) {
+				testUpgradeReleaseRequests(t, channel, mode)
 			})
-		})
+		}
 	}
 }
 
-func testUpgradeWithdrawalPolicy(t *testing.T, channel, mode string, status int, failBeforePromotion bool) {
+func testUpgradeReleaseRequests(t *testing.T, channel, mode string) {
 	t.Helper()
 	version := "0.2.0"
 	if channel == "pre" {
@@ -57,25 +50,18 @@ func testUpgradeWithdrawalPolicy(t *testing.T, channel, mode string, status int,
 	archive := makeCLITarGzip(t, []byte(binary))
 	asset := fmt.Sprintf("acm_%s_linux_amd64.tar.gz", version)
 	manifest := releasetest.Manifest(version, fmt.Sprintf("%x", sha256.Sum256(archive)), asset)
-	var policyReads, releaseReads atomic.Int32
+	var releaseReads atomic.Int32
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		const repo = "/repos/dotaikit/acm"
 		switch r.URL.Path {
-		case repo + "/contents/deploy/withdrawn-versions.txt":
-			if r.URL.RawQuery != "ref=main" || r.Header.Get("Cache-Control") != "no-cache" {
-				t.Errorf("unexpected policy request: %s, headers %v", r.URL, r.Header)
-			}
-			read := policyReads.Add(1)
-			if failBeforePromotion && read < 3 {
-				http.NotFound(w, r)
-				return
-			}
-			if status == http.StatusFound {
-				http.Redirect(w, r, "/missing", status)
-				return
-			}
-			http.Error(w, "fixture policy response", status)
 		case repo + "/releases", repo + "/releases/latest":
+			wantPath := repo + "/releases/latest"
+			if channel == "pre" {
+				wantPath = repo + "/releases"
+			}
+			if r.URL.Path != wantPath {
+				t.Errorf("release query %s, want %s", r.URL.Path, wantPath)
+			}
 			releaseReads.Add(1)
 			base := "https://" + r.Host + "/"
 			release := fmt.Sprintf(`{"draft":false,"tag_name":%q,"prerelease":%t,"assets":[{"name":%q,"browser_download_url":%q},{"name":"checksums.txt","browser_download_url":%q},{"name":"checksums.txt.sig","browser_download_url":%q},{"name":"checksums.txt.sshsig","browser_download_url":%q}]}`,
@@ -100,35 +86,30 @@ func testUpgradeWithdrawalPolicy(t *testing.T, channel, mode string, status int,
 	path := filepath.Join(home, "acm")
 	mustWriteFile(t, path, fixtureOldExecutable, 0o755)
 	options := fixtureUpgradeOptions(home, server.URL, server.Client())
-	options.Upgrade.withdrawnVersions = nil
 	args := []string{"upgrade", mode, "--json"}
 	if channel == "pre" {
 		args = append(args, "--pre")
 	}
 	var stdout, stderr bytes.Buffer
 	code := RunWithOptions(args, &stdout, &stderr, options)
-	wantBinary, wantPolicyReads, wantReleaseReads := fixtureOldExecutable, int32(1), int32(0)
-	if status == http.StatusNotFound {
-		var result upgradeJSON
-		if err := json.Unmarshal(stdout.Bytes(), &result); err != nil || code != 0 || result.Latest != version || result.Channel != channel {
-			t.Fatalf("exit %d stdout %q stderr %q, decode error %v", code, &stdout, &stderr, err)
-		}
-		wantReleaseReads = 1
-		if mode == "--yes" {
-			wantBinary, wantPolicyReads = binary, 3
-		}
-	} else {
-		message := fmt.Sprintf("fetch withdrawal policy: HTTP status %d", status)
-		if failBeforePromotion {
-			message = fmt.Sprintf("could not recheck release withdrawal policy: HTTP status %d", status)
-			wantPolicyReads, wantReleaseReads = 3, 1
-		}
-		if code != 1 || !strings.Contains(stderr.String(), message) {
-			t.Fatalf("exit %d stdout %q stderr %q, expected %q", code, &stdout, &stderr, message)
+	var result upgradeJSON
+	if err := json.Unmarshal(stdout.Bytes(), &result); err != nil || code != 0 || result.Latest != version || result.Channel != channel {
+		t.Fatalf("exit %d stdout %q stderr %q, decode error %v", code, &stdout, &stderr, err)
+	}
+	wantBinary := fixtureOldExecutable
+	wantStatus, wantRollback := "update available", ""
+	if mode == "--yes" {
+		wantBinary = binary
+		wantStatus, wantRollback = "updated", "published"
+		if data, err := os.ReadFile(path + ".old"); err != nil || string(data) != fixtureOldExecutable {
+			t.Fatalf("rollback executable %q, read error %v", data, err)
 		}
 	}
-	if policyReads.Load() != wantPolicyReads || releaseReads.Load() != wantReleaseReads {
-		t.Fatalf("policy reads %d, release reads %d, want %d and %d", policyReads.Load(), releaseReads.Load(), wantPolicyReads, wantReleaseReads)
+	if result.Status != wantStatus || result.Rollback != wantRollback || result.Recovery != "" {
+		t.Fatalf("unexpected upgrade result: %+v", result)
+	}
+	if releaseReads.Load() != 1 {
+		t.Fatalf("release reads %d, want 1", releaseReads.Load())
 	}
 	if data, err := os.ReadFile(path); err != nil || string(data) != wantBinary {
 		t.Fatalf("executable %q, read error %v, want %q", data, err, wantBinary)
@@ -185,7 +166,7 @@ func TestUpgradeReplacedProcess(t *testing.T) {
 	defer server.Close()
 	var stderr bytes.Buffer
 	code := RunWithOptions([]string{"upgrade", "--yes"}, io.Discard, &stderr, Options{
-		Home: t.TempDir(), Upgrade: UpgradeOptions{withdrawnVersions: []string{}, ReleaseKey: releasetest.PublicKey(), APIBaseURL: server.URL, Client: server.Client()},
+		Home: t.TempDir(), Upgrade: UpgradeOptions{ReleaseKey: releasetest.PublicKey(), APIBaseURL: server.URL, Client: server.Client()},
 	})
 	if code != 1 || len(queried) != 0 || !strings.Contains(stderr.String(), "executable changed before the release query") {
 		t.Fatalf("upgrade exit %d, requests %d, stderr %q", code, len(queried), stderr.String())
@@ -533,7 +514,7 @@ func TestUpgradeQueryProcess(t *testing.T) {
 
 func fixtureUpgradeOptions(home, endpoint string, client *http.Client) Options {
 	return Options{Home: home, Upgrade: UpgradeOptions{
-		withdrawnVersions: []string{}, ReleaseKey: releasetest.PublicKey(),
+		ReleaseKey: releasetest.PublicKey(),
 		APIBaseURL: endpoint, Client: client, GOOS: "linux", GOARCH: "amd64", Executable: filepath.Join(home, "acm"),
 		downloadIdle: 5 * time.Second,
 	}}

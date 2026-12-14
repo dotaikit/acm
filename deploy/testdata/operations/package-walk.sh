@@ -87,9 +87,7 @@ run 0 env PATH="$rollback_dir:$PATH" bash -euo pipefail -c 'acm version | grep -
 run 0 env PATH="$rollback_dir:$PATH" acm upgrade --pre --yes
 run 0 bash -euo pipefail -c 'acm version | grep -Fx "acm 0.2.0"'
 
-echo '## First formal withdrawal with a package-manager binary on PATH'
-printf 'v0.2.0\n' > "$work/withdrawn"
-printf 'no-formal' > "$work/mode"
+echo '## Pinned standalone install with a package-manager binary on PATH'
 standalone="$PKG_ROOT/standalone"
 run 0 env ACM_INSTALL_DIR="$standalone" ACM_VERSION=v0.3.0-pre.1 sh "$work/install.sh" > "$work/shadowed" 2>&1
 cat "$work/shadowed"

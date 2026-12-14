@@ -64,25 +64,24 @@ var errUpgradeBinarySize = fmt.Errorf("expanded binary exceeds %d MiB limit", up
 var releaseVersionPattern = regexp.MustCompile(`^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-pre\.([1-9][0-9]*))?$`)
 
 type UpgradeOptions struct {
-	APIBaseURL        string
-	Owner             string
-	Repo              string
-	Current           string
-	Channel           string
-	GOOS              string
-	GOARCH            string
-	runningGOARCH     string
-	Executable        string
-	TempDir           string
-	Client            *http.Client
-	SkipInstall       bool
-	AllowDowngrade    bool
-	Progress          func(UpgradeProgress)
-	DownloadTimeout   time.Duration
-	DownloadIdle      time.Duration
-	PhaseComplete     func(phase string, elapsed time.Duration)
-	ReleaseKey        ed25519.PublicKey // Overrides the trust root in in-process fixtures.
-	WithdrawnVersions []string          // A non-nil slice supplies withdrawal policy to fixtures.
+	APIBaseURL      string
+	Owner           string
+	Repo            string
+	Current         string
+	Channel         string
+	GOOS            string
+	GOARCH          string
+	runningGOARCH   string
+	Executable      string
+	TempDir         string
+	Client          *http.Client
+	SkipInstall     bool
+	AllowDowngrade  bool
+	Progress        func(UpgradeProgress)
+	DownloadTimeout time.Duration
+	DownloadIdle    time.Duration
+	PhaseComplete   func(phase string, elapsed time.Duration)
+	ReleaseKey      ed25519.PublicKey // Overrides the trust root in in-process fixtures.
 }
 
 // UpgradeProgress is one step or download report of an upgrade. Step is check, download, verify, or install.
@@ -121,7 +120,6 @@ type UpgradeResult struct {
 	AlreadyLatest            bool
 	ReinstallForArchitecture bool
 	CurrentIsNewer           bool
-	CurrentWithdrawn         bool
 	CheckOnly                bool
 	Rollback                 string
 	Recovery                 string
@@ -180,13 +178,8 @@ func queryUpgrade(ctx context.Context, options UpgradeOptions, checkOnly bool) (
 	if managed.Manager != "" {
 		options.Channel = "stable"
 	}
-	withdrawn, err := withdrawnReleaseVersions(ctx, options)
-	if err != nil {
-		return UpgradeResult{}, upgradeQueryError(ctx, fmt.Errorf("fetch withdrawal policy: %w", err))
-	}
 	current := normalizeVersion(options.Current)
-	currentWithdrawn := withdrawn[current]
-	release, comparison, err := resolveUpgradeRelease(ctx, options, withdrawn)
+	release, comparison, err := resolveUpgradeRelease(ctx, options)
 	noStable := errors.Is(err, ErrNoStableRelease)
 	result := UpgradeResult{
 		CurrentVersion:   current,
@@ -197,29 +190,20 @@ func queryUpgrade(ctx context.Context, options UpgradeOptions, checkOnly bool) (
 		PackageManager:   managed.Manager,
 		UpgradeCommand:   managed.UpgradeCommand,
 		NoStableRelease:  noStable,
-		AlreadyLatest:    !currentWithdrawn && err == nil && comparison <= 0,
-		CurrentIsNewer:   !currentWithdrawn && err == nil && comparison < 0,
-		CurrentWithdrawn: currentWithdrawn,
+		AlreadyLatest:    err == nil && comparison <= 0,
+		CurrentIsNewer:   err == nil && comparison < 0,
 		CheckOnly:        checkOnly,
 	}
-	noReplacement := noStable || errors.Is(err, errNoPreRelease)
-	if err != nil && !(managed.Manager != "" && noStable) && !(currentWithdrawn && noReplacement) {
-		if currentWithdrawn {
-			return result, upgradeQueryError(ctx, err)
-		}
+	if err != nil && !(managed.Manager != "" && noStable) {
 		return UpgradeResult{}, upgradeQueryError(ctx, err)
 	}
 	reinstall := comparison == 0 && options.GOOS == "darwin" && options.runningGOARCH != options.GOARCH
-	if (currentWithdrawn && (err != nil || comparison <= 0)) || managed.Manager != "" ||
+	if managed.Manager != "" ||
 		(result.AlreadyLatest && !reinstall && (checkOnly || !options.AllowDowngrade)) {
 		return result, nil
 	}
 	installable, err := buildUpgradeResult(options, release, result)
 	if err != nil {
-		if currentWithdrawn {
-			result.LatestVersion = ""
-			return result, upgradeQueryError(ctx, err)
-		}
 		return UpgradeResult{}, upgradeQueryError(ctx, err)
 	}
 	result = installable
@@ -243,9 +227,6 @@ func upgradeQueryError(ctx context.Context, err error) error {
 func InstallUpgrade(ctx context.Context, options UpgradeOptions, result UpgradeResult) (UpgradeResult, error) {
 	options = options.withDefaults()
 	result.CheckOnly = false
-	if result.CurrentWithdrawn && result.AssetURL == "" {
-		return result, fmt.Errorf("%w: installed version %s was withdrawn; see README Rollback", ErrUpgradeInstall, result.CurrentVersion)
-	}
 	if (result.AlreadyLatest && !options.AllowDowngrade) || result.NoStableRelease {
 		return result, nil
 	}
@@ -260,24 +241,6 @@ func InstallUpgrade(ctx context.Context, options UpgradeOptions, result UpgradeR
 	}
 	// Check again after confirmation, before requesting the release files.
 	if err := checkUpgradeRecovery(result.Executable); err != nil {
-		return result, fmt.Errorf("%w: %w", ErrUpgradeInstall, err)
-	}
-
-	preserveBackup := result.CurrentWithdrawn
-	recheckPolicy := func(ctx context.Context) error {
-		policyCtx, cancel := context.WithTimeoutCause(ctx, upgradeQueryTimeout, ErrUpgradeQueryDeadline)
-		defer cancel()
-		withdrawn, err := withdrawnReleaseVersions(policyCtx, options)
-		if err != nil {
-			return fmt.Errorf("could not recheck release withdrawal policy: %w", err)
-		}
-		if withdrawn[result.LatestVersion] {
-			return fmt.Errorf("release %s was withdrawn; check the selected channel again", result.LatestVersion)
-		}
-		preserveBackup = preserveBackup || withdrawn[result.CurrentVersion]
-		return nil
-	}
-	if err := recheckPolicy(ctx); err != nil {
 		return result, fmt.Errorf("%w: %w", ErrUpgradeInstall, err)
 	}
 
@@ -389,10 +352,7 @@ func InstallUpgrade(ctx context.Context, options UpgradeOptions, result UpgradeR
 	}
 	options.report(UpgradeProgress{Step: "install", Target: result.LatestVersion})
 	start = time.Now()
-	ops := executableReplacement()
-	ops.beforePromotion = recheckPolicy
-	ops.preserveBackup = &preserveBackup
-	err = ops.replace(ctx, result.Executable, binary, result.LatestVersion, result.original)
+	err = executableReplacement().replace(ctx, result.Executable, binary, result.LatestVersion, result.original)
 	if options.PhaseComplete != nil {
 		options.PhaseComplete("replacement", time.Since(start))
 	}
@@ -401,14 +361,8 @@ func InstallUpgrade(ctx context.Context, options UpgradeOptions, result UpgradeR
 	result.Updated = err == nil || errors.As(err, &backupErr) || errors.As(err, &cleanupErr)
 	if result.Updated {
 		result.Rollback = "published"
-		if preserveBackup {
-			result.Rollback = "preserved"
-			result.Recovery = upgradeRecoveryDir(result.Executable)
-		}
 		if backupErr != nil {
-			if !preserveBackup {
-				result.Rollback = "failed"
-			}
+			result.Rollback = "failed"
 			result.Recovery = backupErr.recoveryDir
 		}
 		if cleanupErr != nil {
@@ -495,7 +449,7 @@ func channelName(options UpgradeOptions) string {
 	return "stable"
 }
 
-func resolveUpgradeRelease(ctx context.Context, options UpgradeOptions, withdrawn map[string]bool) (releaseInfo, int, error) {
+func resolveUpgradeRelease(ctx context.Context, options UpgradeOptions) (releaseInfo, int, error) {
 	var (
 		release releaseInfo
 		err     error
@@ -507,12 +461,12 @@ func resolveUpgradeRelease(ctx context.Context, options UpgradeOptions, withdraw
 			err = ErrNoStableRelease
 		}
 	}
-	if pre || err == nil && (withdrawn[normalizeVersion(release.TagName)] || !hasSignatureAssets(release)) {
+	if pre || err == nil && !hasSignatureAssets(release) {
 		releases, listErr := listReleases(ctx, options)
 		if listErr != nil {
 			return releaseInfo{}, 0, listErr
 		}
-		release, err = selectChannelRelease(releases, withdrawn, pre)
+		release, err = selectChannelRelease(releases, pre)
 	}
 	if err != nil {
 		return releaseInfo{}, 0, err
@@ -543,36 +497,10 @@ func listReleases(ctx context.Context, options UpgradeOptions) ([]releaseInfo, e
 	return all, nil
 }
 
-func withdrawnReleaseVersions(ctx context.Context, options UpgradeOptions) (map[string]bool, error) {
-	lines := options.WithdrawnVersions
-	if lines == nil {
-		location := fmt.Sprintf("%s/repos/%s/%s/contents/deploy/withdrawn-versions.txt?ref=main", strings.TrimRight(options.APIBaseURL, "/"), options.Owner, options.Repo)
-		data, err := getReleaseData(ctx, options, location, releasePolicyAccept, 64<<10)
-		var responseErr *upgradeHTTPError
-		if err != nil && !(errors.As(err, &responseErr) && responseErr.status == http.StatusNotFound) {
-			return nil, err
-		}
-		lines = strings.Split(string(data), "\n")
-	}
-	withdrawn := make(map[string]bool)
-	for _, line := range lines {
-		tag := strings.TrimSpace(line)
-		if tag == "" || strings.HasPrefix(tag, "#") {
-			continue
-		}
-		version := normalizeVersion(tag)
-		if !strings.HasPrefix(tag, "v") || !releaseVersionPattern.MatchString(version) {
-			return nil, errors.New("invalid withdrawn release tag")
-		}
-		withdrawn[version] = true
-	}
-	return withdrawn, nil
-}
-
-func selectChannelRelease(releases []releaseInfo, withdrawn map[string]bool, pre bool) (releaseInfo, error) {
+func selectChannelRelease(releases []releaseInfo, pre bool) (releaseInfo, error) {
 	var best *releaseInfo
 	for i := range releases {
-		if withdrawn[normalizeVersion(releases[i].TagName)] || !hasSignatureAssets(releases[i]) ||
+		if !hasSignatureAssets(releases[i]) ||
 			(!validStableRelease(releases[i]) && (!pre || !validPreRelease(releases[i]))) {
 			continue
 		}
@@ -671,12 +599,11 @@ func fetchLatestRelease(ctx context.Context, options UpgradeOptions) (releaseInf
 }
 
 const releaseMetadataLimit = 4 << 20
-const releasePolicyAccept = "application/vnd.github.raw+json"
 
 var errUpgradeAPIOrigin = errors.New("release metadata requires HTTPS on the release API origin")
 
 func getReleaseJSON(ctx context.Context, options UpgradeOptions, location string, dest any) error {
-	data, err := getReleaseData(ctx, options, location, "application/vnd.github+json", releaseMetadataLimit)
+	data, err := getReleaseData(ctx, options, location)
 	if err != nil {
 		return err
 	}
@@ -686,7 +613,7 @@ func getReleaseJSON(ctx context.Context, options UpgradeOptions, location string
 	return nil
 }
 
-func getReleaseData(ctx context.Context, options UpgradeOptions, location, accept string, limit int64) ([]byte, error) {
+func getReleaseData(ctx context.Context, options UpgradeOptions, location string) ([]byte, error) {
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, location, nil)
 	if err != nil {
 		return nil, errors.New("invalid request")
@@ -695,15 +622,9 @@ func getReleaseData(ctx context.Context, options UpgradeOptions, location, accep
 	if err != nil || !sameHTTPSOrigin(request.URL, origin) {
 		return nil, errUpgradeAPIOrigin
 	}
-	request.Header.Set("Accept", accept)
+	request.Header.Set("Accept", "application/vnd.github+json")
 	request.Header.Set("User-Agent", "acm")
-	if accept == releasePolicyAccept {
-		request.Header.Set("Cache-Control", "no-cache")
-	}
 	client := releaseHTTPClient(options.Client, func(target *url.URL) error {
-		if accept == releasePolicyAccept {
-			return http.ErrUseLastResponse
-		}
 		if !sameHTTPSOrigin(target, origin) {
 			return errUpgradeAPIOrigin
 		}
@@ -721,10 +642,10 @@ func getReleaseData(ctx context.Context, options UpgradeOptions, location, accep
 		return nil, &upgradeHTTPError{status: response.StatusCode}
 	}
 	sizeError := errors.New("release metadata exceeds its size limit")
-	if response.ContentLength > limit {
+	if response.ContentLength > releaseMetadataLimit {
 		return nil, sizeError
 	}
-	data, err := io.ReadAll(io.LimitReader(response.Body, limit+1))
+	data, err := io.ReadAll(io.LimitReader(response.Body, releaseMetadataLimit+1))
 	// A cancelled response can reach EOF before the transport reports the error.
 	if contextErr := ctx.Err(); contextErr != nil {
 		err = contextErr
@@ -732,7 +653,7 @@ func getReleaseData(ctx context.Context, options UpgradeOptions, location, accep
 	if err != nil {
 		return nil, safeUpgradeNetworkError(ctx, err, response.Request.URL, &client)
 	}
-	if int64(len(data)) > limit {
+	if len(data) > releaseMetadataLimit {
 		return nil, sizeError
 	}
 	return data, nil
@@ -1406,14 +1327,12 @@ func readUpgradeBinary(reader io.Reader) ([]byte, error) {
 }
 
 type upgradeReplacement struct {
-	stage           func(dir string, content []byte) (string, error)
-	validate        func(ctx context.Context, executable, version string) error
-	link            func(oldPath, newPath string) error
-	rename          func(oldPath, newPath string) error
-	syncDir         func(path string) error
-	removeRecovery  func(path string) error
-	beforePromotion func(ctx context.Context) error
-	preserveBackup  *bool
+	stage          func(dir string, content []byte) (string, error)
+	validate       func(ctx context.Context, executable, version string) error
+	link           func(oldPath, newPath string) error
+	rename         func(oldPath, newPath string) error
+	syncDir        func(path string) error
+	removeRecovery func(path string) error
 }
 
 type upgradeBackupError struct{ recoveryDir string }
@@ -1513,16 +1432,10 @@ func (ops upgradeReplacement) replace(ctx context.Context, path string, content 
 			}
 		}
 	}()
-	if ops.beforePromotion != nil {
-		if err := ops.beforePromotion(ctx); err != nil {
-			return fmt.Errorf("%w; current executable and .old kept", err)
-		}
-	}
-	preserveBackup := ops.preserveBackup != nil && *ops.preserveBackup
 	backup := path + ".old"
 	previous := filepath.Join(recoveryDir, "previous")
 	if info, err := os.Lstat(backup); err == nil {
-		if !preserveBackup && (!info.Mode().IsRegular() || ops.link(backup, previous) != nil) {
+		if !info.Mode().IsRegular() || ops.link(backup, previous) != nil {
 			return errors.New("could not preserve the existing rollback copy; current executable kept")
 		}
 	} else if !errors.Is(err, os.ErrNotExist) {
@@ -1530,9 +1443,6 @@ func (ops upgradeReplacement) replace(ctx context.Context, path string, content 
 	}
 
 	nextBackup := filepath.Join(recoveryDir, "current")
-	if preserveBackup {
-		nextBackup = filepath.Join(recoveryDir, "repair")
-	}
 	if err := ops.link(path, nextBackup); err != nil {
 		return errors.New("could not link the current executable for rollback; current executable kept")
 	}
@@ -1545,9 +1455,6 @@ func (ops upgradeReplacement) replace(ctx context.Context, path string, content 
 	promoted = true
 	if err := ops.syncDir(dir); err != nil {
 		return &upgradeBackupError{recoveryDir: recoveryDir}
-	}
-	if preserveBackup {
-		return nil
 	}
 	if err := ops.rename(nextBackup, backup); err != nil {
 		return &upgradeBackupError{recoveryDir: recoveryDir}

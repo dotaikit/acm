@@ -59,7 +59,7 @@ func TestReleaseRedirectsStayOnAllowedOrigins(t *testing.T) {
 						t.Fatal(err)
 					}
 				}
-				options := UpgradeOptions{WithdrawnVersions: []string{}, ReleaseKey: releasetest.PublicKey(), APIBaseURL: origin.URL, Client: origin.Client(), Current: "1.0.0", Executable: executable, GOOS: "linux", GOARCH: "amd64"}
+				options := UpgradeOptions{ReleaseKey: releasetest.PublicKey(), APIBaseURL: origin.URL, Client: origin.Client(), Current: "1.0.0", Executable: executable, GOOS: "linux", GOARCH: "amd64"}
 				if stage == "pre" {
 					options.Channel = "pre"
 				}
@@ -84,7 +84,7 @@ func TestReleaseRejectsAmbiguousMetadataAndChecksum(t *testing.T) {
 			fmt.Fprint(w, `{"tag_name":"v1.0.0","draft":false,"prerelease":false}`, extra)
 		}))
 		var release releaseInfo
-		err := getReleaseJSON(context.Background(), UpgradeOptions{WithdrawnVersions: []string{}, ReleaseKey: releasetest.PublicKey(), Client: server.Client(), APIBaseURL: server.URL}, server.URL, &release)
+		err := getReleaseJSON(context.Background(), UpgradeOptions{ReleaseKey: releasetest.PublicKey(), Client: server.Client(), APIBaseURL: server.URL}, server.URL, &release)
 		server.Close()
 		if err == nil {
 			t.Fatal("accepted ambiguous release metadata")

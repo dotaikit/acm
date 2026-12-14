@@ -31,7 +31,7 @@ func TestUpgradeStableCheckReportsVersionOlderThanLocalPre(t *testing.T) {
 	}))
 	defer server.Close()
 	options := Options{Home: t.TempDir(), Upgrade: UpgradeOptions{
-		withdrawnVersions: []string{}, ReleaseKey: releasetest.PublicKey(),
+		ReleaseKey: releasetest.PublicKey(),
 		APIBaseURL: server.URL, Client: server.Client(), Executable: filepath.Join(t.TempDir(), "acm"),
 	}}
 	for _, args := range [][]string{{"upgrade", "--check"}, {"upgrade", "--check", "--json"}} {
@@ -58,7 +58,7 @@ func TestUpgradeJSONReportsFailedRollbackWithRefreshedShims(t *testing.T) {
 	server := newCLIUpgradeServer(t, "0.2.0", []byte(fixtureNewExecutable))
 	defer server.Close()
 	options := Options{Home: t.TempDir(), Upgrade: UpgradeOptions{
-		withdrawnVersions: []string{}, ReleaseKey: releasetest.PublicKey(),
+		ReleaseKey: releasetest.PublicKey(),
 		APIBaseURL: server.URL, Client: server.Client(), GOOS: "linux", GOARCH: "amd64",
 		Executable: filepath.Join(t.TempDir(), "acm"),
 		install: func(_ context.Context, _ core.UpgradeOptions, result core.UpgradeResult) (core.UpgradeResult, error) {
@@ -89,7 +89,7 @@ func TestUpgradeJSONRefreshesShimsAndReportsFailure(t *testing.T) {
 			home := t.TempDir()
 			path := filepath.Join(home, "acm")
 			mustWriteFile(t, path, "original", 0o755)
-			opts := UpgradeOptions{withdrawnVersions: []string{}, ReleaseKey: releasetest.PublicKey(), APIBaseURL: server.URL, GOOS: "linux", GOARCH: "amd64", Executable: path, Client: server.Client()}
+			opts := UpgradeOptions{ReleaseKey: releasetest.PublicKey(), APIBaseURL: server.URL, GOOS: "linux", GOARCH: "amd64", Executable: path, Client: server.Client()}
 			if fail {
 				opts.RefreshShims = func(string) error { return errors.New("fixture refresh failure") }
 			}
@@ -133,7 +133,7 @@ func TestWindowsUpToDateUpgradeSucceeds(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	code := RunWithOptions([]string{"upgrade"}, &stdout, &stderr, Options{
 		Home: t.TempDir(), IsTerminal: func() bool { return true },
-		Upgrade: UpgradeOptions{withdrawnVersions: []string{}, ReleaseKey: releasetest.PublicKey(), APIBaseURL: server.URL, GOOS: "windows", GOARCH: "amd64", Client: server.Client()},
+		Upgrade: UpgradeOptions{ReleaseKey: releasetest.PublicKey(), APIBaseURL: server.URL, GOOS: "windows", GOARCH: "amd64", Client: server.Client()},
 	})
 	if code != 0 || stdout.String() != "Current version: 0.1.0\nAlready up to date.\n" || stderr.String() != "Checking version\n" {
 		t.Fatalf("exit %d, stdout %q, stderr %q", code, stdout.String(), stderr.String())
@@ -165,7 +165,7 @@ func TestUpgradeRefusesCompetingInstallDuringPrompt(t *testing.T) {
 	mustWriteFile(t, path+".old", "older", 0o755)
 	options := func(server *httptest.Server) Options {
 		return Options{Home: home, Upgrade: UpgradeOptions{
-			withdrawnVersions: []string{}, ReleaseKey: releasetest.PublicKey(),
+			ReleaseKey: releasetest.PublicKey(),
 			APIBaseURL: server.URL, GOOS: "linux", GOARCH: "amd64", Executable: path, Client: server.Client(),
 		}}
 	}
@@ -201,7 +201,7 @@ func TestWindowsUpgradeReportsUnsupportedWithoutConfirmation(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	code := RunWithOptions([]string{"upgrade"}, &stdout, &stderr, Options{
 		Home: t.TempDir(), IsTerminal: func() bool { return true },
-		Upgrade: UpgradeOptions{withdrawnVersions: []string{}, ReleaseKey: releasetest.PublicKey(), APIBaseURL: server.URL, GOOS: "windows", GOARCH: "amd64", Client: server.Client()},
+		Upgrade: UpgradeOptions{ReleaseKey: releasetest.PublicKey(), APIBaseURL: server.URL, GOOS: "windows", GOARCH: "amd64", Client: server.Client()},
 	})
 	if code != 1 || !strings.Contains(stderr.String(), "self-update is not supported on Windows") || strings.Contains(stderr.String(), "[y/N]") {
 		t.Fatalf("exit %d, stderr %q", code, stderr.String())
@@ -245,7 +245,7 @@ func TestRunUpgradeInstallsConfirmedReleaseWithoutRequery(t *testing.T) {
 	var refreshed []string
 	code := RunWithOptions([]string{"upgrade"}, &stdout, &stderr, Options{
 		Home: home, Stdin: strings.NewReader("yes\n"), IsTerminal: func() bool { return true },
-		Upgrade: UpgradeOptions{withdrawnVersions: []string{}, ReleaseKey: releasetest.PublicKey(), APIBaseURL: server.URL, GOOS: "linux", GOARCH: "amd64", Executable: path, Client: server.Client(),
+		Upgrade: UpgradeOptions{ReleaseKey: releasetest.PublicKey(), APIBaseURL: server.URL, GOOS: "linux", GOARCH: "amd64", Executable: path, Client: server.Client(),
 			RefreshShims: func(executable string) error { refreshed = append(refreshed, executable); return nil }},
 	})
 	// The new binary is asked to rewrite the shims, once, after the swap.
@@ -316,7 +316,7 @@ func TestRunUpgradeFailureStagesPreserveBinaryAndRedactURLs(t *testing.T) {
 			var stdout, stderr bytes.Buffer
 			code := RunWithOptions([]string{"upgrade", "--yes"}, &stdout, &stderr, Options{
 				Home:    home,
-				Upgrade: UpgradeOptions{withdrawnVersions: []string{}, ReleaseKey: releasetest.PublicKey(), APIBaseURL: server.URL, GOOS: "linux", GOARCH: "amd64", Executable: path, Client: server.Client()},
+				Upgrade: UpgradeOptions{ReleaseKey: releasetest.PublicKey(), APIBaseURL: server.URL, GOOS: "linux", GOARCH: "amd64", Executable: path, Client: server.Client()},
 			})
 			want := "acm: error: " + tc.message + ". Current version kept. " + tc.next + "\n"
 			if code != 1 || !strings.HasSuffix(stderr.String(), want) {
@@ -326,7 +326,7 @@ func TestRunUpgradeFailureStagesPreserveBinaryAndRedactURLs(t *testing.T) {
 			stderr.Reset()
 			code = RunWithOptions([]string{"upgrade", "--yes", "--json"}, &stdout, &stderr, Options{
 				Home:    home,
-				Upgrade: UpgradeOptions{withdrawnVersions: []string{}, ReleaseKey: releasetest.PublicKey(), APIBaseURL: server.URL, GOOS: "linux", GOARCH: "amd64", Executable: path, Client: server.Client()},
+				Upgrade: UpgradeOptions{ReleaseKey: releasetest.PublicKey(), APIBaseURL: server.URL, GOOS: "linux", GOARCH: "amd64", Executable: path, Client: server.Client()},
 			})
 			var result upgradeJSON
 			if code != 1 || json.Unmarshal(stdout.Bytes(), &result) != nil || result.Status != "failed" ||
@@ -361,7 +361,7 @@ func TestRunUpgradeChannelRepairAndNetworkRetry(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	options := Options{
 		Home:    home,
-		Upgrade: UpgradeOptions{withdrawnVersions: []string{}, ReleaseKey: releasetest.PublicKey(), Client: &http.Client{Transport: failingUpgradeTransport{}}},
+		Upgrade: UpgradeOptions{ReleaseKey: releasetest.PublicKey(), Client: &http.Client{Transport: failingUpgradeTransport{}}},
 	}
 	var result upgradeJSON
 	if code := RunWithOptions([]string{"upgrade", "--check", "--json"}, &stdout, &stderr, options); code != 1 ||
@@ -413,7 +413,7 @@ func TestUpgradeJSONReportsRecoveryCreatedDuringConfirmation(t *testing.T) {
 				t.Fatal(err)
 			}
 		}},
-		Upgrade: UpgradeOptions{withdrawnVersions: []string{}, ReleaseKey: releasetest.PublicKey(), APIBaseURL: server.URL, Client: server.Client(), Executable: path, GOOS: "linux", GOARCH: "amd64"},
+		Upgrade: UpgradeOptions{ReleaseKey: releasetest.PublicKey(), APIBaseURL: server.URL, Client: server.Client(), Executable: path, GOOS: "linux", GOARCH: "amd64"},
 	}
 	var stdout, stderr bytes.Buffer
 	if code := RunWithOptions([]string{"upgrade", "--json"}, &stdout, &stderr, options); code != 1 {
@@ -446,7 +446,7 @@ func TestUpgradeReportsRecoveryBeforeReadingChannel(t *testing.T) {
 		http.Error(w, "unexpected request", http.StatusServiceUnavailable)
 	}))
 	defer server.Close()
-	options := Options{Home: home, Upgrade: UpgradeOptions{withdrawnVersions: []string{}, ReleaseKey: releasetest.PublicKey(), Executable: path, APIBaseURL: server.URL, Client: server.Client()}}
+	options := Options{Home: home, Upgrade: UpgradeOptions{ReleaseKey: releasetest.PublicKey(), Executable: path, APIBaseURL: server.URL, Client: server.Client()}}
 	var stdout, stderr bytes.Buffer
 	code := RunWithOptions([]string{"upgrade", "--check", "--json"}, &stdout, &stderr, options)
 	var result upgradeJSON
@@ -487,8 +487,6 @@ func TestPackageManagedPreviewRequestsUseFormalChannel(t *testing.T) {
 					var formalRequests atomic.Int32
 					server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 						switch r.URL.Path {
-						case "/repos/dotaikit/acm/contents/deploy/withdrawn-versions.txt":
-							fmt.Fprintln(w, "# fixture withdrawal policy")
 						case "/repos/dotaikit/acm/releases/latest":
 							formalRequests.Add(1)
 							fmt.Fprintln(w, `{"tag_name":"v0.2.0","draft":false,"prerelease":false,"assets":[{"name":"checksums.txt.sig","browser_download_url":"https://github.com/checksums.txt.sig"},{"name":"checksums.txt.sshsig","browser_download_url":"https://github.com/checksums.txt.sshsig"}]}`)
@@ -545,7 +543,7 @@ func TestUpgradeNoFormalReleaseJSONContract(t *testing.T) {
 	}))
 	defer server.Close()
 	options := Options{Home: t.TempDir(), Upgrade: UpgradeOptions{
-		withdrawnVersions: []string{}, APIBaseURL: server.URL, Client: server.Client(),
+		APIBaseURL: server.URL, Client: server.Client(),
 		Executable: "/fixture/Cellar/acm/0.2.0/bin/acm",
 	}}
 	var stdout, stderr bytes.Buffer

@@ -78,7 +78,7 @@ func TestJSONShapesArePinned(t *testing.T) {
 		Home:       home,
 		IsTerminal: func() bool { return false },
 		Client:     stubRuntime(),
-		Upgrade:    UpgradeOptions{withdrawnVersions: []string{}, ReleaseKey: releasetest.PublicKey(), APIBaseURL: server.URL, GOOS: "linux", GOARCH: "amd64", Client: server.Client()},
+		Upgrade:    UpgradeOptions{ReleaseKey: releasetest.PublicKey(), APIBaseURL: server.URL, GOOS: "linux", GOARCH: "amd64", Client: server.Client()},
 	}
 	setup := func(args ...string) {
 		t.Helper()

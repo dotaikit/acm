@@ -2,7 +2,6 @@ package main
 
 import (
 	"encoding/json"
-	"fmt"
 	"log"
 	"net/http"
 	"os"
@@ -38,32 +37,12 @@ func main() {
 		log.Printf("fixture HTTPS %s %s", r.Method, r.URL.RequestURI())
 		const prefix = "/dotaikit/acm/releases/download/"
 		switch {
-		case r.URL.Path == "/repos/dotaikit/acm/contents/deploy/withdrawn-versions.txt":
-			switch string(mode) {
-			case "policy-404":
-				http.NotFound(w, r)
-				return
-			case "policy-500":
-				http.Error(w, "fixture outage", http.StatusInternalServerError)
-				return
-			case "policy-redirect":
-				http.Redirect(w, r, "/missing-policy", http.StatusFound)
-				return
-			case "policy-oversized":
-				fmt.Fprint(w, strings.Repeat("#\n", 32769))
-				return
-			}
-			if data, err := os.ReadFile(filepath.Join(root, "withdrawn")); err == nil {
-				w.Write(data)
-			} else {
-				fmt.Fprintln(w, "# no withdrawals")
-			}
 		case r.URL.Path == "/repos/dotaikit/acm/releases/latest":
 			if string(mode) == "no-formal" {
 				http.NotFound(w, r)
 				return
 			}
-			json.NewEncoder(w).Encode(release("0.2.0", false, string(mode) != "unsigned-latest"))
+			json.NewEncoder(w).Encode(release("0.2.0", false, string(mode) != "unsigned-latest" && string(mode) != "unsigned-history"))
 		case r.URL.Path == "/repos/dotaikit/acm/releases":
 			if string(mode) == "list-outage" {
 				http.Error(w, "fixture outage", http.StatusServiceUnavailable)
@@ -73,7 +52,7 @@ func main() {
 			json.NewEncoder(w).Encode([]any{
 				release("0.5.0-pre.1", false, false), release("0.4.0-pre.1", true, true),
 				release("0.3.0-pre.1", false, !onlyUnsigned),
-				release("0.2.0", false, string(mode) != "unsigned-latest"), release("0.1.0", false, !onlyUnsigned),
+				release("0.2.0", false, string(mode) != "unsigned-latest" && !onlyUnsigned), release("0.1.0", false, !onlyUnsigned),
 			})
 		case r.URL.Path == "/dotaikit/acm/main/install.sh":
 			http.ServeFile(w, r, filepath.Join(root, "install.sh"))
@@ -103,18 +82,6 @@ func main() {
 				}
 				http.ServeFile(w, r, filepath.Join(root, version, name))
 			case name == "acm_"+version+"_linux_amd64.tar.gz":
-				switch string(mode) {
-				case "withdraw-during-archive":
-					if err := os.WriteFile(filepath.Join(root, "withdrawn"), []byte("v"+version+"\n"), 0o600); err != nil {
-						http.Error(w, "fixture could not withdraw version", http.StatusInternalServerError)
-						return
-					}
-				case "policy-error-during-archive":
-					if err := os.WriteFile(filepath.Join(root, "mode"), []byte("policy-500"), 0o600); err != nil {
-						http.Error(w, "fixture could not change policy response", http.StatusInternalServerError)
-						return
-					}
-				}
 				if string(mode) == "bad-checksum" || string(mode) == "substituted" {
 					name = "substituted.tar.gz"
 				}

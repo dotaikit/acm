@@ -34,11 +34,6 @@ record_status() {
   fi
 }
 
-load_withdrawal_policy
-if is_withdrawn "$tag"; then
-  echo "$tag is withdrawn and cannot be published to $manager." >&2
-  exit 1
-fi
 published=$(gh release view "$tag" --json isDraft,isPrerelease --jq '(.isDraft or .isPrerelease) | not')
 if [[ "$published" != true ]]; then
   echo "Publish the formal GitHub release before updating $manager." >&2
@@ -73,9 +68,8 @@ go run ./deploy/release-sign verify -tag "$tag" -sums "$work/checksums.txt"
   awk -v name="$asset" '$2 == name { print; count++ } END { exit(count != 1) }' checksums.txt | sha256sum --status -c -
 )
 
-# Recheck after verification so a retry cannot publish a withdrawn or superseded tag.
-load_withdrawal_policy
-if is_withdrawn "$tag" || [[ "$(gh release view --json tagName --jq .tagName)" != "$tag" ]]; then
+# Recheck Latest after verification so a retry cannot publish a superseded tag.
+if [[ "$(gh release view --json tagName --jq .tagName)" != "$tag" ]]; then
   echo "$tag ceased to be eligible for package publication." >&2
   exit 1
 fi

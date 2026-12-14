@@ -70,7 +70,6 @@ if [ "$show_version" -eq 1 ]; then
 fi
 printf '%s\n' "$url" >> "$ACM_URL_LOG"
 case "$url" in
-  */withdrawn-versions.txt?ref=main) printf '# fixture policy\n' > "$out"; printf '200 '; exit 0 ;;
   */checksums.txt|*/checksums.txt.sshsig) cp "$FIXTURE_DOWNLOADS/${url##*/}" "$out"; exit 0 ;;
 esac
 exit 1

@@ -58,8 +58,6 @@ func measureUpgrade(acm cli, root, versionText, version string, signedFixture bo
 	env, closeServer := localHTTPSFixture(acm.proxy, root, releaseHost, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		fault := stall.Load().(string)
 		switch r.URL.Path {
-		case "/repos/" + core.DefaultReleaseOwner + "/" + core.DefaultReleaseRepo + "/contents/deploy/withdrawn-versions.txt":
-			fmt.Fprintln(w, "# withdrawal policy fixture")
 		case releasePath:
 			if fault == "later page" {
 				if r.URL.Query().Get("page") == "1" {

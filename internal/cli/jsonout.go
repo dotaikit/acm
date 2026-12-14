@@ -115,9 +115,7 @@ func upgradeToJSON(result core.UpgradeResult, status string) upgradeJSON {
 		out.RequestedChannel = result.RequestedChannel
 		out.ReleasePolicy = packageReleasePolicy
 	}
-	if result.CurrentWithdrawn {
-		out.Help = withdrawnInstallHelp(result)
-	} else if result.CurrentIsNewer {
+	if result.CurrentIsNewer {
 		out.Help = pinnedInstallHelp
 	}
 	if status != "up-to-date" {

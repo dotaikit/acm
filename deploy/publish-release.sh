@@ -8,11 +8,6 @@ esac
 tag=${1:?release tag required}
 source deploy/release-policy.sh
 [[ "$tag" =~ $release_tag ]] || { echo "Invalid release tag." >&2; exit 1; }
-load_withdrawal_policy
-if is_withdrawn "$tag"; then
-  echo "$tag is withdrawn and cannot be published." >&2
-  exit 1
-fi
 verify_dir=$(mktemp -d)
 trap 'rm -rf "$verify_dir"' EXIT
 
@@ -64,11 +59,6 @@ if [[ "$mode" != publish ]]; then
   mkdir "$verify_dir/assets"
   gh release download "$tag" --dir "$verify_dir/assets"
   verify_release_assets "$tag" "$verify_dir/assets"
-  load_withdrawal_policy
-  if is_withdrawn "$tag"; then
-    echo "$tag was withdrawn during Latest verification." >&2
-    exit 1
-  fi
   highest=$(highest_formal_release)
   latest=false
   if [[ "$highest" == "$tag" ]]; then
@@ -153,12 +143,6 @@ if [[ "$draft" == false ]]; then
   fi
 fi
 
-# Read policy again after upload and before promotion.
-load_withdrawal_policy
-if is_withdrawn "$tag"; then
-  echo "$tag was withdrawn during publication." >&2
-  exit 1
-fi
 
 if [[ "$draft" == true ]]; then
   gh release edit "$tag" --draft=false "--prerelease=$expected_pre" --latest=false

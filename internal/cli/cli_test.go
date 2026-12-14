@@ -70,7 +70,7 @@ func TestRunUpgradeCheck(t *testing.T) {
 
 	code := RunWithOptions([]string{"upgrade", "--check"}, &stdout, &stderr, Options{
 		Upgrade: UpgradeOptions{
-			withdrawnVersions: []string{}, ReleaseKey: releasetest.PublicKey(),
+			ReleaseKey: releasetest.PublicKey(),
 			APIBaseURL: server.URL,
 			GOOS:       "linux",
 			GOARCH:     "amd64",
@@ -94,7 +94,7 @@ func TestRunUpgradeRequiresConfirmation(t *testing.T) {
 	mustWriteFile(t, executable, "old-binary", 0o755)
 
 	upgrade := UpgradeOptions{
-		withdrawnVersions: []string{}, ReleaseKey: releasetest.PublicKey(),
+		ReleaseKey: releasetest.PublicKey(),
 		APIBaseURL: server.URL,
 		GOOS:       "linux",
 		GOARCH:     "amd64",
@@ -137,7 +137,7 @@ func TestRunUpgradeYesInstallsUpdate(t *testing.T) {
 
 	code := RunWithOptions([]string{"upgrade", "--yes"}, &stdout, &stderr, Options{
 		Upgrade: UpgradeOptions{
-			withdrawnVersions: []string{}, ReleaseKey: releasetest.PublicKey(),
+			ReleaseKey: releasetest.PublicKey(),
 			APIBaseURL: server.URL,
 			GOOS:       "linux",
 			GOARCH:     "amd64",
@@ -168,7 +168,7 @@ func TestRunUpgradePackageManagedInstallPrintsCommand(t *testing.T) {
 	code := RunWithOptions([]string{"upgrade", "--yes"}, &stdout, &stderr, Options{
 		Home: t.TempDir(),
 		Upgrade: UpgradeOptions{
-			withdrawnVersions: []string{}, ReleaseKey: releasetest.PublicKey(),
+			ReleaseKey: releasetest.PublicKey(),
 			APIBaseURL: server.URL,
 			GOOS:       "linux",
 			GOARCH:     "amd64",
@@ -205,7 +205,7 @@ func TestUpgradeChannelFlagDoesNotSave(t *testing.T) {
 	options := Options{
 		Home: home,
 		Upgrade: UpgradeOptions{
-			withdrawnVersions: []string{}, ReleaseKey: releasetest.PublicKey(),
+			ReleaseKey: releasetest.PublicKey(),
 			APIBaseURL: server.URL,
 			GOOS:       "linux",
 			GOARCH:     "amd64",

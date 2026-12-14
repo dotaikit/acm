@@ -64,10 +64,10 @@ func compareTags(a, b string) int {
 	return 0
 }
 
-func predecessor(releases []release, tag string, withdrawn map[string]bool) string {
+func predecessor(releases []release, tag string) string {
 	older := ""
 	for _, candidate := range releases {
-		if candidate.signed() && !withdrawn[candidate.Tag] && compareTags(candidate.Tag, tag) < 0 &&
+		if candidate.signed() && compareTags(candidate.Tag, tag) < 0 &&
 			(older == "" || compareTags(candidate.Tag, older) > 0) {
 			older = candidate.Tag
 		}
@@ -75,7 +75,7 @@ func predecessor(releases []release, tag string, withdrawn map[string]bool) stri
 	return older
 }
 
-func get(url, label, accept string, limit int64, allowMissing bool) ([]byte, error) {
+func get(url, label, accept string, limit int64) ([]byte, error) {
 	request, err := http.NewRequest("GET", url, nil)
 	if err != nil {
 		return nil, fmt.Errorf("invalid request for %s", label)
@@ -87,9 +87,6 @@ func get(url, label, accept string, limit int64, allowMissing bool) ([]byte, err
 		return nil, fmt.Errorf("could not download %s", label)
 	}
 	defer response.Body.Close()
-	if allowMissing && response.StatusCode == http.StatusNotFound {
-		return nil, nil
-	}
 	if response.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("%s returned HTTP %d", label, response.StatusCode)
 	}
@@ -131,7 +128,7 @@ func downloadRelease(repo, tag, dir string, assets ...string) error {
 	}
 	fetch := func(name string, limit int64) ([]byte, error) {
 		base := "https://github.com/" + repo + "/releases/download/" + tag + "/"
-		return get(base+name, tag+" "+name, "application/octet-stream", limit, false)
+		return get(base+name, tag+" "+name, "application/octet-stream", limit)
 	}
 	manifest, err := fetch("checksums.txt", 1<<20)
 	if err != nil {
@@ -174,32 +171,10 @@ func prepare(repo, tag, work string) error {
 		return fmt.Errorf("expected a repository and a release tag such as v0.1.0-pre.14")
 	}
 	api := "https://api.github.com/repos/" + repo
-	policy, err := get(api+"/contents/deploy/withdrawn-versions.txt?ref=main",
-		"withdrawal policy", "application/vnd.github.raw+json", 64<<10, true)
-	if err != nil {
-		return err
-	}
-	withdrawn := make(map[string]bool)
-	for _, line := range strings.Split(string(policy), "\n") {
-		line = strings.TrimSpace(line)
-		if line != "" && !strings.HasPrefix(line, "#") {
-			if !tagPattern.MatchString(line) {
-				return fmt.Errorf("withdrawal policy contains an invalid tag")
-			}
-			withdrawn[line] = true
-		}
-	}
-	if withdrawn[tag] {
-		return fmt.Errorf("the requested release was withdrawn")
-	}
-	if err := write(work, "policy", policy); err != nil {
-		return err
-	}
-
 	var releases []release
 	for page := 1; ; page++ {
 		data, err := get(fmt.Sprintf("%s/releases?per_page=100&page=%d", api, page),
-			"published release list", "application/vnd.github+json", 8<<20, false)
+			"published release list", "application/vnd.github+json", 8<<20)
 		if err != nil {
 			return err
 		}
@@ -232,7 +207,7 @@ func prepare(repo, tag, work string) error {
 	if err := downloadRelease(repo, tag, filepath.Join(work, "release"), append(assets, manager, installer)...); err != nil {
 		return err
 	}
-	older := predecessor(releases, tag, withdrawn)
+	older := predecessor(releases, tag)
 	if older != "" {
 		if err := downloadRelease(repo, older, filepath.Join(work, "older"), manager); err != nil {
 			return err
@@ -278,16 +253,15 @@ func renderReadme(path, dir, platform, tag, arch string) error {
 	}
 	if platform == "windows" {
 		language = "powershell"
-		policy := []string{`$OfflinePolicy = ""`, `$OfflinePolicy = $env:ACM_NATIVE_POLICY`}
 		examples = []example{
 			{"probe.ps1", "function Assert-AcmPrivateExecutable", nil},
-			{"manual.ps1", "Set Requested to a published signed release.", append([]string{
+			{"manual.ps1", "Set Requested to a published signed release.", []string{
 				`$Requested = "FIRST_SIGNED_VERSION"`, `$Requested = "` + tag[1:] + `"`,
 				`$Arch = "amd64"`, `$Arch = "` + arch + `"`,
-			}, policy...)},
-			{"rollback.ps1", `$Rollback = Join-Path $Acmdir "acm.old"`, append([]string{
+			}},
+			{"rollback.ps1", `$Rollback = Join-Path $Acmdir "acm.old"`, []string{
 				`$Requested = "0.1.0"`, `$Requested = "0.0.0"`,
-			}, policy...)},
+			}},
 		}
 	}
 	for _, example := range examples {

@@ -124,22 +124,7 @@ expect 0 cmp "$HOME/.local/bin/acm" "$work/0.1.0/acm"
 expect 0 cmp "$HOME/.local/bin/acm.old" "$work/0.3.0-pre.1/acm"
 expect 0 env HOME="$work/direct-home" ACM_VERSION=v0.1.0 sh "$work/install.sh"
 
-echo '## Missing policy permits a signed install, but policy errors block installation'
-printf '%s' policy-404 > "$work/mode"
-expect 0 env ACM_CHANNEL=pre ACM_INSTALL_DIR="$work/missing-policy-install" sh "$work/install.sh"
-expect 0 cmp "$work/missing-policy-install/acm" "$work/0.3.0-pre.1/acm"
-for mode in policy-500 policy-redirect policy-oversized; do
-  printf '%s' "$mode" > "$work/mode"
-  refuse 'could not fetch the release withdrawal policy' env ACM_CHANNEL=pre ACM_INSTALL_DIR="$work/failed-policy-install" sh "$work/install.sh"
-  expect 0 test ! -e "$work/failed-policy-install/acm"
-done
-printf '%s' policy-error-during-archive > "$work/mode"
-refuse 'could not fetch the release withdrawal policy' env ACM_INSTALL_DIR="$work/failed-policy-install" sh "$work/install.sh"
-expect 0 grep -Fx policy-500 "$work/mode"
-expect 0 test ! -e "$work/failed-policy-install/acm"
-: > "$work/mode"
-
-echo '## Invalid release and withdrawal policy'
+echo '## Invalid release assets'
 for mode in bad-checksum substituted missing-signature other-key wrong-version; do
   printf '%s' "$mode" > "$work/mode"
   expect 1 env ACM_VERSION=v0.2.0 sh "$work/install.sh"
@@ -157,55 +142,19 @@ chmod 0700 "$work/old-ssh/ssh-keygen"
 refuse 'OpenSSH 8.1 or newer' env PATH="$work/old-ssh:$PATH" ACM_VERSION=v0.2.0 sh "$work/install.sh"
 : > "$work/mode"
 expect 1 env ACM_CHANNEL=PRE sh "$work/install.sh"
-printf 'v0.2.0\nv0.3.0-pre.1\n' > "$work/withdrawn"
-mkdir "$work/withdrawn-stable" "$work/withdrawn-pre"
-expect 0 env HOME="$work/withdrawn-stable" sh "$work/install.sh"
-expect 0 cmp "$work/withdrawn-stable/.local/bin/acm" "$work/0.1.0/acm"
-expect 0 env HOME="$work/withdrawn-pre" ACM_CHANNEL=pre sh "$work/install.sh"
-expect 0 cmp "$work/withdrawn-pre/.local/bin/acm" "$work/0.1.0/acm"
-expect 1 env ACM_VERSION=v0.2.0 sh "$work/install.sh"
-expect 0 acm upgrade channel stable
-refuse 'Installed version was withdrawn' "$work/0.2.0/acm" upgrade --check
-grep -Eq 'Replacement version: +0\.1\.0' "$work/refusal"
-refuse '"status": "installed version withdrawn"' "$work/0.2.0/acm" upgrade --check --pre --json
-grep -Fq '"latest": "0.1.0"' "$work/refusal"
+echo '## Signed release selection refuses unsigned history and reports list outages'
 printf '%s' unsigned-history > "$work/mode"
 refuse 'no signed release available on the pre channel' env ACM_CHANNEL=pre sh "$work/install.sh"
 refuse 'no signed formal release available' sh "$work/install.sh"
-refuse '"status": "installed version withdrawn"' "$work/0.2.0/acm" upgrade --check --pre --json
+refuse 'release query failed' acm upgrade --check --pre --json
+grep -Fq '"status": "failed"' "$work/refusal"
 grep -Fq '"latest": ""' "$work/refusal"
 printf '%s' list-outage > "$work/mode"
-refuse 'Installed version was withdrawn' "$work/0.2.0/acm" upgrade --check
-grep -Fq 'release query failed' "$work/refusal"
-refuse '"status": "installed version withdrawn"' "$work/0.2.0/acm" upgrade --check --pre --json
+refuse 'could not fetch the release list' env ACM_CHANNEL=pre sh "$work/install.sh"
+refuse 'release query failed' acm upgrade --check --pre --json
+grep -Fq '"status": "failed"' "$work/refusal"
 grep -Fq '"latest": ""' "$work/refusal"
-grep -Fq 'release query failed' "$work/refusal"
 : > "$work/mode"
-: > "$work/withdrawn"
-
-echo '## Replacing a withdrawn binary preserves a usable offline rollback'
-printf 'v0.1.0\n' > "$work/withdrawn"
-for method in upgrade installer; do
-  dir="$work/preserve-$method"
-  mkdir "$dir"
-  cp "$work/0.1.0/acm" "$dir/acm"
-  cp "$work/0.3.0-pre.1/acm" "$dir/acm.old"
-  case "$method" in
-    upgrade)
-      expect 0 "$dir/acm" upgrade --yes -j > "$work/preserve-upgrade.log"
-      cat "$work/preserve-upgrade.log"
-      grep -Fq '"rollback": "preserved"' "$work/preserve-upgrade.log" ;;
-    installer) expect 0 env ACM_INSTALL_DIR="$dir" sh "$work/install.sh" ;;
-  esac
-  expect 0 cmp "$dir/acm" "$work/0.2.0/acm"
-  expect 0 cmp "$dir/acm.old" "$work/0.3.0-pre.1/acm"
-  expect 0 cmp "$dir/.acm.upgrade-recovery/repair" "$work/0.1.0/acm"
-  mv "$dir/.acm.upgrade-recovery" "$dir/retained-recovery"
-  sed 's/^requested=0.1.0$/requested=0.3.0-pre.1/' "$work/readme-rollback.sh" > "$work/readme-rollback-safe.sh"
-  expect 0 env ACM_INSTALL_DIR="$dir" ACM_OFFLINE_POLICY="$work/withdrawn" sh "$work/readme-rollback-safe.sh"
-  expect 0 cmp "$dir/acm" "$work/0.3.0-pre.1/acm"
-done
-: > "$work/withdrawn"
 
 echo '## README manual installation refuses a shared directory and an unsafe live file'
 mkdir -m 0777 "$work/shared"
@@ -229,51 +178,15 @@ cp "$work/allowed_signers" "$work/0.2.0/"
   cp "$work/0.1.0/acm" "$work/unsafe-file/acm.old"
   refuse 'Executable grants write access' env ACM_INSTALL_DIR="$work/unsafe-file" sh "$work/readme-rollback.sh"
   expect 0 test ! -e "$HOME/unsafe-file-ran"
-  printf 'v0.2.0\n' > "$work/withdrawn"
-  refuse 'Release v0.2.0 was withdrawn' env ACM_INSTALL_DIR="$work/manual-private" sh "$work/manual.sh"
-  expect 0 test ! -e "$work/manual-private/acm"
-  : > "$work/withdrawn"
-  expect 0 env ACM_INSTALL_DIR="$work/manual-private" ACM_OFFLINE_POLICY="$work/withdrawn" sh "$work/manual.sh"
-  printf '%s' policy-404 > "$work/mode"
-  expect 0 env ACM_INSTALL_DIR="$work/manual-missing-policy" sh "$work/manual.sh"
-  expect 0 cmp "$work/manual-missing-policy/acm" "$work/0.2.0/acm"
-  for mode in policy-500 policy-redirect; do
-    printf '%s' "$mode" > "$work/mode"
-    refuse 'Could not fetch the release withdrawal policy.' env ACM_INSTALL_DIR="$work/manual-failed-policy" sh "$work/manual.sh"
-    expect 0 test ! -e "$work/manual-failed-policy/acm"
-  done
-  : > "$work/mode"
+  expect 0 env ACM_INSTALL_DIR="$work/manual-private" sh "$work/manual.sh"
 )
 expect 0 cmp "$work/manual-private/acm" "$work/0.2.0/acm"
-
-echo '## README rollback accepts a missing policy and refuses a failed read'
-mkdir "$work/rollback-policy"
-cp "$work/0.2.0/acm" "$work/rollback-policy/acm"
-cp "$work/0.1.0/acm" "$work/rollback-policy/acm.old"
-printf '%s' policy-500 > "$work/mode"
-refuse 'Could not fetch the release withdrawal policy.' env ACM_INSTALL_DIR="$work/rollback-policy" sh "$work/readme-rollback.sh"
-expect 0 cmp "$work/rollback-policy/acm" "$work/0.2.0/acm"
-printf '%s' policy-404 > "$work/mode"
-expect 0 env ACM_INSTALL_DIR="$work/rollback-policy" sh "$work/readme-rollback.sh"
-expect 0 cmp "$work/rollback-policy/acm" "$work/0.1.0/acm"
-: > "$work/mode"
 
 echo '## Upgrades and recovery'
 expect 0 acm upgrade channel stable
 expect 0 acm upgrade --check
 expect 0 bash -euo pipefail -c 'printf "n\n" | script -eqc "acm upgrade" /dev/null'
 expect 0 cmp "$HOME/.local/bin/acm" "$work/0.1.0/acm"
-printf '%s' withdraw-during-archive > "$work/mode"
-refuse 'release 0.2.0 was withdrawn' acm upgrade --yes --json
-expect 0 cmp "$HOME/.local/bin/acm" "$work/0.1.0/acm"
-expect 0 cmp "$HOME/.local/bin/acm.old" "$work/0.3.0-pre.1/acm"
-expect 0 test ! -e "$HOME/.local/bin/.acm.upgrade-recovery"
-: > "$work/withdrawn"
-refuse 'release v0.2.0 was withdrawn during installation' sh "$work/install.sh"
-expect 0 cmp "$HOME/.local/bin/acm" "$work/0.1.0/acm"
-expect 0 cmp "$HOME/.local/bin/acm.old" "$work/0.3.0-pre.1/acm"
-expect 0 test ! -e "$HOME/.local/bin/.acm.upgrade-recovery"
-: > "$work/withdrawn"
 printf '%s' bad-checksum > "$work/mode"
 expect 1 acm upgrade --yes --json
 expect 0 cmp "$HOME/.local/bin/acm" "$work/0.1.0/acm"

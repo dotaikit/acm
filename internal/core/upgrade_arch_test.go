@@ -63,7 +63,7 @@ func TestUpgradeSelectsNativeDarwinArm64(t *testing.T) {
 				return test.translated, test.silicon
 			}
 			result, err := CheckUpgrade(context.Background(), UpgradeOptions{
-				WithdrawnVersions: []string{}, ReleaseKey: releasetest.PublicKey(),
+				ReleaseKey: releasetest.PublicKey(),
 				APIBaseURL: server.URL,
 				Current:    "0.1.0",
 				GOOS:       test.goos,
@@ -84,7 +84,7 @@ func TestUpgradeSelectsNativeDarwinArm64(t *testing.T) {
 	t.Run("same-version Rosetta reinstall", func(t *testing.T) {
 		hostArchProbe = func() (bool, bool) { return true, true }
 		result, err := CheckUpgrade(context.Background(), UpgradeOptions{
-			WithdrawnVersions: []string{}, ReleaseKey: releasetest.PublicKey(),
+			ReleaseKey: releasetest.PublicKey(),
 			APIBaseURL: server.URL, Current: "0.2.0", GOOS: "darwin", Client: server.Client(),
 		})
 		if err != nil || result.AlreadyLatest || !result.ReinstallForArchitecture ||

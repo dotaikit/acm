@@ -33,7 +33,7 @@ func TestStableReleaseRequiresBooleanFlags(t *testing.T) {
 			}))
 			defer server.Close()
 			_, err := CheckUpgrade(context.Background(), UpgradeOptions{
-				WithdrawnVersions: []string{}, ReleaseKey: releasetest.PublicKey(),
+				ReleaseKey: releasetest.PublicKey(),
 				APIBaseURL: server.URL, Owner: "example", Repo: "acm", Current: "1.0.0", Client: server.Client(),
 			})
 			if !errors.Is(err, ErrNoStableRelease) {
@@ -70,7 +70,7 @@ func TestCheckUpgradeFindsLatestAsset(t *testing.T) {
 	defer server.Close()
 
 	result, err := CheckUpgrade(context.Background(), UpgradeOptions{
-		WithdrawnVersions: []string{}, ReleaseKey: releasetest.PublicKey(),
+		ReleaseKey: releasetest.PublicKey(),
 		APIBaseURL: server.URL,
 		Current:    "0.1.0",
 		GOOS:       "linux",
@@ -96,7 +96,7 @@ func TestCheckUpgradeDetectsAlreadyLatest(t *testing.T) {
 	defer server.Close()
 
 	result, err := CheckUpgrade(context.Background(), UpgradeOptions{
-		WithdrawnVersions: []string{}, ReleaseKey: releasetest.PublicKey(),
+		ReleaseKey: releasetest.PublicKey(),
 		APIBaseURL: server.URL,
 		Current:    "v0.2.0",
 		GOOS:       "linux",
@@ -122,7 +122,7 @@ func TestUpgradeInstallsVerifiedArchive(t *testing.T) {
 	}
 
 	result, err := Upgrade(context.Background(), UpgradeOptions{
-		WithdrawnVersions: []string{}, ReleaseKey: releasetest.PublicKey(),
+		ReleaseKey: releasetest.PublicKey(),
 		APIBaseURL: server.URL,
 		Current:    "0.1.0",
 		GOOS:       "linux",
@@ -157,7 +157,7 @@ func TestUpgradeRejectsChecksumMismatch(t *testing.T) {
 	defer server.Close()
 
 	_, err := Upgrade(context.Background(), UpgradeOptions{
-		WithdrawnVersions: []string{}, ReleaseKey: releasetest.PublicKey(),
+		ReleaseKey: releasetest.PublicKey(),
 		APIBaseURL: server.URL,
 		Current:    "0.1.0",
 		GOOS:       "linux",
@@ -180,7 +180,7 @@ func TestUpgradeRejectsUnrunnableVerifiedExecutable(t *testing.T) {
 		}
 	}
 	_, err := Upgrade(context.Background(), UpgradeOptions{
-		WithdrawnVersions: []string{}, ReleaseKey: releasetest.PublicKey(),
+		ReleaseKey: releasetest.PublicKey(),
 		APIBaseURL: server.URL, Current: "0.1.0", GOOS: "linux",
 		GOARCH: "amd64", Executable: path, Client: server.Client(),
 	})
@@ -200,7 +200,7 @@ func TestUpgradeWindowsUnsupportedForInstall(t *testing.T) {
 	defer server.Close()
 
 	_, err := Upgrade(context.Background(), UpgradeOptions{
-		WithdrawnVersions: []string{}, ReleaseKey: releasetest.PublicKey(),
+		ReleaseKey: releasetest.PublicKey(),
 		APIBaseURL: server.URL,
 		Current:    "0.1.0",
 		GOOS:       "windows",
@@ -287,7 +287,7 @@ func TestPreChannelSelectsHighestPublishedRelease(t *testing.T) {
 	defer server.Close()
 
 	pre, err := CheckUpgrade(context.Background(), UpgradeOptions{
-		WithdrawnVersions: []string{}, ReleaseKey: releasetest.PublicKey(),
+		ReleaseKey: releasetest.PublicKey(),
 		APIBaseURL: server.URL,
 		Current:    "v0.1.0-pre.2",
 		Channel:    "pre",
@@ -309,7 +309,7 @@ func TestPreChannelSelectsHighestPublishedRelease(t *testing.T) {
 	]`, `{"draft":false,"tag_name":"v0.1.20","prerelease":false,"published_at":"2026-07-10T06:24:10Z"}`)
 	defer onlyPre.Close()
 	selected, err := CheckUpgrade(context.Background(), UpgradeOptions{
-		WithdrawnVersions: []string{}, ReleaseKey: releasetest.PublicKey(),
+		ReleaseKey: releasetest.PublicKey(),
 		APIBaseURL: onlyPre.URL,
 		Current:    "v0.1.0-pre.4",
 		Channel:    "pre",
@@ -325,7 +325,7 @@ func TestPreChannelSelectsHighestPublishedRelease(t *testing.T) {
 	}
 
 	current, err := CheckUpgrade(context.Background(), UpgradeOptions{
-		WithdrawnVersions: []string{}, ReleaseKey: releasetest.PublicKey(),
+		ReleaseKey: releasetest.PublicKey(),
 		APIBaseURL: onlyPre.URL,
 		Current:    "0.1.0-pre.10",
 		Channel:    "pre",
@@ -350,7 +350,7 @@ func TestChannelsAcceptFormalReleasePublishedBeforePreview(t *testing.T) {
 
 	for _, channel := range []string{"stable", "pre"} {
 		result, err := CheckUpgrade(context.Background(), UpgradeOptions{
-			WithdrawnVersions: []string{}, ReleaseKey: releasetest.PublicKey(),
+			ReleaseKey: releasetest.PublicKey(),
 			APIBaseURL: server.URL,
 			Current:    "v0.1.0-pre.4",
 			Channel:    channel,
@@ -409,7 +409,7 @@ func TestUpgradeRefusesPackageManagedInstall(t *testing.T) {
 	defer server.Close()
 
 	_, err := Upgrade(context.Background(), UpgradeOptions{
-		WithdrawnVersions: []string{}, ReleaseKey: releasetest.PublicKey(),
+		ReleaseKey: releasetest.PublicKey(),
 		APIBaseURL: server.URL,
 		Current:    "0.1.0",
 		GOOS:       "linux",

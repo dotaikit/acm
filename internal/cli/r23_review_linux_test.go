@@ -274,8 +274,8 @@ func TestR23UpgradeConfirmationInJSONHasVersionRecordBeforeReading(t *testing.T)
 			}
 			asset := fmt.Sprintf("acm_0.2.0_%s_%s.tar.gz", goos, arch)
 			opts := Options{Home: home, IsTerminal: func() bool { return true }, Upgrade: UpgradeOptions{
-				withdrawnVersions: []string{}, ReleaseKey: releasetest.PublicKey(),
-				Client: fixtureReleaseClient(asset), GOOS: goos, GOARCH: arch, Executable: filepath.Join(home, "acm"),
+				ReleaseKey: releasetest.PublicKey(),
+				Client:     fixtureReleaseClient(asset), GOOS: goos, GOARCH: arch, Executable: filepath.Join(home, "acm"),
 			}}
 			opts.Stdin = &firstRead{reader: strings.NewReader("n\n"), check: func() {
 				text := stderr.String()
@@ -322,8 +322,8 @@ func TestR23UpgradeJSONReportsShimErrorsOnBothBranches(t *testing.T) {
 		}
 		var stdout, stderr bytes.Buffer
 		opts := Options{Home: home, Upgrade: UpgradeOptions{
-			withdrawnVersions: []string{}, ReleaseKey: releasetest.PublicKey(),
-			Client: fixtureReleaseClient("acm_0.2.0_linux_amd64.tar.gz"), GOOS: "linux", GOARCH: "amd64",
+			ReleaseKey: releasetest.PublicKey(),
+			Client:     fixtureReleaseClient("acm_0.2.0_linux_amd64.tar.gz"), GOOS: "linux", GOARCH: "amd64",
 			Executable: filepath.Join(home, "acm"),
 			install: func(_ context.Context, _ core.UpgradeOptions, result core.UpgradeResult) (core.UpgradeResult, error) {
 				result.Updated = true

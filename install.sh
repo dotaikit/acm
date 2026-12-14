@@ -86,26 +86,22 @@ fetch() (
 	ulimit -f "$((limit / 512 + 1))" || exit
 	case "$kind" in
 		metadata) accept=application/vnd.github+json; deadline=15 ;;
-		policy) accept=application/vnd.github.raw+json; deadline=15 ;;
 		asset) accept=application/octet-stream; deadline=3600 ;;
 		*) exit 1 ;;
 	esac
 	set -- -q -fsS --proto '=https' --proto-redir '=https' --connect-timeout 10 \
 		--speed-limit 1 --speed-time 10 --max-time "$deadline" --max-filesize "$limit" -H "Accept: $accept"
-	if [ "$kind" = policy ]; then set -- "$@" --no-fail -H 'Cache-Control: no-cache'; fi
 	case "$transport" in
 		api)
-			case "$url" in https://api.github.com/repos/"$repo"/releases*|https://api.github.com/repos/"$repo"/contents/deploy/withdrawn-versions.txt\?ref=main) ;; *) exit 1 ;; esac
+			case "$url" in https://api.github.com/repos/"$repo"/releases*) ;; *) exit 1 ;; esac
 			if [ -n "$token" ]; then set -- "$@" -H "@$tmp_dir/headers"; fi
 			if ! response=$(curl "$@" -w '%{http_code} %{redirect_url}' "$url" -o "$out"); then
-				if [ "$kind" != policy ] && [ "$response" = '404 ' ]; then exit 44; fi
+				if [ "$response" = '404 ' ]; then exit 44; fi
 				exit 1
 			fi
 			case "$response" in
 				'200 ') ;;
-				'404 ')
-					if [ "$kind" = policy ]; then [ "$(wc -c < "$out")" -le "$limit" ] || exit 1; fi
-					exit 44 ;;
+				'404 ') exit 44 ;;
 				30[12378]\ https://*)
 					[ "$accept" = application/octet-stream ] || exit 1
 					redirect="${response#* }"
@@ -153,7 +149,7 @@ release_version="$formal_version(-pre\.[1-9][0-9]*)?"
 read_release_json() {
 	# Assign release and asset roles only to objects at their expected paths.
 	LC_ALL=C ACM_RELEASE_VERSION_PATTERN="^v?$release_version$" awk \
-		-v mode="$1" -v wanted="${3:-}" -v policy="$tmp_dir/withdrawn" '
+		-v mode="$1" -v wanted="${3:-}" '
 		function string_token(    start, char, escape, hex, code, i) {
 			start = cursor
 			while (cursor <= line_end) {
@@ -222,7 +218,6 @@ read_release_json() {
 			pre = tag ~ /-pre\./
 			version = tag
 			sub(/^v/, "", version)
-			if (mode != "stable" && withdrawn[version]) return
 			if (mode == "formal-list" && pre) return
 			if (draft || pre != prerelease || tag !~ version_pattern) return
 			if (mode == "stable") {
@@ -314,13 +309,6 @@ read_release_json() {
 			escapes["b"] = "\b"; escapes["f"] = "\f"; escapes["n"] = "\n"
 			escapes["r"] = "\r"; escapes["t"] = "\t"
 			version_pattern = ENVIRON["ACM_RELEASE_VERSION_PATTERN"]
-			if (mode == "pre" || mode == "formal-list") {
-				while ((getline line < policy) > 0) {
-					sub(/^v/, "", line)
-					withdrawn[line] = 1
-				}
-				close(policy)
-			}
 			cursor = 1
 			next_token()
 			if ((mode == "pre" || mode == "formal-list") && token == "[") parse_value("release list", 0)
@@ -398,28 +386,6 @@ case "$token" in *[!A-Za-z0-9_.-]*) fail "invalid GitHub token format" ;; esac
 	fi
 )
 
-load_withdrawal_policy() {
-	policy_status=0
-	fetch "https://api.github.com/repos/$repo/contents/deploy/withdrawn-versions.txt?ref=main" \
-		"$tmp_dir/policy" 65536 policy api || policy_status=$?
-	case "$policy_status" in
-		0) ;;
-		44) : > "$tmp_dir/withdrawn" || fail "could not fetch the release withdrawal policy"; return ;;
-		*) fail "could not fetch the release withdrawal policy" ;;
-	esac
-	LC_ALL=C awk -v pattern="^v$release_version$" '
-		{ sub(/^[[:space:]]+/, ""); sub(/[[:space:]]+$/, "") }
-		/^($|#)/ { next }
-		$0 !~ pattern { exit 1 }
-		{ print }
-	' "$tmp_dir/policy" > "$tmp_dir/withdrawn" || fail "invalid release withdrawal policy"
-}
-
-is_withdrawn() {
-	grep -Fxq "v${1#v}" "$tmp_dir/withdrawn"
-}
-load_withdrawal_policy
-
 ranked_release() {
 	ranks="$tmp_dir/ranks"
 	: > "$ranks"
@@ -447,9 +413,9 @@ if [ "$version_input" = "latest" ] || [ -z "$version_input" ]; then
 			metadata=$(read_release_json stable "$tmp_dir/latest.json") || fail "invalid formal release metadata from GitHub"
 			tag=${metadata%% *}
 			[ -n "$tag" ] || fail "GitHub Latest is not a valid formal release"
-			if is_withdrawn "$tag" || [ "${metadata##* }" != signed ]; then
+			if [ "${metadata##* }" != signed ]; then
 				tag=$(ranked_release formal-list)
-				[ -n "$tag" ] || fail "no signed formal release available; see the withdrawal and pinned install instructions in the README"
+				[ -n "$tag" ] || fail "no signed formal release available; see the pinned install instructions in the README"
 			fi
 		else
 			status=$?
@@ -469,7 +435,6 @@ version="${tag#v}"
 printf '%s\n' "$version" | LC_ALL=C grep -Eq "^$release_version$" ||
 	fail "invalid release version"
 case "$version" in *[!0-9.pre-]*) fail "invalid release version" ;; esac
-is_withdrawn "$tag" && fail "release $tag was withdrawn; choose another version"
 archive="acm_${version}_${os}_${arch}.tar.gz"
 base_url="https://github.com/${repo}/releases/download/${tag}"
 
@@ -588,8 +553,6 @@ esac
 same_version=no
 same_bytes=no
 unreadable=no
-live_version=
-live_withdrawn=no
 saved="$recovery/current"
 if [ -e "$target" ] || [ -L "$target" ]; then
 	[ -f "$target" ] || fail "invalid executable path"
@@ -626,13 +589,6 @@ if [ "${ACM_CHANNEL:-}" = "pre" ] && [ -n "${HOME:-}" ]; then
 	[ ! -d "${HOME}/.acm/update.json" ] || fail "update channel path is a directory"
 fi
 
-load_withdrawal_policy
-is_withdrawn "$tag" && fail "release $tag was withdrawn during installation; current executable and acm.old kept"
-if [ -n "$live_version" ] && is_withdrawn "$live_version"; then
-	live_withdrawn=yes
-	saved="$recovery/repair"
-fi
-
 # Moving the copy to a fixed location before promotion keeps it out of
 # the exit trap, including a signal delivered immediately after mv.
 if [ -f "$stage/current" ]; then
@@ -654,15 +610,15 @@ if [ -n "$tmp_channel" ] && ! mv -f "$tmp_channel" "${HOME}/.acm/update.json"; t
 	fail "could not save the pre channel; the new executable is installed"
 fi
 if [ -f "$saved" ]; then
-	if [ "$unreadable" = yes ] || [ "$live_withdrawn" = yes ]; then
-		echo "Replaced an unreadable or withdrawn executable. Its bytes are in $saved. acm.old was preserved. See README Rollback to clear recovery." >&2
+	if [ "$unreadable" = yes ]; then
+		echo "Replaced an unreadable executable. Its bytes are in $saved. acm.old was preserved. See README Rollback to clear recovery." >&2
 	elif [ "$same_version" = yes ]; then
 		rm -f "$saved" || fail "the executable was repaired but recovery remains in $recovery"
 	else
 		mv -f "$saved" "$target.old" ||
 			fail "installed the new executable but could not publish acm.old; recover the previous executable from $saved"
 	fi
-	if [ "$unreadable" = no ] && [ "$live_withdrawn" = no ]; then
+	if [ "$unreadable" = no ]; then
 		rmdir "$recovery" || fail "the executable was installed but recovery remains in $recovery"
 	fi
 fi

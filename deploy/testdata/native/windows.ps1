@@ -145,7 +145,6 @@ try {
     $env:ACM_COMPLETION = "no"
     $env:ACM_NATIVE_RELEASE = Join-Path $Work "release"
     $env:ACM_NATIVE_INSTALLER = Join-Path $env:ACM_NATIVE_RELEASE "install.ps1"
-    $env:ACM_NATIVE_POLICY = Join-Path $Work "policy"
     $env:ACM_INSTALL_DIR = Join-Path $env:USERPROFILE "standalone"
     Complete-Drill
 

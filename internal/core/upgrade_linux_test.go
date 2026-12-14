@@ -284,7 +284,7 @@ func TestDownloadUpgradeAssetDoesNotWaitForProgressCallback(t *testing.T) {
 	defer server.Close()
 	entered, unblock := make(chan struct{}, 1), make(chan struct{})
 	defer close(unblock)
-	options := UpgradeOptions{WithdrawnVersions: []string{}, ReleaseKey: releasetest.PublicKey(), Client: server.Client(), DownloadIdle: 5 * time.Second, APIBaseURL: server.URL}
+	options := UpgradeOptions{ReleaseKey: releasetest.PublicKey(), Client: server.Client(), DownloadIdle: 5 * time.Second, APIBaseURL: server.URL}
 	progress := func(int64, int64) {
 		select {
 		case entered <- struct{}{}:
@@ -420,7 +420,7 @@ func TestUpgradeReportsRetainedRecoveryWhenCleanupFails(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = CheckUpgrade(context.Background(), UpgradeOptions{WithdrawnVersions: []string{}, ReleaseKey: releasetest.PublicKey(), Executable: path})
+	_, err = CheckUpgrade(context.Background(), UpgradeOptions{ReleaseKey: releasetest.PublicKey(), Executable: path})
 	var recovery *UpgradeRecoveryError
 	if !errors.As(err, &recovery) || recovery.Path != resolvedRecovery {
 		t.Fatalf("restart did not report retained recovery: %v", err)

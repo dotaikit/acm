@@ -78,7 +78,6 @@ start 'Run the README Unix binary rollback'
 mkdir "$work/retained"
 quiet 'Build the local rollback executable' go build -ldflags='-X acm/internal/core.Version=0.0.0' -o "$work/retained/acm" ./cmd/acm
 cp -p "$work/retained/acm" "$ACM_INSTALL_DIR/acm.old"
-export ACM_OFFLINE_POLICY="$work/policy"
 quiet 'The extracted README rollback' bash -e -c '. "$1/probe.sh"; . "$1/lock.sh"; . "$1/rollback.sh"' _ "$work"
 version_is "$live" 0.0.0
 cmp -s "$live" "$ACM_INSTALL_DIR/acm.old" || fail 'Rollback did not promote the retained bytes'

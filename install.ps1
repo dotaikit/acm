@@ -97,19 +97,18 @@ function Copy-Limited($InputStream, $OutFile, [long]$Limit, $Clock = $null, [int
     }
 }
 
-function Download([uri]$Url, $OutFile, [long]$Limit, $Accept = "application/octet-stream", [switch]$LatestMetadata, [switch]$WithdrawalPolicy) {
+function Download([uri]$Url, $OutFile, [long]$Limit, $Accept = "application/octet-stream", [switch]$LatestMetadata) {
     $Authenticated = $Headers.ContainsKey("Authorization") -and
         $Url.GetLeftPart([UriPartial]::Authority) -eq "https://api.github.com"
     $Clock = [Diagnostics.Stopwatch]::StartNew()
     $Deadline = $DownloadDeadline
-    if ($Accept -in @("application/vnd.github+json", "application/vnd.github.raw+json")) { $Deadline = 15000 }
+    if ($Accept -eq "application/vnd.github+json") { $Deadline = 15000 }
     for ($Redirects = 0; $Redirects -le 10; $Redirects++) {
         if ($Url.Scheme -ne "https" -or $Url.UserInfo) { Fail "release downloads require HTTPS" }
         $Request = [Net.HttpWebRequest]::Create($Url)
         $Request.AllowAutoRedirect = $false
         $Request.UserAgent = "acm"
         $Request.Accept = $Accept
-        if ($Accept -eq "application/vnd.github.raw+json") { $Request.Headers["Cache-Control"] = "no-cache" }
         $Remaining = Time-Left $Clock $Deadline
         if ($Remaining -eq 0) { Fail "download deadline exceeded" }
         $Request.Timeout = [Math]::Min(15000, $Remaining)
@@ -125,14 +124,13 @@ function Download([uri]$Url, $OutFile, [long]$Limit, $Accept = "application/octe
             if ($ErrorResponse) {
                 $Status = [int]$ErrorResponse.StatusCode
                 $ErrorResponse.Dispose()
-                if (($LatestMetadata -or $WithdrawalPolicy) -and $Status -eq 404) { return $false }
+                if ($LatestMetadata -and $Status -eq 404) { return $false }
             }
             Fail "the release download failed"
         }
         try {
             if ([int]$Response.StatusCode -ge 300 -and [int]$Response.StatusCode -lt 400 -and $Response.Headers["Location"]) {
                 if ($LatestMetadata) { Fail "unexpected redirect for formal release metadata" }
-                if ($WithdrawalPolicy) { Fail "unexpected release download response" }
                 $Url = [uri]::new($Url, $Response.Headers["Location"])
                 if ($Url.GetLeftPart([UriPartial]::Authority) -ne "https://api.github.com") {
                     $Authenticated = $false
@@ -147,7 +145,7 @@ function Download([uri]$Url, $OutFile, [long]$Limit, $Accept = "application/octe
             } finally {
                 $Stream.Dispose()
             }
-            if ($LatestMetadata -or $WithdrawalPolicy) { return $true }
+            if ($LatestMetadata) { return $true }
             return
         } finally {
             $Response.Dispose()
@@ -227,7 +225,6 @@ function Get-RankedRelease([bool]$IncludePreviews) {
             if ($Release.prerelease -and -not $IncludePreviews) { continue }
             if (-not (Test-SignatureAssets $Release)) { continue }
             $ReleaseTag = "$($Release.tag_name)".Trim()
-            if ($Withdrawn.ContainsKey("v" + $ReleaseTag.TrimStart("v"))) { continue }
             $Rank = Release-Rank $ReleaseTag $Release.prerelease
             if ([string]::CompareOrdinal($Rank, $Best) -gt 0) {
                 $Best = $Rank
@@ -541,22 +538,6 @@ try {
         }
     }
     $Api = "https://api.github.com/repos/$Repo/releases"
-    function Read-WithdrawalPolicy {
-        $PolicyPath = Join-Path $Tmp "withdrawn-versions.txt"
-        $Policy = @{}
-        if (-not (Download "https://api.github.com/repos/$Repo/contents/deploy/withdrawn-versions.txt?ref=main" `
-                $PolicyPath 64KB "application/vnd.github.raw+json" -WithdrawalPolicy)) { return $Policy }
-        foreach ($Line in [IO.File]::ReadAllLines($PolicyPath)) {
-            $Entry = $Line.Trim()
-            if (-not $Entry -or $Entry.StartsWith("#")) { continue }
-            if ($Entry -cnotmatch '^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-pre\.[1-9][0-9]*)?\z') {
-                Fail "invalid release withdrawal policy"
-            }
-            $Policy[$Entry] = $true
-        }
-        return $Policy
-    }
-    $Withdrawn = Read-WithdrawalPolicy
     if ($VersionInput -ceq "latest") {
         if ($Preview) {
             $Tag = Get-RankedRelease $true
@@ -577,9 +558,9 @@ try {
                 Fail "invalid formal release metadata from GitHub"
             }
             $Tag = "$($Release.tag_name)".Trim()
-            if ($Withdrawn.ContainsKey("v" + $Tag.TrimStart("v")) -or -not (Test-SignatureAssets $Release)) {
+            if (-not (Test-SignatureAssets $Release)) {
                 $Tag = Get-RankedRelease $false
-                if (-not $Tag) { Fail "no signed formal release available. See the withdrawal and pinned install instructions in the README" }
+                if (-not $Tag) { Fail "no signed formal release available. See the pinned install instructions in the README" }
             }
         }
     } elseif ($VersionInput.StartsWith("v")) {
@@ -590,7 +571,6 @@ try {
     if ($Tag -cnotmatch '^v?(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-pre\.[1-9][0-9]*)?\z') { Fail "invalid release version" }
 
     $Version = $Tag.TrimStart("v")
-    if ($Withdrawn.ContainsKey("v$Version")) { Fail "release $Tag was withdrawn; choose another version" }
     $Archive = "acm_${Version}_windows_${Arch}.zip"
     $BaseUrl = "https://github.com/$Repo/releases/download/$Tag"
 
@@ -687,13 +667,11 @@ try {
     $PreserveBackup = $false
     $SameBytes = $false
     $Unreadable = $false
-    $CurrentTag = ""
     if ([IO.File]::Exists($Target)) {
         try {
             $Current = Invoke-AcmProbe $Target "version"
             $Probe = [regex]::Match("$Current", '^acm ((?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)(?:-pre\.[1-9][0-9]*)?)( |$)')
             $Unreadable = -not $Probe.Success
-            if ($Probe.Success) { $CurrentTag = "v" + $Probe.Groups[1].Value }
             $SameVersion = -not $Unreadable -and $Probe.Groups[1].Value -ceq $Version
             $SameBytes = $SameVersion -and ((Get-FileHash -Algorithm SHA256 -LiteralPath $Target).Hash -eq
                 (Get-FileHash -Algorithm SHA256 -LiteralPath $Candidate).Hash)
@@ -713,15 +691,6 @@ try {
         $Channel = Join-Path $StateDir "update.json"
         $ChannelTemp = "$Channel.install-$([guid]::NewGuid().ToString('N'))"
         [IO.File]::WriteAllText($ChannelTemp, '{"channel":"pre"}')
-    }
-    $Withdrawn = Read-WithdrawalPolicy
-    if ($Withdrawn.ContainsKey("v$Version")) {
-        Fail "release $Tag was withdrawn during installation; current executable and acm.old kept"
-    }
-    $LiveWithdrawn = $Withdrawn.ContainsKey($CurrentTag)
-    if ($LiveWithdrawn) {
-        $PreserveBackup = $true
-        $Previous = Join-Path $Recovery "repair.exe"
     }
     if ([IO.File]::Exists($Target) -and -not $SameBytes) {
         $Saved = Join-Path $Stage "previous.exe"
@@ -763,8 +732,8 @@ try {
         } catch {
             Fail "installed the new executable but could not publish acm.old. Recover the previous executable from $Previous"
         }
-        if ($Unreadable -or $LiveWithdrawn) {
-            Write-Warning "Replaced an unreadable or withdrawn executable. Its bytes are in $Previous and acm.old was preserved. See README Rollback to clear recovery."
+        if ($Unreadable) {
+            Write-Warning "Replaced an unreadable executable. Its bytes are in $Previous and acm.old was preserved. See README Rollback to clear recovery."
         } else {
             try { [IO.Directory]::Delete($Recovery, $true) } catch {
                 Fail "the executable was installed but recovery remains in $Recovery"

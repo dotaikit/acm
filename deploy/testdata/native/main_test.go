@@ -31,14 +31,13 @@ func TestPredecessor(t *testing.T) {
 	if err := json.Unmarshal([]byte(input), &releases); err != nil {
 		t.Fatal(err)
 	}
-	withdrawn := map[string]bool{"v0.1.0-pre.13": true}
 	for target, want := range map[string]string{
 		"v0.1.0-pre.2":  "",
-		"v0.1.0-pre.15": "v0.1.0-pre.10",
+		"v0.1.0-pre.15": "v0.1.0-pre.13",
 		"v0.1.0":        "v0.1.0-pre.15",
 		"v0.2.1":        "v0.1.1",
 	} {
-		if got := predecessor(releases, target, withdrawn); got != want {
+		if got := predecessor(releases, target); got != want {
 			t.Errorf("predecessor of %s = %s, want %s", target, got, want)
 		}
 	}

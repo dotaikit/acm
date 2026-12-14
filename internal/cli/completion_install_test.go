@@ -249,7 +249,6 @@ while [ "$#" -gt 0 ]; do
   shift
 done
 case "$asset" in
-  withdrawn-versions.txt?ref=main) printf '# fixture policy\n' > "$out"; printf '200 ' ;;
   *) cp "$FIXTURE_DOWNLOADS/$asset" "$out" ;;
 esac
 `, 0o700)
