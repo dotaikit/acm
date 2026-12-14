@@ -1,7 +1,6 @@
 package cli
 
 import (
-	"acm/internal/releasetest"
 	"bytes"
 	"context"
 	"crypto/sha256"
@@ -13,11 +12,13 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
 
 	"acm/internal/core"
+	"acm/internal/releasetest"
 )
 
 const fixtureNewExecutable = "#!/bin/sh\nif [ \"$1\" = version ]; then printf 'acm 0.2.0\\n'; else printf 'fixture new\\n'; fi\n"
@@ -78,6 +79,9 @@ func TestUpgradeJSONReportsFailedRollbackWithRefreshedShims(t *testing.T) {
 }
 
 func TestUpgradeJSONRefreshesShimsAndReportsFailure(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("self-upgrade runs a POSIX shell executable and replaces the live binary")
+	}
 	for _, fail := range []bool{false, true} {
 		t.Run(fmt.Sprint(fail), func(t *testing.T) {
 			binary := "#!/bin/sh\ncase \"$1\" in\nversion) echo 'acm 0.2.0';;\n__refresh-shims) " +
@@ -154,6 +158,9 @@ func (r *upgradePromptReader) Read(p []byte) (int, error) {
 }
 
 func TestUpgradeRefusesCompetingInstallDuringPrompt(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("self-upgrade runs a POSIX shell executable and replaces the live binary")
+	}
 	server := newCLIUpgradeServer(t, "0.2.0", []byte(fixtureNewExecutable))
 	defer server.Close()
 	newest := strings.Replace(fixtureNewExecutable, "0.2.0", "0.3.0", 1)
@@ -209,6 +216,9 @@ func TestWindowsUpgradeReportsUnsupportedWithoutConfirmation(t *testing.T) {
 }
 
 func TestRunUpgradeInstallsConfirmedReleaseWithoutRequery(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("self-upgrade runs a POSIX shell executable and replaces the live binary")
+	}
 	const version = "0.2.0"
 	const asset = "acm_0.2.0_linux_amd64.tar.gz"
 	archive := makeCLITarGzip(t, []byte(fixtureNewExecutable))
@@ -467,19 +477,25 @@ func resolvedTestPath(t *testing.T, path string) string {
 
 func TestPackageManagedPreviewRequestsUseFormalChannel(t *testing.T) {
 	configHome := t.TempDir()
+	packageHome := t.TempDir()
+	userRoot := filepath.Join(packageHome, "User Packages")
+	globalRoot := filepath.Join(packageHome, "Global Packages")
 	t.Setenv("XDG_CONFIG_HOME", configHome)
 	t.Setenv("SCOOP", "")
 	t.Setenv("SCOOP_GLOBAL", "")
-	mustWriteFile(t, filepath.Join(configHome, "scoop", "config.json"),
-		`{"root_path":"D:\\User Packages","global_path":"E:\\Global Packages"}`, 0o600)
+	config, err := json.Marshal(map[string]string{"root_path": userRoot, "global_path": globalRoot})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustWriteFile(t, filepath.Join(configHome, "scoop", "config.json"), string(config), 0o600)
 	for _, manager := range []struct {
-		name, executable, command string
+		name, goos, executable, command string
 	}{
-		{"homebrew", "/fixture/Cellar/acm/0.2.0/bin/acm", "brew update && brew upgrade acm"},
-		{"scoop", "/fixture/scoop/apps/acm/0.2.0/acm.exe", "scoop update; if ($?) { scoop update acm }"},
-		{"scoop", "/fixture/ProgramData/scoop/apps/acm/0.2.0/acm.exe", "scoop update; if ($?) { scoop update -g acm }"},
-		{"scoop", `D:\User Packages\apps\acm\0.2.0\acm.exe`, "scoop update; if ($?) { scoop update acm }"},
-		{"scoop", `E:\Global Packages\apps\acm\0.2.0\acm.exe`, "scoop update; if ($?) { scoop update -g acm }"},
+		{"homebrew", "darwin", filepath.Join(packageHome, "Cellar", "acm", "0.2.0", "bin", "acm"), "brew update && brew upgrade acm"},
+		{"scoop", "windows", filepath.Join(packageHome, "scoop", "apps", "acm", "0.2.0", "acm.exe"), "scoop update; if ($?) { scoop update acm }"},
+		{"scoop", "windows", filepath.Join(packageHome, "ProgramData", "scoop", "apps", "acm", "0.2.0", "acm.exe"), "scoop update; if ($?) { scoop update -g acm }"},
+		{"scoop", "windows", filepath.Join(userRoot, "apps", "acm", "0.2.0", "acm.exe"), "scoop update; if ($?) { scoop update acm }"},
+		{"scoop", "windows", filepath.Join(globalRoot, "apps", "acm", "0.2.0", "acm.exe"), "scoop update; if ($?) { scoop update -g acm }"},
 	} {
 		t.Run(manager.name, func(t *testing.T) {
 			for _, source := range []string{"flag", "saved"} {
@@ -504,7 +520,7 @@ func TestPackageManagedPreviewRequestsUseFormalChannel(t *testing.T) {
 						t.Fatal(err)
 					}
 					options := Options{Home: home, Upgrade: UpgradeOptions{
-						APIBaseURL: server.URL, Client: server.Client(), Executable: manager.executable,
+						APIBaseURL: server.URL, Client: server.Client(), GOOS: manager.goos, Executable: manager.executable,
 					}}
 					var stdout, stderr bytes.Buffer
 					if code := RunWithOptions(args, &stdout, &stderr, options); code != 0 ||

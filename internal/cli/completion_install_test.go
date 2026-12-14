@@ -257,7 +257,7 @@ esac
 
 func sectionCode(t *testing.T, doc, section, language string) string {
 	t.Helper()
-	_, sectionText, ok := strings.Cut(doc, section)
+	_, sectionText, ok := strings.Cut(strings.ReplaceAll(doc, "\r\n", "\n"), section)
 	_, rest, foundFence := strings.Cut(sectionText, "```"+language+"\n")
 	code, _, closed := strings.Cut(rest, "\n```")
 	if !ok || !foundFence || !closed {

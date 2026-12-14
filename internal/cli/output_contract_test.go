@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"sort"
 	"strings"
@@ -151,6 +152,9 @@ func TestJSONShapesArePinned(t *testing.T) {
 }
 
 func TestClientRunExitCodes(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("managed launch tests a POSIX executable bit and runs a shell script")
+	}
 	home := t.TempDir()
 	markInstalled(t, home, "codex")
 	binary := filepath.Join(home, ".acm", "clients", "codex", "1.0.0", "codex")

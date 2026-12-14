@@ -14,6 +14,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 )
 
@@ -44,6 +45,7 @@ func TestStableReleaseRequiresBooleanFlags(t *testing.T) {
 }
 
 func TestDetectPackageManagerInstallScoopRoots(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	t.Setenv("SCOOP", `C:\Apps\Current User\`)
 	t.Setenv("SCOOP_GLOBAL", `D:\Common\Packages`)
 	for _, test := range []struct {
@@ -112,6 +114,9 @@ func TestCheckUpgradeDetectsAlreadyLatest(t *testing.T) {
 }
 
 func TestUpgradeInstallsVerifiedArchive(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("self-upgrade runs a POSIX shell executable and replaces the live binary")
+	}
 	const binary = "#!/bin/sh\nprintf 'acm 0.2.0\\n'\n"
 	server := newUpgradeTestServer(t, "0.2.0", []byte(binary))
 	defer server.Close()

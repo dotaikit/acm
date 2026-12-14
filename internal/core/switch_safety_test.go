@@ -7,7 +7,9 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -22,9 +24,7 @@ func TestOldProfilesConfigCanSwitch(t *testing.T) {
 	if err := os.MkdirAll(filepath.Dir(link), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink("0.140.0", link); err != nil {
-		t.Fatal(err)
-	}
+	makeTestSymlink(t, "0.140.0", link)
 	if _, err := ApplySwitch(home, "codex", "old"); err != nil {
 		t.Fatal(err)
 	}
@@ -48,9 +48,7 @@ func TestCodexSwitchRejectsIncompatibleBeforeWriting(t *testing.T) {
 	if err := os.MkdirAll(client, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink("0.140.0", filepath.Join(client, "current")); err != nil {
-		t.Fatal(err)
-	}
+	makeTestSymlink(t, "0.140.0", filepath.Join(client, "current"))
 
 	if _, err := ApplySwitch(home, "codex", "bad"); err != nil {
 		t.Fatal(err)
@@ -118,9 +116,7 @@ func installGeminiFixture(t *testing.T, home string) {
 	if err := os.MkdirAll(filepath.Join(home, ".acm", "clients", "gemini"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink("1.0.0", filepath.Join(home, ".acm", "clients", "gemini", "current")); err != nil {
-		t.Fatal(err)
-	}
+	makeTestSymlink(t, "1.0.0", filepath.Join(home, ".acm", "clients", "gemini", "current"))
 }
 
 func migrateStep(t *testing.T, steps []MigrateStep, client string) MigrateStep {
@@ -487,6 +483,7 @@ func TestWriteFileAtomicRemovesTempAndKeepsMode(t *testing.T) {
 	if err := writeFileAtomic(path, []byte("old\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	stopped := errors.New("stop")
 	atomicBeforeRename = func(target string) error {
 		entries, err := os.ReadDir(filepath.Dir(target))
 		if err != nil {
@@ -500,15 +497,20 @@ func TestWriteFileAtomicRemovesTempAndKeepsMode(t *testing.T) {
 			if err != nil {
 				return err
 			}
-			if info.Mode().Perm()&^os.FileMode(0o400) != 0 {
-				return errors.New("temp mode is wider than the target")
+			mask := os.FileMode(0o377)
+			if runtime.GOOS == "windows" {
+				mask = 0o222 // Windows exposes the read-only attribute as cleared write bits.
 			}
+			if info.Mode().Perm()&mask != 0 {
+				return errors.New("temporary file permissions are wider than the target")
+			}
+			return stopped
 		}
-		return errors.New("stop")
+		return errors.New("temporary file missing")
 	}
 	t.Cleanup(func() { atomicBeforeRename = nil })
-	if err := writeFileAtomic(path, []byte("secret\n"), 0o400); err == nil {
-		t.Fatal("write succeeded")
+	if err := writeFileAtomic(path, []byte("secret\n"), 0o400); !errors.Is(err, stopped) {
+		t.Fatalf("write error = %v, want %v", err, stopped)
 	}
 	entries, err := os.ReadDir(dir)
 	if err != nil {
@@ -590,6 +592,18 @@ func TestSwitchWaitsForLockThenGivesUp(t *testing.T) {
 	_ = stdin.Close()
 	_ = holder.Wait()
 	if _, err := ApplySwitch(home, "codex", "chatgpt"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func makeTestSymlink(t *testing.T, target, path string) {
+	t.Helper()
+	err := os.Symlink(target, path)
+	const privilegeNotHeld = syscall.Errno(1314) // ERROR_PRIVILEGE_NOT_HELD
+	if runtime.GOOS == "windows" && errors.Is(err, privilegeNotHeld) {
+		t.Skip("creating a symbolic link requires Windows Developer Mode or symlink privileges")
+	}
+	if err != nil {
 		t.Fatal(err)
 	}
 }

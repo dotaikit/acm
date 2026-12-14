@@ -56,7 +56,7 @@ check() {
 }
 check "work space" config use codex 'work\ s'
 check "résumé" config show codex 'ré'
-check "relay'\$;&[*]" config use codex "relay\\'"
+check "relay'\$;&[x]" config use codex "relay\\'"
 check config config save codex --to = con
 check 'schema sample.json' schema import codex --file schema
 check 'schema sample.json' schema import codex --file = schema
@@ -95,7 +95,7 @@ check() {
 }
 check "work space" config use codex 'work\ s'
 check "résumé" config show codex 'ré'
-check "relay'\$;&[*]" config use codex "relay\\'"
+check "relay'\$;&[x]" config use codex "relay\\'"
 check "Print a shell completion script." com
 check NATIVE_FILES schema import codex --file 'schema'
 `, "zsh", script)
@@ -110,7 +110,7 @@ complete -C 'acm com'
 complete -C 'acm schema import codex --file schema'
 complete -C 'acm schema import codex --file=schema'
 `, script)
-				for _, want := range []string{"work space", "résumé", "relay'\u0024;&[*]", "completion\tPrint a shell completion script.", "schema sample.json", "--file=schema sample.json"} {
+				for _, want := range []string{"work space", "résumé", "relay'\u0024;&[x]", "completion\tPrint a shell completion script.", "schema sample.json", "--file=schema sample.json"} {
 					if !strings.Contains(out, want) {
 						t.Errorf("fish output %q lacks %q", out, want)
 					}
@@ -126,7 +126,7 @@ $line = 'acm client run codex -- schema'
 if ((TabExpansion2 $line $line.Length).CompletionMatches | Where-Object { $_.CompletionText }) {
     throw 'Completion supplied a candidate after --'
 }`)
-					for _, want := range []string{"'work space'", "résumé", "'relay''$;&[*]'", "Print a shell completion script.", "schema sample.json"} {
+					for _, want := range []string{"'work space'", "résumé", "'relay''$;&[x]'", "Print a shell completion script.", "schema sample.json"} {
 						if !strings.Contains(out, want) {
 							t.Errorf("PowerShell output %q lacks %q", out, want)
 						}
@@ -167,7 +167,7 @@ func testPowerShellCompletionStandIn(t *testing.T, script, binary string, run fu
 	}{
 		{[]string{"config", "use", "codex", "work "}, "'work space'"},
 		{[]string{"config", "show", "codex", "ré"}, "résumé"},
-		{[]string{"config", "use", "codex", "relay'"}, "'relay''$;&[*]'"},
+		{[]string{"config", "use", "codex", "relay'"}, "'relay''$;&[x]'"},
 	} {
 		lines := strings.Split(strings.TrimSpace(run(binary, append([]string{"__complete"}, test.words...)...)), "\n")
 		if len(lines) != 2 || lines[1] != ":4" {
@@ -205,7 +205,8 @@ func runCompletionFixture(t *testing.T, home, binary, command string, args ...st
 	defer cancel()
 	call := exec.CommandContext(ctx, command, args...)
 	call.Env = []string{"HOME=" + home, "PATH=" + filepath.Dir(binary) + string(os.PathListSeparator) + os.Getenv("PATH"),
-		"ACM_FIXTURE_BINARY=" + binary, "LANG=C.UTF-8", "TERM=dumb"}
+		"ACM_FIXTURE_BINARY=" + binary, "LANG=C.UTF-8", "TERM=dumb", "USERPROFILE=" + home,
+		"LOCALAPPDATA=" + home, "APPDATA=" + home, "TMP=" + home, "TEMP=" + home}
 	call.Dir = home
 	out, err := call.CombinedOutput()
 	if err != nil {

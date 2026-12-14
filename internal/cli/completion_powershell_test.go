@@ -16,6 +16,10 @@ func TestInstallPowerShellCompletion(t *testing.T) {
 	installer := string(mustReadCLI(t, filepath.Join("..", "..", "install.ps1")))
 	readme := string(mustReadCLI(t, filepath.Join("..", "..", "README.md")))
 	uninstall := sectionCode(t, readme, "### Remove installer-managed tab completion", "powershell")
+	crlfReadme := strings.ReplaceAll(strings.ReplaceAll(readme, "\r\n", "\n"), "\n", "\r\n")
+	if got := sectionCode(t, crlfReadme, "### Remove installer-managed tab completion", "powershell"); got != uninstall {
+		t.Fatal("CRLF changed the extracted PowerShell example")
+	}
 	_, functions, found := strings.Cut(installer, "function Replace-File")
 	functions, _, closed := strings.Cut(functions, "function New-PrivateStateDirectory")
 	if !found || !closed {
@@ -191,9 +195,7 @@ func testPowerShellProfile(t *testing.T, shell, functions, uninstall string) {
 	linked := filepath.Join(home, "profile-target.ps1")
 	original := []byte{0xff, 0xfe, '#', 0, ' ', 0, 'a', 0}
 	mustWriteFile(t, linked, string(original), 0o640)
-	if err := os.Symlink("profile-target.ps1", rc); err != nil {
-		t.Fatal(err)
-	}
+	makeTestSymlink(t, "profile-target.ps1", rc)
 	script := filepath.Join(home, "installer-fixture.ps1")
 	mustWriteFile(t, script, "param($ProfilePath, $BinaryPath, $Answer)\n$ErrorActionPreference='Stop'\n"+functions+
 		"\n$env:ACM_COMPLETION = $Answer\nOffer-Completion $ProfilePath $BinaryPath\n", 0o600)

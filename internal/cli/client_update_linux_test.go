@@ -14,6 +14,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -437,7 +438,9 @@ func assertNPMChildStopped(t *testing.T, pidPath string) {
 	stat := filepath.Join("/proc", pid, "stat")
 	for until := time.Now().Add(time.Second); ; {
 		data, err := os.ReadFile(stat)
-		if os.IsNotExist(err) || strings.Contains(string(data), ") Z ") {
+		// Reading an already-open proc entry can return ESRCH if the child
+		// was reaped after the open.
+		if os.IsNotExist(err) || errors.Is(err, syscall.ESRCH) || strings.Contains(string(data), ") Z ") {
 			return
 		}
 		if err != nil || time.Now().After(until) {

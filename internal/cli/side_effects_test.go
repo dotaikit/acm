@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -128,6 +129,9 @@ func TestFirstSwitchToImportedLiveConfigWritesNoBackup(t *testing.T) {
 }
 
 func TestClientInstallReportsAlreadyInstalled(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("managed client installation requires Unix launch shims")
+	}
 	for _, pinned := range []bool{false, true} {
 		name := "latest"
 		if pinned {
@@ -213,6 +217,9 @@ func TestSwitchBackupsArePrunedToTwenty(t *testing.T) {
 // holdLock holds a client's lock from another process until the test ends.
 func holdLock(t *testing.T, home, client string) {
 	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("the lock fixture uses Unix flock and a shell")
+	}
 	if _, err := exec.LookPath("flock"); err != nil {
 		t.Skip("flock is not installed")
 	}
@@ -407,9 +414,14 @@ func TestSchemaFetchIsOnlySchemaUpdate(t *testing.T) {
 		},
 	}
 	var stdout, stderr bytes.Buffer
-	if code := RunWithOptions([]string{"client", "install", "codex"}, &stdout, &stderr, options); code != 0 || fetched != 0 || strings.Contains(stderr.String(), "schema") {
-		t.Fatalf("install = %d fetched=%d %q", code, fetched, stderr.String())
-	}
+	t.Run("managed install does not fetch", func(t *testing.T) {
+		if runtime.GOOS == "windows" {
+			t.Skip("managed client installation requires Unix launch shims")
+		}
+		if code := RunWithOptions([]string{"client", "install", "codex"}, &stdout, &stderr, options); code != 0 || fetched != 0 || strings.Contains(stderr.String(), "schema") {
+			t.Fatalf("install = %d fetched=%d %q", code, fetched, stderr.String())
+		}
+	})
 	stderr.Reset()
 	if code := RunWithOptions([]string{"schema", "update", "codex"}, &stdout, &stderr, options); code != 1 || fetched != 1 ||
 		stderr.String() != "acm: error: the schema download failed: the network request failed. The stored schema and its source were not changed. Check the network connection, then retry 'acm schema update codex'.\n" {
@@ -437,6 +449,9 @@ func TestSchemaFetchIsOnlySchemaUpdate(t *testing.T) {
 // TestClientCommandsRewriteOldShims: an 'acm client' command rewrites a
 // managed shim that differs from what this acm generates.
 func TestClientCommandsRewriteOldShims(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("checks generated POSIX shell shims and their executable mode")
+	}
 	home := t.TempDir()
 	markInstalled(t, home, "codex")
 	shim := filepath.Join(home, ".acm", "bin", "codex")

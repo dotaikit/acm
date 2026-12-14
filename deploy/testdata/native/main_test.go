@@ -6,10 +6,12 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -162,11 +164,69 @@ func TestReadmeExamples(t *testing.T) {
 			if !strings.Contains(string(body), want) {
 				t.Errorf("%s is missing the expected code", name)
 			}
-			if strings.HasSuffix(name, ".sh") {
+			// The extracted shell text is checked on every host. Bash syntax
+			// checking belongs to the Unix toolchain.
+			if runtime.GOOS != "windows" && strings.HasSuffix(name, ".sh") {
 				if out, err := exec.Command("bash", "-n", path).CombinedOutput(); err != nil {
 					t.Errorf("%s: %v\n%s", name, err, out)
 				}
 			}
 		}
+	}
+}
+
+func TestUnixDrillReportsBoundedSanitizedFailure(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("executes the macOS Bash harness and a shell fixture")
+	}
+	dir := t.TempDir()
+	runner := filepath.Join(dir, "runner")
+	if err := os.Mkdir(runner, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	goFixture := "#!/bin/sh\n" +
+		"printf 'first diagnostic from %s as %s\\n' \"$GITHUB_WORKSPACE\" \"$USER\" >&2\n" +
+		"printf '%s\\n' 'https://fixture.invalid/url-canary' 'password=assignment-canary' '::error::fixture command'\n" +
+		"printf '%s\\n' '-----BEGIN OPENSSH PRIVATE KEY-----' 'private-key-canary' '-----END OPENSSH PRIVATE KEY-----'\n" +
+		"i=0; while [ \"$i\" -lt 205 ]; do echo fixture-detail-$i; i=$((i+1)); done\n" +
+		"exit 23\n"
+	if err := os.WriteFile(filepath.Join(dir, "go"), []byte(goFixture), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	summary := filepath.Join(dir, "summary")
+	workspace := filepath.Join(dir, "fixture workspace")
+	command := exec.Command("bash", "unix.sh")
+	command.Env = append(os.Environ(), "PATH="+dir+string(os.PathListSeparator)+os.Getenv("PATH"),
+		"RUNNER_TEMP="+runner, "GITHUB_STEP_SUMMARY="+summary, "GITHUB_WORKSPACE="+workspace,
+		"USER=fixture-person", "GITHUB_REPOSITORY=fixture/acm", "ACM_NATIVE_TAG=v0.1.0-pre.1")
+	output, err := command.CombinedOutput()
+	var exit *exec.ExitError
+	if !errors.As(err, &exit) || exit.ExitCode() != 1 {
+		t.Fatalf("drill exit = %v, output = %s", err, output)
+	}
+	log := string(output)
+	for _, want := range []string{
+		"FAIL Verify the published release inputs",
+		"  | first diagnostic from [runner] as [runner]",
+		"  | [URL]",
+		"  | [credential data redacted]",
+		"  | ::error::fixture command",
+		"  | Further command output omitted",
+	} {
+		if !strings.Contains(log, want) {
+			t.Errorf("job output is missing %q", want)
+		}
+	}
+	for _, hidden := range []string{workspace, "fixture-person", "url-canary", "assignment-canary", "private-key-canary", "fixture-detail-204"} {
+		if strings.Contains(log, hidden) {
+			t.Errorf("job output exposed %q", hidden)
+		}
+	}
+	if got := strings.Count(log, "\n  | "); got != 201 {
+		t.Errorf("excerpt length = %d lines, want 200 lines and a truncation notice", got)
+	}
+	body, err := os.ReadFile(summary)
+	if err != nil || !strings.Contains(string(body), "| Verify the published release inputs | FAIL |") {
+		t.Fatalf("summary = %q, %v", body, err)
 	}
 }

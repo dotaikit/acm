@@ -28,7 +28,7 @@ func TestCLIProcessHelper(t *testing.T) {
 
 func cliCommand(ctx context.Context, home string, args ...string) *exec.Cmd {
 	cmd := exec.CommandContext(ctx, os.Args[0], append([]string{"-test.run=^TestCLIProcessHelper$", "--"}, args...)...)
-	cmd.Env = []string{"HOME=" + home, "PATH=/usr/bin:/bin", "TERM=dumb", "LANG=C.UTF-8"}
+	cmd.Env = []string{"HOME=" + home, "ACM_CLI_TEST_HOME=" + home, "PATH=/usr/bin:/bin", "TERM=dumb", "LANG=C.UTF-8"}
 	return cmd
 }
 

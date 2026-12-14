@@ -4,6 +4,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -49,6 +50,9 @@ func TestNpmCodexGlobalUpgradeOnlyMatchesCodexUpgrade(t *testing.T) {
 }
 
 func TestCodexNpmWrapperForwardsOtherCommands(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("executes a POSIX shell wrapper and shell commands")
+	}
 	home := t.TempDir()
 	if err := writeNpmWrapper(home); err != nil {
 		t.Fatal(err)

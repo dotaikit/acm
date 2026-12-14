@@ -7,6 +7,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -1317,9 +1318,7 @@ func TestStackAdoptsLegacyActiveRecord(t *testing.T) {
 		if err := os.MkdirAll(filepath.Dir(link), 0o700); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.Symlink("1.0.0", link); err != nil {
-			t.Fatal(err)
-		}
+		makeTestSymlink(t, "1.0.0", link)
 		if overview, err := overviewText(home); err != nil {
 			t.Fatalf("overview = %v", err)
 		} else if !strings.Contains(overview, "gone") {
@@ -1383,9 +1382,7 @@ func TestOverviewIsolatesOneClient(t *testing.T) {
 		if err := os.MkdirAll(filepath.Dir(link), 0o700); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.Symlink("1.0.0", link); err != nil {
-			t.Fatal(err)
-		}
+		makeTestSymlink(t, "1.0.0", link)
 	}
 	mustWrite(t, filepath.Join(home, ".acm", "configs", "claude", "relay", "settings.json"), "{\"model\":\"opus\"}\n")
 	mustWrite(t, filepath.Join(home, ".claude", "settings.json"), "{\"model\":\"opus\"}\n")
@@ -2194,9 +2191,7 @@ func markTestClient(t *testing.T, home, id string) {
 	if err := os.MkdirAll(filepath.Dir(link), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink("1.0.0", link); err != nil {
-		t.Fatal(err)
-	}
+	makeTestSymlink(t, "1.0.0", link)
 }
 
 func TestRenameLeavesStoredSuccess(t *testing.T) {
@@ -2560,9 +2555,7 @@ func TestBrokenJournalNamesWayOut(t *testing.T) {
 	if err := os.MkdirAll(filepath.Dir(link), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink("1.0.0", link); err != nil {
-		t.Fatal(err)
-	}
+	makeTestSymlink(t, "1.0.0", link)
 	if _, err := SwitchAdd(home, "codex", "base", "", ""); err != nil {
 		t.Fatal(err)
 	}
@@ -2647,6 +2640,9 @@ func TestRemovalRecoveryMarksDetached(t *testing.T) {
 }
 
 func TestSwitchRepairsCredentialFileMode(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("checks POSIX credential mode bits")
+	}
 	home := t.TempDir()
 	live := filepath.Join(home, ".codex")
 	toml := filepath.Join(live, "config.toml")

@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -129,6 +130,9 @@ func TestRunUpgradeRequiresConfirmation(t *testing.T) {
 }
 
 func TestRunUpgradeYesInstallsUpdate(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("self-upgrade runs a POSIX shell executable and replaces the live binary")
+	}
 	var stdout, stderr bytes.Buffer
 	server := newCLIUpgradeServer(t, "0.2.0", []byte(fixtureNewExecutable))
 	defer server.Close()

@@ -1,19 +1,18 @@
 package cli
 
 import (
+	"errors"
 	"fmt"
 	"os"
-	"os/user"
-	"path/filepath"
+	"runtime"
+	"syscall"
 	"testing"
 )
 
-// TestMain points HOME at a temporary directory when it is the account's
-// real home, so no test reads the host's ~/.acm. Helper subprocesses get a
-// temporary HOME from their test and keep it.
+// TestMain isolates the default home used by Run and its tests.
 func TestMain(m *testing.M) {
-	account, err := user.Current()
-	if err != nil || filepath.Clean(os.Getenv("HOME")) != filepath.Clean(account.HomeDir) {
+	if os.Getenv("ACM_CLI_TEST_HOME") != "" {
+		// A re-executed test can supply its own temporary home.
 		os.Exit(m.Run())
 	}
 	home, err := os.MkdirTemp("", "acm-cli-test-home-")
@@ -21,8 +20,26 @@ func TestMain(m *testing.M) {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
-	os.Setenv("HOME", home)
+	for _, name := range []string{"HOME", "USERPROFILE", "ACM_CLI_TEST_HOME"} {
+		if err := os.Setenv(name, home); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			_ = os.RemoveAll(home)
+			os.Exit(1)
+		}
+	}
 	code := m.Run()
 	os.RemoveAll(home)
 	os.Exit(code)
+}
+
+func makeTestSymlink(t *testing.T, target, path string) {
+	t.Helper()
+	err := os.Symlink(target, path)
+	const privilegeNotHeld = syscall.Errno(1314) // ERROR_PRIVILEGE_NOT_HELD
+	if runtime.GOOS == "windows" && errors.Is(err, privilegeNotHeld) {
+		t.Skip("creating a symbolic link requires Windows Developer Mode or symlink privileges")
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
 }

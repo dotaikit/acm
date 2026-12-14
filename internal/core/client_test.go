@@ -3,6 +3,7 @@ package core
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -10,6 +11,9 @@ import (
 func fixtureVersionProbe(_, _, _ string) error { return nil }
 
 func TestManagedClientInstallStaysInsideAcmPrefix(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("managed client installation requires Unix launch shims")
+	}
 	home := t.TempDir()
 	system := filepath.Join(home, "system", "codex")
 	mustWrite(t, system, "system\n")
@@ -70,6 +74,9 @@ func TestManagedLaunchDisablesClientSelfUpdate(t *testing.T) {
 }
 
 func TestManagedClientUpdateKeepsOldVersionAndRespectsPin(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("managed client updates require Unix launch shims and selectors")
+	}
 	home := t.TempDir()
 	runtime := ClientRuntime{
 		Probe: fixtureVersionProbe,
@@ -199,9 +206,7 @@ func TestLinkNPMBinRejectsSymlinkedBinBeforeWriting(t *testing.T) {
 		}
 	}
 	mustWrite(t, filepath.Join(nested, "codex"), "fixture")
-	if err := os.Symlink(sibling, filepath.Join(dest, "bin")); err != nil {
-		t.Fatal(err)
-	}
+	makeTestSymlink(t, sibling, filepath.Join(dest, "bin"))
 	if err := linkNPMBin(dest, "codex"); err == nil {
 		t.Fatal("link through symlinked bin succeeded")
 	}
@@ -214,6 +219,9 @@ func TestLinkNPMBinRejectsSymlinkedBinBeforeWriting(t *testing.T) {
 }
 
 func TestLinkNPMBinUsesNodeModulesBin(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("checks the symlinks made for Unix npm launchers")
+	}
 	dest := t.TempDir()
 	nested := filepath.Join(dest, "node_modules", ".bin")
 	if err := os.MkdirAll(nested, 0o755); err != nil {

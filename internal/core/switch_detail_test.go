@@ -221,9 +221,7 @@ func TestInvalidJSONNamesTheFile(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(home, ".acm", "clients", "claude", "9"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink("9", filepath.Join(home, ".acm", "clients", "claude", "current")); err != nil {
-		t.Fatal(err)
-	}
+	makeTestSymlink(t, "9", filepath.Join(home, ".acm", "clients", "claude", "current"))
 	live := filepath.Join(home, ".claude", "settings.json")
 	mustWrite(t, live, "{\"model\":\"opus\",\"theme\":\"dark\"}\n")
 	mustWrite(t, filepath.Join(home, ".acm", "configs", "claude", "work", "settings.json"), "{\"model\":\"opus\"}\n")

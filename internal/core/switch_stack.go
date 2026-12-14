@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"time"
@@ -819,7 +820,11 @@ func linkedCredentialWarnings(spec switchClientSpec, liveDir string) string {
 			continue
 		}
 		target, err := os.Stat(path)
-		if err != nil || !target.Mode().IsRegular() || target.Mode().Perm() != 0o600 {
+		if runtime.GOOS == "windows" {
+			if err != nil || !target.Mode().IsRegular() {
+				fmt.Fprintf(&warnings, "\nWarning: linked credential file %q needs a regular target.", path)
+			}
+		} else if err != nil || !target.Mode().IsRegular() || target.Mode().Perm() != 0o600 {
 			fmt.Fprintf(&warnings, "\nWarning: linked credential file %q needs a regular target with mode 0600.", path)
 		}
 	}

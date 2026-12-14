@@ -16,13 +16,71 @@ if ($RunInstaller) {
 $WindowsPowerShell = Join-Path $PSHOME "powershell.exe"
 $Work = Join-Path $env:RUNNER_TEMP ("acm-native-" + [guid]::NewGuid().ToString("N"))
 $Summary = $env:GITHUB_STEP_SUMMARY
-[void][IO.Directory]::CreateDirectory($Work)
-[IO.File]::AppendAllText($Summary, "### Windows native drills`n`n| Check | Result |`n| --- | --- |`n")
-$Active = ""
+$Active = "Initialize the Windows drills"
 $Log = Join-Path $Work "command.log"
+$FailureLogs = @()
+$RedactPaths = @($Work, $env:GITHUB_WORKSPACE, $env:RUNNER_TEMP, $env:USERPROFILE,
+    $env:LOCALAPPDATA, $env:APPDATA, $env:HOME, $env:TEMP, $env:TMP, $env:RUNNER_TOOL_CACHE, $env:GOCACHE, $env:GOROOT)
+$RedactNames = @($env:USERNAME, $env:RUNNER_NAME)
+$SecretValues = @(Get-ChildItem Env: | Where-Object {
+    $_.Value -and $_.Name -match 'TOKEN|PASSWORD|PASSPHRASE|SECRET|CREDENTIAL|API[_-]?KEY|ACCESS[_-]?KEY|PRIVATE[_-]?KEY|AUTHORIZATION|COOKIE'
+} | Sort-Object { $_.Value.Length } -Descending | ForEach-Object { $_.Value })
+
+function Protect-LogLine([string]$Line) {
+    $Line = $Line -replace '\x1b\[[0-?]*[ -/]*[@-~]', '' -replace '[\x00-\x08\x0a-\x1f\x7f]', ' '
+    foreach ($Value in $SecretValues) {
+        $Line = $Line.Replace($Value, '[redacted]')
+    }
+    $Line = $Line -replace '(?i)\b(?:https?|file)://[^\s]+', '[URL]'
+    foreach ($Path in $RedactPaths) {
+        if ($Path) {
+            foreach ($Spelling in @($Path, $Path.Replace('\', '/'), $Path.Replace('\', '\\'))) {
+                $Line = $Line -ireplace [regex]::Escape($Spelling), '[runner]'
+            }
+        }
+    }
+    foreach ($Name in $RedactNames) {
+        if ($Name) { $Line = $Line -ireplace [regex]::Escape($Name), '[runner]' }
+    }
+    $Line = $Line -replace '(?i)[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}', '[email]'
+    if ($Line -match '(?i)(token|password|passphrase|secret|credential|api[_-]?key|access[_-]?key|private[_-]?key|authorization|cookie)["'']?\s*[:=]|\b(bearer|basic)\s+\S+|-----.*PRIVATE KEY-----|\b(gh[pousr]_|github_pat_|sk-|xox[baprs]-|AIza|eyJ)[A-Za-z0-9_.-]+') {
+        return '[credential data redacted]'
+    }
+    if ($Line.Length -gt 1000) { return $Line.Substring(0, 1000) + " ..." }
+    return $Line
+}
+
+function Write-FailureExcerpt {
+    $Count = 0
+    $PrivateKey = $false
+    foreach ($Path in $script:FailureLogs) {
+        if (-not [IO.File]::Exists($Path)) { continue }
+        $GoOutput = [IO.Path]::GetFileName($Path) -eq "go-test.out"
+        $Failure = -not $GoOutput
+        foreach ($Line in [IO.File]::ReadLines($Path)) {
+            if ($GoOutput) {
+                if ($Line -match '^\s*(?:--- FAIL:|FAIL(?:\s|$)|panic:|fatal error:|# |go: )') { $Failure = $true }
+                elseif ($Line -match '^(?:ok|\?|PASS)(?:\s|$)') { $Failure = $false }
+            }
+            if ($Line -match '-----BEGIN .*PRIVATE KEY-----') { $PrivateKey = $true }
+            if ($PrivateKey) {
+                if ($Line -match '-----END .*PRIVATE KEY-----') { $PrivateKey = $false }
+                continue
+            }
+            if (-not $Failure -or -not $Line.Trim()) { continue }
+            if ($Count -eq 200) {
+                [Console]::Error.WriteLine("  | Further command output omitted")
+                return
+            }
+            [Console]::Error.WriteLine("  | " + (Protect-LogLine $Line))
+            $Count++
+        }
+    }
+}
 
 function Start-Drill([string]$Name) {
     $script:Active = $Name
+    $script:FailureLogs = @()
     Write-Host "RUN  $Name"
 }
 
@@ -76,8 +134,7 @@ function Assert-PrivateInstallDirectory([string]$Path) {
 }
 
 function Assert-Version([string]$Binary, [string]$Expected) {
-    & $Native version-is $Binary $Expected *> $Log
-    if ($LASTEXITCODE -ne 0) {
+    if ((Invoke-Captured $Native "version-is `"$Binary`" $Expected" "version") -ne 0) {
         throw "Expected acm version $Expected"
     }
 }
@@ -87,8 +144,13 @@ function Invoke-PublishedInstaller {
 }
 
 function Invoke-Captured([string]$Binary, [string]$Arguments, [string]$Name) {
+    $OutputLog = Join-Path $Work "$Name.out"
+    $ErrorLog = Join-Path $Work "$Name.err"
+    [IO.File]::Delete($OutputLog)
+    [IO.File]::Delete($ErrorLog)
+    $script:FailureLogs = @($OutputLog, $ErrorLog)
     $Process = Start-Process $Binary -ArgumentList $Arguments -Wait -PassThru -NoNewWindow `
-        -RedirectStandardOutput (Join-Path $Work "$Name.out") -RedirectStandardError (Join-Path $Work "$Name.err")
+        -RedirectStandardOutput $OutputLog -RedirectStandardError $ErrorLog
     return $Process.ExitCode
 }
 
@@ -105,6 +167,8 @@ function Assert-ScoopVersion([string]$Expected) {
 }
 
 try {
+    [void][IO.Directory]::CreateDirectory($Work)
+    [IO.File]::AppendAllText($Summary, "### Windows native drills`n`n| Check | Result |`n| --- | --- |`n")
     Start-Drill "Isolate the profile and run Go tests"
     if ($PSVersionTable.PSEdition -ne "Desktop" -or $PSVersionTable.PSVersion.ToString() -notlike "5.1.*") {
         throw "The drills require Windows PowerShell 5.1"
@@ -121,23 +185,23 @@ try {
         Set-PrivateDirectory $Folder
     }
     Remove-Item Env:GH_TOKEN, Env:GITHUB_TOKEN, Env:ACM_CHANNEL -ErrorAction SilentlyContinue
-    go test ./... *> $Log
-    if ($LASTEXITCODE -ne 0) { throw "go test ./... failed" }
+    $Go = (Get-Command go -CommandType Application | Select-Object -First 1).Source
+    if ((Invoke-Captured $Go "test ./..." "go-test") -ne 0) { throw "go test ./... failed" }
     Complete-Drill
 
     Start-Drill "Run the existing Windows operations walkthrough"
-    & $WindowsPowerShell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File deploy/testdata/operations/windows-walk.ps1 *> $Log
-    if ($LASTEXITCODE -ne 0) { throw "windows-walk.ps1 failed" }
+    if ((Invoke-Captured $WindowsPowerShell "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File deploy/testdata/operations/windows-walk.ps1" "windows-walk") -ne 0) {
+        throw "windows-walk.ps1 failed"
+    }
     Complete-Drill
 
     Start-Drill "Verify the published release inputs"
     $Native = Join-Path $Work "native.exe"
-    go build -o $Native ./deploy/testdata/native *> $Log
-    if ($LASTEXITCODE -ne 0) { throw "Could not build the drill helper" }
-    & $Native prepare $Work
-    if ($LASTEXITCODE -ne 0) { throw "Release preparation failed" }
-    & $Native readme $Work *> $Log
-    if ($LASTEXITCODE -ne 0) { throw "Could not extract the README blocks" }
+    if ((Invoke-Captured $Go "build -o `"$Native`" ./deploy/testdata/native" "go-build") -ne 0) {
+        throw "Could not build the drill helper"
+    }
+    if ((Invoke-Captured $Native "prepare `"$Work`"" "prepare") -ne 0) { throw "Release preparation failed" }
+    if ((Invoke-Captured $Native "readme `"$Work`"" "readme") -ne 0) { throw "Could not extract the README blocks" }
     $Version = $env:ACM_NATIVE_TAG.Substring(1)
     $Older = [IO.File]::ReadAllText((Join-Path $Work "older-tag"))
     $env:ACM_REPO = $env:GITHUB_REPOSITORY
@@ -192,18 +256,21 @@ try {
     Complete-Drill
 
     Start-Drill "Run the README Windows manual ZIP install and owner checks"
-    . (Join-Path $Work "probe.ps1")
+    $FailureLogs = @($Log)
+    . (Join-Path $Work "probe.ps1") *> $Log
     $env:ACM_INSTALL_DIR = Join-Path $env:USERPROFILE "manual"
     Set-PrivateDirectory $env:ACM_INSTALL_DIR
     Assert-PrivateInstallDirectory $env:ACM_INSTALL_DIR
     $Manual = Join-Path $env:ACM_INSTALL_DIR "acm.exe"
     $FixtureFlags = "-X acm/internal/core.Version=0.0.0 -X acm/internal/core.Commit=1111111111111111111111111111111111111111 -X acm/internal/core.BuildDate=2023-11-14T22:13:20Z"
-    go build -ldflags=$FixtureFlags -o $Manual ./cmd/acm *> $Log
-    if ($LASTEXITCODE -ne 0) { throw "Could not build the local rollback executable" }
+    if ((Invoke-Captured $Go "build -ldflags=`"$FixtureFlags`" -o `"$Manual`" ./cmd/acm" "go-build-fixture") -ne 0) {
+        throw "Could not build the local rollback executable"
+    }
     Assert-AcmPrivateExecutable $Manual
     Assert-Version $Manual "0.0.0"
     $FixtureHash = (Get-FileHash -LiteralPath $Manual).Hash
     Push-Location $env:ACM_NATIVE_RELEASE
+    $FailureLogs = @($Log)
     try {
         & (Join-Path $Work "manual.ps1") *> $Log
     } finally { Pop-Location }
@@ -222,6 +289,7 @@ try {
     $WritableAcl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($Users, "WriteData", "Allow"))
     Set-Acl -LiteralPath $Old -AclObject $WritableAcl
     $Refused = $false
+    $FailureLogs = @($Log)
     try {
         & (Join-Path $Work "rollback.ps1") *> $Log
     } catch {
@@ -276,12 +344,18 @@ try {
         Complete-Drill "SKIP (no eligible earlier signed release)"
     }
 } catch {
-    $Detail = $_.Exception.Message -replace '(?i)https?://[^\s]+', '[URL]'
-    foreach ($Path in @($Work, $env:GITHUB_WORKSPACE, $env:RUNNER_TEMP, $env:USERNAME)) {
-        if ($Path) { $Detail = $Detail -ireplace [regex]::Escape($Path), '[runner]' }
-    }
+    $Detail = Protect-LogLine $_.Exception.Message
     [Console]::Error.WriteLine("FAIL ${Active}: $Detail")
-    [IO.File]::AppendAllText($Summary, "| $Active | FAIL |`n")
+    try {
+        Write-FailureExcerpt
+    } catch {
+        [Console]::Error.WriteLine("  | Could not read the command log")
+    }
+    try {
+        [IO.File]::AppendAllText($Summary, "| $Active | FAIL |`n")
+    } catch {
+        [Console]::Error.WriteLine("  | Could not write the drill summary")
+    }
     exit 1
 }
 exit 0

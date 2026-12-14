@@ -588,7 +588,9 @@ func clientCredentialFile(path string) bool {
 }
 
 func clientFileNeedsModeRepair(path string) bool {
-	if !clientCredentialFile(path) {
+	// Windows reports synthetic POSIX mode bits. Its actual access rules
+	// come from the file's ACL.
+	if runtime.GOOS == "windows" || !clientCredentialFile(path) {
 		return false
 	}
 	info, err := os.Lstat(path)

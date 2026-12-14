@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -77,12 +78,8 @@ func TestSwitchCodexCopiesFilesAndWritesMode(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(home, ".codex"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(target, filepath.Join(home, ".codex", "auth.json")); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Symlink(target, filepath.Join(home, ".codex", "config.toml")); err != nil {
-		t.Fatal(err)
-	}
+	makeTestSymlink(t, target, filepath.Join(home, ".codex", "auth.json"))
+	makeTestSymlink(t, target, filepath.Join(home, ".codex", "config.toml"))
 
 	var stdout, stderr bytes.Buffer
 	code := RunWithOptions([]string{"config", "use", "codex", "apikey"}, &stdout, &stderr, Options{Home: home})
@@ -175,7 +172,7 @@ func TestSwitchClaudeBackupSymlinkAndInvalidJSON(t *testing.T) {
 		t.Fatal("backup field mismatch")
 	}
 	info, err := os.Stat(backups[0])
-	if err != nil || info.Mode().Perm() != 0o600 {
+	if err != nil || (runtime.GOOS != "windows" && info.Mode().Perm() != 0o600) {
 		t.Fatalf("backup perm = %v %v", info, err)
 	}
 	assertJSONFile(t, filepath.Join(home, ".claude", "settings.json"), "{\"env\":{\"ANTHROPIC_BASE_URL\":\"https://relay.example\",\"BASH_DEFAULT_TIMEOUT_MS\":\"1\"},\"permissions\":{\"allow\":[\"Bash(dotai:*)\"]}}")
@@ -195,13 +192,11 @@ func TestSwitchClaudeBackupSymlinkAndInvalidJSON(t *testing.T) {
 		t.Fatal(err)
 	}
 	mustWriteFile(t, filepath.Join(home, ".claude", "settings.relay.json"), "{\"env\":{\"ANTHROPIC_BASE_URL\":\"https://relay.example\"}}\n", 0o600)
-	if err := os.Symlink(filepath.Join(home, ".claude", "settings.relay.json"), live); err != nil {
-		t.Fatal(err)
-	}
+	makeTestSymlink(t, filepath.Join(home, ".claude", "settings.relay.json"), live)
 	stdout.Reset()
 	stderr.Reset()
 	code = RunWithOptions([]string{"config", "use", "claude", "claude"}, &stdout, &stderr, Options{Home: home})
-	if code != 1 || !strings.HasSuffix(stderr.String(), "/.claude/settings.json is a symlink or not a regular file. Nothing was changed. Check what it is, replace it with a regular file, then retry.\n") {
+	if code != 1 || !strings.HasSuffix(stderr.String(), live+" is a symlink or not a regular file. Nothing was changed. Check what it is, replace it with a regular file, then retry.\n") {
 		t.Fatalf("symlink exit = %d, stderr = %q, stdout = %q", code, stderr.String(), stdout.String())
 	}
 	link, err := os.Readlink(live)
@@ -942,9 +937,7 @@ func markInstalled(t *testing.T, home string, ids ...string) {
 			t.Fatal(err)
 		}
 		_ = os.Remove(link)
-		if err := os.Symlink("1.0.0", link); err != nil {
-			t.Fatal(err)
-		}
+		makeTestSymlink(t, "1.0.0", link)
 	}
 }
 

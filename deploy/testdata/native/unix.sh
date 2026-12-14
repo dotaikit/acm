@@ -2,21 +2,88 @@
 set -euo pipefail
 umask 077
 
-work=$(mktemp -d "${RUNNER_TEMP:?}/acm-native.XXXXXXXX")
+if ! work=$(mktemp -d "${RUNNER_TEMP:?}/acm-native.XXXXXXXX" 2>/dev/null); then
+  printf 'FAIL Could not create the private drill directory\n' >&2
+  exit 1
+fi
 summary=${GITHUB_STEP_SUMMARY:?}
+log="$work/command.log"
 active=
-printf '### macOS native drills\n\n| Check | Result |\n| --- | --- |\n' >> "$summary"
-trap 'status=$?; if [ "$status" -ne 0 ] && [ -n "$active" ]; then
-  printf "FAIL %s\n" "$active" >&2
-  printf "| %s | FAIL |\n" "$active" >> "$summary"
-fi' EXIT
+export ACM_DRILL_ORIGINAL_HOME="${HOME:-}" ACM_DRILL_ORIGINAL_TMPDIR="${TMPDIR:-}"
+gh_token=${GH_TOKEN:-} github_token=${GITHUB_TOKEN:-}
+# Keep the job streams available while capturing every command in a drill.
+exec 3>&1 4>&2
+if ! printf '### macOS native drills\n\n| Check | Result |\n| --- | --- |\n' 2>/dev/null >> "$summary"; then
+  printf 'FAIL Could not write the drill summary\n' >&2
+  exit 1
+fi
+
+failure_excerpt() {
+  ACM_DRILL_WORK="$work" GH_TOKEN="$gh_token" GITHUB_TOKEN="$github_token" LC_ALL=C awk '
+    function redact(line, value, label,    rest, result, at) {
+      if (value == "") return line
+      rest = line
+      while ((at = index(rest, value)) != 0) {
+        result = result substr(rest, 1, at - 1) label
+        rest = substr(rest, at + length(value))
+      }
+      return result rest
+    }
+    BEGIN {
+      count = split("ACM_DRILL_WORK GITHUB_WORKSPACE RUNNER_TEMP ACM_DRILL_ORIGINAL_HOME ACM_DRILL_ORIGINAL_TMPDIR HOME TMPDIR RUNNER_TOOL_CACHE GOROOT GOCACHE USER LOGNAME RUNNER_NAME", names)
+      for (name in ENVIRON)
+        if (toupper(name) ~ /TOKEN|PASSWORD|PASSPHRASE|SECRET|CREDENTIAL|API[_-]?KEY|ACCESS[_-]?KEY|PRIVATE[_-]?KEY|AUTHORIZATION|COOKIE/)
+          secrets[name] = ENVIRON[name]
+    }
+    /-----BEGIN .*PRIVATE KEY-----/ { private_key = 1 }
+    private_key {
+      if (/-----END .*PRIVATE KEY-----/) private_key = 0
+      next
+    }
+    /[^[:space:]]/ {
+      if (printed == 200) {
+        print "  | Further command output omitted"
+        exit
+      }
+      line = $0
+      gsub(/\033\[[0-?]*[ -\/]*[@-~]/, "", line)
+      gsub(/[[:cntrl:]]/, " ", line)
+      for (name in secrets) line = redact(line, secrets[name], "[redacted]")
+      gsub(/([Hh][Tt][Tt][Pp][Ss]?|[Ff][Ii][Ll][Ee]):\/\/[^[:space:]]+/, "[URL]", line)
+      for (i = 1; i <= count; i++) {
+        path = ENVIRON[names[i]]
+        if (path ~ /^\/var\//) line = redact(line, "/private" path, "[runner]")
+        line = redact(line, path, "[runner]")
+      }
+      gsub(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z][A-Za-z]+/, "[email]", line)
+      if (tolower(line) ~ /(token|password|passphrase|secret|credential|api[_-]?key|access[_-]?key|private[_-]?key|authorization|cookie)["\047]?[[:space:]]*[:=]|(^|[^[:alnum:]_])(bearer|basic)[[:space:]]+[^[:space:]]|(^|[^[:alnum:]_])(gh[pousr]_|github_pat_|sk-|xox[baprs]-|aiza|eyj)[a-z0-9_.-]+/)
+        line = "[credential data redacted]"
+      if (length(line) > 1000) line = substr(line, 1, 1000) " ..."
+      print "  | " line
+      printed++
+    }
+  ' "$log"
+}
+
+finish() {
+  local status=$?
+  if [ "$status" -ne 0 ] && [ -n "$active" ]; then
+    printf 'FAIL %s\n' "$active" >&4
+    failure_excerpt >&4 2>/dev/null || printf '  | Could not read the command log\n' >&4
+    printf '| %s | FAIL |\n' "$active" 2>/dev/null >> "$summary" ||
+      printf '  | Could not write the drill summary\n' >&4
+  fi
+}
+trap finish EXIT
 
 start() {
   active=$1
-  printf 'RUN  %s\n' "$active"
+  printf 'RUN  %s\n' "$active" >&3
+  exec > "$log" 2>&1
 }
 
 pass() {
+  exec >&3 2>&4
   printf 'PASS %s\n' "$active"
   printf '| %s | %s |\n' "$active" "${1:-PASS}" >> "$summary"
   active=
@@ -30,7 +97,7 @@ fail() {
 quiet() {
   local label=$1
   shift
-  "$@" > "$work/command.log" 2>&1 || fail "$label failed"
+  "$@" || fail "$label failed"
 }
 
 version_is() {
@@ -63,9 +130,9 @@ ACM_NATIVE_REAL_CURL=$(command -v curl)
 mkdir "$work/tamper"
 cp "$work/native" "$work/tamper/curl"
 status=0
-PATH="$work/tamper:$PATH" sh "$ACM_NATIVE_RELEASE/install.sh" > "$work/tamper.log" 2>&1 || status=$?
+PATH="$work/tamper:$PATH" sh "$ACM_NATIVE_RELEASE/install.sh" || status=$?
 [ "$status" -eq 1 ] && [ -f "$ACM_NATIVE_RELEASE/tamper-served" ] &&
-  grep -Fq 'release signature verification failed' "$work/tamper.log" ||
+  grep -Fq 'release signature verification failed' "$log" ||
   fail 'The installer did not reject the supplied manifest at signature verification'
 cmp -s "$work/before" "$live" || fail 'The live binary changed'
 version_is "$live" "$version"
@@ -122,7 +189,7 @@ if [ -n "$older" ]; then
   sed 's/^class Acm < Formula$/class AcmRollback < Formula/' "$work/older/acm.rb" > "$rollback_path"
   rollback_note="PASS ($older)"
 else
-  printf 'No earlier signed release is eligible. Using the local 0.0.0 fixture for the link swap.\n'
+  printf 'No earlier signed release is eligible. Using the local 0.0.0 fixture for the link swap.\n' >&3
   rollback_version=0.0.0
   quiet 'Archive the local fixture' tar -C "$work/retained" -czf "$work/rollback.tar.gz" acm
   digest=$(shasum -a 256 "$work/rollback.tar.gz")

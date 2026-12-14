@@ -79,7 +79,7 @@ func TestCompletionCandidates(t *testing.T) {
 		{"other client", []string{"config", "show", "gemini", "g"}, []string{"gemini-work"}, false},
 		{"quoted name", []string{"config", "use", "codex", "work "}, []string{"work space"}, false},
 		{"unicode name", []string{"config", "show", "codex", "ré"}, []string{"résumé"}, false},
-		{"special name", []string{"config", "edit", "codex", "relay'"}, []string{"relay'$;&[*]"}, false},
+		{"special name", []string{"config", "edit", "codex", "relay'"}, []string{"relay'$;&[x]"}, false},
 		{"versions", []string{"client", "pin", "codex", ""}, []string{"1.2.3", "2.0.0-rc.1"}, false},
 		{"field add", []string{"config", "field", "add", "claude", ""}, []string{"settings.json"}, false},
 		{"tracked files", []string{"config", "field", "remove", "claude", ""}, []string{"settings.json"}, false},
@@ -99,7 +99,7 @@ func TestCompletionCandidates(t *testing.T) {
 	}
 	for _, verb := range []string{"use", "show", "edit", "rename", "remove", "import"} {
 		got, _ := completionNames(t, options, "config", verb, "codex", "")
-		if !slices.Equal(got, []string{"relay'$;&[*]", "résumé", "work", "work space"}) {
+		if !slices.Equal(got, []string{"relay'$;&[x]", "résumé", "work", "work space"}) {
 			t.Errorf("config %s candidates: %q", verb, got)
 		}
 	}
@@ -165,7 +165,7 @@ func TestCompletionHelpAndUsage(t *testing.T) {
 func completionFixture(t *testing.T) string {
 	t.Helper()
 	home := t.TempDir()
-	for _, name := range []string{"relay'$;&[*]", "résumé", "work", "work space", ".hidden"} {
+	for _, name := range []string{"relay'$;&[x]", "résumé", "work", "work space", ".hidden"} {
 		mustWriteFile(t, filepath.Join(home, ".acm", "configs", "codex", name, "meta.json"), `{"description":"fixture only"}`, 0o600)
 	}
 	mustWriteFile(t, filepath.Join(home, ".acm", "configs", "gemini", "gemini-work", "meta.json"), "{}", 0o600)

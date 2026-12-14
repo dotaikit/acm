@@ -5,8 +5,10 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestClaudeSwitchRewritesConflictingPatchFromSettings(t *testing.T) {
@@ -85,14 +87,21 @@ func TestAccountReadErrorsFailWithoutActiveRecord(t *testing.T) {
 		t.Fatal("cleanup failed")
 	}
 
-	mustWrite(t, live, "{\"env\":{\"ANTHROPIC_AUTH_TOKEN\":\"old-token\"}}\n")
-	if err := os.Chmod(live, 0); err != nil {
-		t.Fatal("setup failed")
-	}
-	assertAccountReadFailure(t, home, "relay")
-	if err := os.Chmod(live, 0o600); err != nil {
-		t.Fatal("cleanup failed")
-	}
+	t.Run("unreadable POSIX mode", func(t *testing.T) {
+		if runtime.GOOS == "windows" {
+			t.Skip("chmod does not revoke read access on Windows")
+		}
+		mustWrite(t, live, "{\"env\":{\"ANTHROPIC_AUTH_TOKEN\":\"old-token\"}}\n")
+		if err := os.Chmod(live, 0); err != nil {
+			t.Fatal("setup failed")
+		}
+		t.Cleanup(func() {
+			if err := os.Chmod(live, 0o600); err != nil {
+				t.Error(err)
+			}
+		})
+		assertAccountReadFailure(t, home, "relay")
+	})
 
 	mustWrite(t, live, "{\n")
 	assertAccountReadFailure(t, home, "relay")
@@ -233,6 +242,10 @@ func TestIdenticalSwitchPreservesFileIdentity(t *testing.T) {
 	home := t.TempDir()
 	path := filepath.Join(home, ".gemini", ".env")
 	mustWrite(t, path, "GEMINI_API_KEY=work\r\nKEEP=local")
+	stamp := time.Unix(1_700_000_000, 0)
+	if err := os.Chtimes(path, stamp, stamp); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := SwitchAdd(home, "gemini", "work", "", ""); err != nil {
 		t.Fatal(err)
 	}
