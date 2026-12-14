@@ -36,6 +36,10 @@ for target in "${targets[@]}"; do
     -o "${out_dir}/${binary}" \
     ./cmd/acm
 
+  if [[ "${goos}" == "darwin" ]]; then
+    go run ./deploy/check-macho-uuid "${out_dir}/${binary}"
+  fi
+
   cp README.md "${out_dir}/README.md"
 
   if [[ "${goos}" == "windows" ]]; then

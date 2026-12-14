@@ -4,6 +4,10 @@ Last updated 2026-12-13 (round 25 operations). Confirmed on 2026-12-06: the targ
 
 The product as a whole is L2: all seven dimensions are L2. Reliability rose in round 15, when a restart drill on the author's macOS machine met the restart check (the author accepted a macOS restart as that evidence; a Linux restart is not measured). Round 13 and round 15 evidence comes from the published `0.1.0-pre.5` and `0.1.0-pre.6` installed on the author's machines on 2026-12-10; operations keeps its dated 2026-12-09 uninstall and rollback drill. No client was started, and evidence records hold no config bodies, names, endpoints, or keys. Round 17 rechecked the levels on the published `0.1.0-pre.7`. The fourth expert review agreed that every dimension stays L2 and found the defects listed under Round 17 open gaps, which block a commercial release. Rounds 18 and 19 fixed them and a macOS launch hang, and round 20 rechecked the levels on the published `0.1.0-pre.9`. The fifth expert review agreed that every dimension stays L2 and found the defects listed under Round 20 open gaps, which block the first formal release. Round 21 fixed them and set the CLI output standard, and round 22 rechecked the levels on the published `0.1.0-pre.11`. The sixth expert review agreed that every dimension stays L2 and found the defects listed under Round 22 open gaps; round 23 fixed them, and the first formal release moves to round 24. Round 24 verified `0.1.0-pre.12` on the author's Mac and fixed its three findings. Round 25 reviewed operations three times; every dimension stays L2, the findings were fixed or deferred as listed under Round 25 open gaps, and the first formal release moves to round 26.
 
+## Current build environment
+
+The release and native drill workflows select Go 1.26 from `go.mod`. `Dockerfile.test` pins the Go 1.26 Bookworm base by digest. The release build checks each macOS executable for `LC_UUID` before creating its archive.
+
 ## Round 22 environment
 
 | Item | Value |
