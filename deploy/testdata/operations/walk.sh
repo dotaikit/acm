@@ -41,15 +41,17 @@ block() {
 }
 
 go build -buildvcs=false -o "$work/release-sign" ./deploy/release-sign
+go build -buildvcs=false -o "$work/native" ./deploy/testdata/native
 signer=$("$work/release-sign" keygen -private "$work/fixture.key" -public "$work/fixture.pub")
 "$work/release-sign" keygen -private "$work/other.key" -public "$work/other.pub" > /dev/null
 write_fixture_installer install.sh "$work/install.sh" "$signer"
 printf '%s\n' "$signer" > "$work/allowed_signers"
 fixture_key=$(cat "$work/fixture.pub")
+build_metadata='-X acm/internal/core.Commit=1111111111111111111111111111111111111111 -X acm/internal/core.BuildDate=2023-11-14T22:13:20Z'
 printf '\n$ build three Linux fixture releases (go build -buildvcs=false -ldflags ... ./cmd/acm)\n'
 for version in 0.1.0 0.2.0 0.3.0-pre.1; do
   mkdir -p "$work/$version"
-  go build -buildvcs=false -ldflags="-X acm/internal/core.Version=$version -X acm/internal/releaseauth.publicKey=$fixture_key" -o "$work/$version/acm" ./cmd/acm
+  go build -buildvcs=false -ldflags="-X acm/internal/core.Version=$version $build_metadata -X acm/internal/releaseauth.publicKey=$fixture_key" -o "$work/$version/acm" ./cmd/acm
   (
     cd "$work/$version"
     archive="acm_${version}_linux_amd64.tar.gz"
@@ -100,7 +102,7 @@ echo '## Unix installer and README bootstrap'
 expect 0 sh "$work/bootstrap.sh"
 expect 0 acm version
 expect 0 acm upgrade channel
-expect 0 bash -euo pipefail -c 'acm version | grep -Fx "acm 0.2.0"'
+expect 0 "$work/native" version-is acm 0.2.0
 printf '%s' unsigned-latest > "$work/mode"
 expect 0 env HOME="$work/no-formal-home" ACM_INSTALL_DIR="$work/unsigned-latest" sh "$work/install.sh"
 expect 0 cmp "$work/unsigned-latest/acm" "$work/0.1.0/acm"
@@ -113,12 +115,12 @@ expect 0 cmp "$HOME/.local/bin/acm" "$work/0.2.0/acm"
 expect 0 test ! -e "$HOME/.acm/update.json"
 : > "$work/mode"
 expect 0 env ACM_CHANNEL=pre sh "$work/bootstrap.sh"
-expect 0 acm version
+expect 0 "$work/native" version-is acm 0.3.0-pre.1
 expect 0 acm upgrade channel
 expect 0 check_file '{"channel":"pre"}' "$HOME/.acm/update.json"
 expect 0 stat -c '%a %n' "$HOME/.acm/update.json"
 expect 0 env ACM_VERSION=0.1.0 sh "$work/bootstrap.sh"
-expect 0 acm version
+expect 0 "$work/native" version-is acm 0.1.0
 expect 0 acm upgrade channel
 expect 0 cmp "$HOME/.local/bin/acm" "$work/0.1.0/acm"
 expect 0 cmp "$HOME/.local/bin/acm.old" "$work/0.3.0-pre.1/acm"
@@ -181,6 +183,7 @@ cp "$work/allowed_signers" "$work/0.2.0/"
   expect 0 env ACM_INSTALL_DIR="$work/manual-private" sh "$work/manual.sh"
 )
 expect 0 cmp "$work/manual-private/acm" "$work/0.2.0/acm"
+expect 0 "$work/native" version-is "$work/manual-private/acm" 0.2.0
 
 echo '## Upgrades and recovery'
 expect 0 acm upgrade channel stable
@@ -257,7 +260,7 @@ expect 0 timeout 12 env PATH="$work/no-flock" sh "$work/readme-rollback-matching
 expect 0 test ! -e "$HOME/.local/bin/.acm.upgrade.lock.d"
 expect 0 flock -n "$HOME/.local/bin/.acm.upgrade.lock" true
 expect 0 cmp "$HOME/.local/bin/acm.old" "$work/known-good"
-expect 0 acm version
+expect 0 "$work/native" version-is acm 0.2.0
 expect 0 cmp "$HOME/.local/bin/acm" "$HOME/.local/bin/acm.old"
 cat > "$HOME/.local/bin/acm" <<'STUB'
 #!/bin/sh

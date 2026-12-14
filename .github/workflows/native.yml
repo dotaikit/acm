@@ -22,7 +22,8 @@ jobs:
     timeout-minutes: 25
     defaults:
       run:
-        shell: powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "& '{0}'"
+        # The runner gives the generated script a .ps1 extension for powershell.
+        shell: powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "{0}"
     steps:
       - uses: actions/checkout@v4
         with:
@@ -31,10 +32,18 @@ jobs:
         with:
           go-version-file: go.mod
           cache: false
+      - name: Verify Windows drill exit status
+        run: |
+          $ErrorActionPreference = "Stop"
+          $Probe = Join-Path $env:RUNNER_TEMP "acm-native-exit-check.ps1"
+          Set-Content -LiteralPath $Probe -Value 'exit 17'
+          & "$PSHOME\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $Probe
+          if ($LASTEXITCODE -ne 17) { throw "Expected Windows PowerShell to propagate the probe exit code 17, got $LASTEXITCODE" }
+          exit 0
       - name: Run the Windows drills
         run: |
           $ErrorActionPreference = "Stop"
-          ./deploy/testdata/native/windows.ps1
+          & "$PSHOME\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File ./deploy/testdata/native/windows.ps1
           exit $LASTEXITCODE
 
   macos:

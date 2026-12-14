@@ -53,15 +53,15 @@ run() {
   test "$status" = "$expected"
 }
 run 0 sh "$work/brew-install.sh"
-run 0 acm version
+run 0 "$work/native" version-is acm 0.2.0
 run 0 acm upgrade --pre --yes
 cat "$work/probe.sh" "$work/brew-rollback.sh" > "$work/probed-brew-rollback.sh"
 run 0 sh "$work/probed-brew-rollback.sh"
-run 0 acm version
+run 0 "$work/native" version-is acm 0.1.0
 run 0 acm upgrade --pre --yes
 cat "$work/probe.sh" "$work/brew-return.sh" > "$work/probed-brew-return.sh"
 run 0 sh "$work/probed-brew-return.sh"
-run 0 acm version
+run 0 "$work/native" version-is acm 0.2.0
 run 0 brew unlink acm
 
 # Portable model of the PowerShell steps using Linux builds and links.
@@ -71,27 +71,27 @@ mkdir -p "$SCOOP/shims" "$SCOOP/apps/acm/0.1.0" "$SCOOP/apps/acm/0.2.0"
 cp "$work/0.1.0/acm" "$SCOOP/apps/acm/0.1.0/"
 cp "$work/0.2.0/acm" "$SCOOP/apps/acm/0.2.0/"
 run 0 scoop reset acm@0.2.0
-run 0 acm version
+run 0 "$work/native" version-is acm 0.2.0
 run 0 acm upgrade --pre --yes
 run 0 scoop reset acm@0.1.0
-run 0 bash -euo pipefail -c 'acm version | grep -Fx "acm 0.1.0"'
+run 0 "$work/native" version-is acm 0.1.0
 run 0 scoop reset acm@0.2.0
 mv "$SCOOP/apps/acm/0.1.0" "$PKG_ROOT/cleaned"
 run 0 scoop reset acm@0.1.0
-run 0 bash -euo pipefail -c 'acm version | grep -Fx "acm 0.2.0"'
-run 1 bash -euo pipefail -c 'acm version | grep -Fx "acm 0.1.0"'
+run 0 "$work/native" version-is acm 0.2.0
+run 1 "$work/native" version-is acm 0.1.0
 run 0 scoop install acm-rollback.json
 run 0 scoop prefix acm-rollback
 rollback_dir=$(scoop prefix acm-rollback)
-run 0 env PATH="$rollback_dir:$PATH" bash -euo pipefail -c 'acm version | grep -Fx "acm 0.1.0"'
+run 0 env PATH="$rollback_dir:$PATH" "$work/native" version-is acm 0.1.0
 run 0 env PATH="$rollback_dir:$PATH" acm upgrade --pre --yes
-run 0 bash -euo pipefail -c 'acm version | grep -Fx "acm 0.2.0"'
+run 0 "$work/native" version-is acm 0.2.0
 
 echo '## Pinned standalone install with a package-manager binary on PATH'
 standalone="$PKG_ROOT/standalone"
 run 0 env ACM_INSTALL_DIR="$standalone" ACM_VERSION=v0.3.0-pre.1 sh "$work/install.sh" > "$work/shadowed" 2>&1
 cat "$work/shadowed"
 grep -Fq "$SCOOP/shims/acm shadows $standalone/acm" "$work/shadowed"
-run 0 bash -euo pipefail -c 'acm version | grep -Fx "acm 0.2.0"'
-run 0 bash -euo pipefail -c '"$1/acm" version | grep -Fx "acm 0.3.0-pre.1"' bash "$standalone"
-run 0 env PATH="$standalone:$PATH" bash -euo pipefail -c 'acm version | grep -Fx "acm 0.3.0-pre.1"'
+run 0 "$work/native" version-is acm 0.2.0
+run 0 "$work/native" version-is "$standalone/acm" 0.3.0-pre.1
+run 0 env PATH="$standalone:$PATH" "$work/native" version-is acm 0.3.0-pre.1

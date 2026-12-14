@@ -22,6 +22,7 @@ import (
 var (
 	tagPattern  = regexp.MustCompile(`^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-pre\.([1-9][0-9]*))?$`)
 	repoPattern = regexp.MustCompile(`^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$`)
+	buildSuffix = regexp.MustCompile(`^ \(commit [0-9a-fA-F]+, built [0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z\)$`)
 	fences      = regexp.MustCompile("(?ms)^```(sh|powershell)\\r?\\n(.*?)^```[ \\t]*\\r?$")
 	client      = &http.Client{Timeout: 90 * time.Second}
 )
@@ -322,6 +323,25 @@ func fakeCurl(args []string) error {
 	return command.Run()
 }
 
+func versionMatches(output, expected string) bool {
+	if line, ok := strings.CutSuffix(output, "\n"); ok {
+		output = strings.TrimSuffix(line, "\r")
+	}
+	suffix, ok := strings.CutPrefix(output, "acm "+expected)
+	return ok && (suffix == "" || buildSuffix.MatchString(suffix))
+}
+
+func checkVersion(binary, expected string) error {
+	output, err := exec.Command(binary, "version").Output()
+	if err != nil {
+		return fmt.Errorf("acm version failed: %w", err)
+	}
+	if !versionMatches(string(output), expected) {
+		return fmt.Errorf("expected acm version %s", expected)
+	}
+	return nil
+}
+
 func run(args []string) error {
 	switch strings.TrimSuffix(filepath.Base(os.Args[0]), ".exe") {
 	case "gh":
@@ -340,8 +360,10 @@ func run(args []string) error {
 		return prepare(os.Getenv("GITHUB_REPOSITORY"), os.Getenv("ACM_NATIVE_TAG"), args[1])
 	case len(args) == 2 && args[0] == "readme":
 		return renderReadme("README.md", args[1], runtime.GOOS, os.Getenv("ACM_NATIVE_TAG"), runtime.GOARCH)
+	case len(args) == 3 && args[0] == "version-is":
+		return checkVersion(args[1], args[2])
 	}
-	return fmt.Errorf("expected prepare or readme and a work directory")
+	return fmt.Errorf("expected prepare or readme with a work directory, or version-is with a binary and version")
 }
 
 func main() {

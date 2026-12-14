@@ -34,9 +34,7 @@ quiet() {
 }
 
 version_is() {
-  local binary=$1 expected=$2 reported
-  reported=$("$binary" version 2>"$work/version.log") || fail 'acm version failed'
-  [ "$reported" = "acm $expected" ] || fail "Expected acm version $expected"
+  "$work/native" version-is "$1" "$2"
 }
 
 start 'Verify the published release inputs'
@@ -76,7 +74,9 @@ pass
 start 'Run the README Unix binary rollback'
 # Supply a retained build even when the selected tag is the first signed release.
 mkdir "$work/retained"
-quiet 'Build the local rollback executable' go build -ldflags='-X acm/internal/core.Version=0.0.0' -o "$work/retained/acm" ./cmd/acm
+quiet 'Build the local rollback executable' go build \
+  -ldflags='-X acm/internal/core.Version=0.0.0 -X acm/internal/core.Commit=1111111111111111111111111111111111111111 -X acm/internal/core.BuildDate=2023-11-14T22:13:20Z' \
+  -o "$work/retained/acm" ./cmd/acm
 cp -p "$work/retained/acm" "$ACM_INSTALL_DIR/acm.old"
 quiet 'The extracted README rollback' bash -e -c '. "$1/probe.sh"; . "$1/lock.sh"; . "$1/rollback.sh"' _ "$work"
 version_is "$live" 0.0.0

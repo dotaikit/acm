@@ -16,6 +16,33 @@ import (
 	"acm/internal/releaseauth"
 )
 
+func TestVersionMatches(t *testing.T) {
+	const version = "0.1.0-pre.1"
+	const line = "acm " + version
+	const metadata = " (commit 1111111111111111111111111111111111111111, built 2023-11-14T22:13:20Z)"
+	for _, test := range []struct {
+		name, output string
+		match        bool
+	}{
+		{"plain", line + "\n", true},
+		{"release", line + metadata + "\n", true},
+		{"Windows line ending", line + metadata + "\r\n", true},
+		{"wrong plain version", "acm 0.1.0\n", false},
+		{"longer preview version", line + "0" + metadata + "\n", false},
+		{"unexpected suffix", line + " (unexpected)\n", false},
+		{"missing build date", line + " (commit 1111111)\n", false},
+		{"trailing text", line + metadata + " extra\n", false},
+		{"extra line", line + metadata + "\nextra\n", false},
+		{"extra blank line", line + metadata + "\n\n", false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if got := versionMatches(test.output, version); got != test.match {
+				t.Errorf("versionMatches(%q, %q) = %t, want %t", test.output, version, got, test.match)
+			}
+		})
+	}
+}
+
 func TestPredecessor(t *testing.T) {
 	const all = `[{"name":"checksums.txt"},{"name":"checksums.txt.sig"},{"name":"checksums.txt.sshsig"}]`
 	input := `[

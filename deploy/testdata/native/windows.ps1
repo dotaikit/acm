@@ -76,8 +76,8 @@ function Assert-PrivateInstallDirectory([string]$Path) {
 }
 
 function Assert-Version([string]$Binary, [string]$Expected) {
-    $Reported = & $Binary version
-    if ($LASTEXITCODE -ne 0 -or "$Reported" -cne "acm $Expected") {
+    & $Native version-is $Binary $Expected *> $Log
+    if ($LASTEXITCODE -ne 0) {
         throw "Expected acm version $Expected"
     }
 }
@@ -176,7 +176,7 @@ try {
     Start-Drill "Check the preview channel in text and JSON"
     $Code = Invoke-Captured $Live "upgrade --check --pre" "upgrade-text"
     $Text = [IO.File]::ReadAllText((Join-Path $Work "upgrade-text.out"))
-    if ($Code -ne 0 -or $Text -notlike "*Current version*$Version*") {
+    if ($Code -ne 0 -or $Text -cnotmatch "(?m)^Current version: +$([regex]::Escape($Version))\r?$") {
         throw "The preview check did not report the installed version and exit 0"
     }
     if ((Invoke-Captured $Live "upgrade --check --pre -j" "upgrade-json") -ne 0) {
@@ -197,7 +197,8 @@ try {
     Set-PrivateDirectory $env:ACM_INSTALL_DIR
     Assert-PrivateInstallDirectory $env:ACM_INSTALL_DIR
     $Manual = Join-Path $env:ACM_INSTALL_DIR "acm.exe"
-    go build -ldflags="-X acm/internal/core.Version=0.0.0" -o $Manual ./cmd/acm *> $Log
+    $FixtureFlags = "-X acm/internal/core.Version=0.0.0 -X acm/internal/core.Commit=1111111111111111111111111111111111111111 -X acm/internal/core.BuildDate=2023-11-14T22:13:20Z"
+    go build -ldflags=$FixtureFlags -o $Manual ./cmd/acm *> $Log
     if ($LASTEXITCODE -ne 0) { throw "Could not build the local rollback executable" }
     Assert-AcmPrivateExecutable $Manual
     Assert-Version $Manual "0.0.0"
