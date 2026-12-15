@@ -41,6 +41,9 @@ jobs:
           if ($LASTEXITCODE -ne 17) { throw "Expected Windows PowerShell to propagate the probe exit code 17, got $LASTEXITCODE" }
           exit 0
       - name: Run the Windows drills
+        env:
+          # The harness passes this only to the drill helper's GitHub API queries.
+          GH_TOKEN: ${{ github.token }}
         run: |
           $ErrorActionPreference = "Stop"
           & "$PSHOME\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File ./deploy/testdata/native/windows.ps1
@@ -60,4 +63,7 @@ jobs:
           cache: false
       - name: Run the macOS drills
         shell: bash
+        env:
+          # The harness passes this only to the drill helper's GitHub API queries.
+          GH_TOKEN: ${{ github.token }}
         run: bash deploy/testdata/native/unix.sh

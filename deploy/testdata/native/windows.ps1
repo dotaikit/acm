@@ -184,6 +184,8 @@ try {
     foreach ($Folder in @($env:USERPROFILE, $env:LOCALAPPDATA, $env:APPDATA, $env:TEMP)) {
         Set-PrivateDirectory $Folder
     }
+    # Only the release-list query sees the workflow token; installers stay anonymous.
+    $GitHubToken = $env:GH_TOKEN
     Remove-Item Env:GH_TOKEN, Env:GITHUB_TOKEN, Env:ACM_CHANNEL -ErrorAction SilentlyContinue
     $Go = (Get-Command go -CommandType Application | Select-Object -First 1).Source
     if ((Invoke-Captured $Go "test ./..." "go-test") -ne 0) { throw "go test ./... failed" }
@@ -200,7 +202,13 @@ try {
     if ((Invoke-Captured $Go "build -o `"$Native`" ./deploy/testdata/native" "go-build") -ne 0) {
         throw "Could not build the drill helper"
     }
-    if ((Invoke-Captured $Native "prepare `"$Work`"" "prepare") -ne 0) { throw "Release preparation failed" }
+    $env:GH_TOKEN = $GitHubToken
+    try {
+        $PrepareExit = Invoke-Captured $Native "prepare `"$Work`"" "prepare"
+    } finally {
+        Remove-Item Env:GH_TOKEN -ErrorAction SilentlyContinue
+    }
+    if ($PrepareExit -ne 0) { throw "Release preparation failed" }
     if ((Invoke-Captured $Native "readme `"$Work`"" "readme") -ne 0) { throw "Could not extract the README blocks" }
     $Version = $env:ACM_NATIVE_TAG.Substring(1)
     $Older = [IO.File]::ReadAllText((Join-Path $Work "older-tag"))

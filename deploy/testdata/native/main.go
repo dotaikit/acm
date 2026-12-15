@@ -5,6 +5,7 @@ package main
 import (
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -24,7 +25,7 @@ var (
 	repoPattern = regexp.MustCompile(`^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$`)
 	buildSuffix = regexp.MustCompile(`^ \(commit [0-9a-fA-F]+, built [0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z\)$`)
 	fences      = regexp.MustCompile("(?ms)^```(sh|powershell)\\r?\\n(.*?)^```[ \\t]*\\r?$")
-	client      = &http.Client{Timeout: 90 * time.Second}
+	client      = &http.Client{Timeout: 90 * time.Second, CheckRedirect: keepTokenOnAPI}
 )
 
 type release struct {
@@ -76,13 +77,43 @@ func predecessor(releases []release, tag string) string {
 	return older
 }
 
-func get(url, label, accept string, limit int64) ([]byte, error) {
+func isGitHubAPI(url string) bool {
+	return strings.HasPrefix(url, "https://api.github.com/")
+}
+
+// keepTokenOnAPI drops the token when a redirect leaves the HTTPS API origin.
+// Go forwards Authorization to the same host even after a downgrade to HTTP.
+func keepTokenOnAPI(request *http.Request, via []*http.Request) error {
+	if len(via) >= 10 {
+		return errors.New("stopped after 10 redirects")
+	}
+	if !isGitHubAPI(request.URL.String()) {
+		request.Header.Del("Authorization")
+	}
+	return nil
+}
+
+// newRequest authenticates only REST API calls, so shared runner addresses do
+// not exhaust the anonymous rate limit. Asset downloads stay anonymous.
+func newRequest(url, accept, token string) (*http.Request, error) {
 	request, err := http.NewRequest("GET", url, nil)
 	if err != nil {
-		return nil, fmt.Errorf("invalid request for %s", label)
+		return nil, err
 	}
 	request.Header.Set("Accept", accept)
 	request.Header.Set("Cache-Control", "no-cache")
+	if token != "" && isGitHubAPI(url) {
+		request.Header.Set("Authorization", "Bearer "+token)
+		request.Header.Set("X-GitHub-Api-Version", "2022-11-28")
+	}
+	return request, nil
+}
+
+func get(url, label, accept string, limit int64) ([]byte, error) {
+	request, err := newRequest(url, accept, os.Getenv("GH_TOKEN"))
+	if err != nil {
+		return nil, fmt.Errorf("invalid request for %s", label)
+	}
 	response, err := client.Do(request)
 	if err != nil {
 		return nil, fmt.Errorf("could not download %s", label)

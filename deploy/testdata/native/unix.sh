@@ -111,7 +111,8 @@ export ACM_NATIVE_RELEASE="$work/release"
 unset GH_TOKEN GITHUB_TOKEN ACM_CHANNEL
 mkdir -p "$HOME" "$TMPDIR"
 quiet 'Build the drill helper' go build -o "$work/native" ./deploy/testdata/native
-if ! "$work/native" prepare "$work"; then fail 'Release preparation failed'; fi
+# Only the release-list query sees the workflow token; installers stay anonymous.
+if ! GH_TOKEN="$gh_token" "$work/native" prepare "$work"; then fail 'Release preparation failed'; fi
 quiet 'Extract the README blocks' "$work/native" readme "$work"
 version=${ACM_NATIVE_TAG#v}
 older=$(cat "$work/older-tag")

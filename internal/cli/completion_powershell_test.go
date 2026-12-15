@@ -119,7 +119,8 @@ func TestPowerShellCompletionRemovalPreservesEncoding(t *testing.T) {
 }
 
 func TestPowerShellWritableAncestorWarningContract(t *testing.T) {
-	installer := string(mustReadCLI(t, filepath.Join("..", "..", "install.ps1")))
+	// A Windows checkout may convert install.ps1 to CRLF; compare logical lines.
+	installer := strings.ReplaceAll(string(mustReadCLI(t, filepath.Join("..", "..", "install.ps1"))), "\r\n", "\n")
 	t.Log("checking the PowerShell ACL warning with a source-level stand-in")
 	_, helpers, found := strings.Cut(installer, "function Read-AncestorAccessRules")
 	helpers, _, closed := strings.Cut(helpers, "Add-Type -AssemblyName")

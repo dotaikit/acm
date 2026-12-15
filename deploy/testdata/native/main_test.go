@@ -8,6 +8,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -85,6 +87,101 @@ func TestDigestRequiresOneMatchingEntry(t *testing.T) {
 	}
 	if matchDigest([]byte(line), "acm.rb", []byte("changed package metadata")) {
 		t.Fatal("changed metadata was accepted")
+	}
+}
+
+func TestRequestSendsTokenOnlyToTheGitHubAPI(t *testing.T) {
+	const token = "fixture-token"
+	for _, test := range []struct {
+		url  string
+		auth bool
+	}{
+		{"https://api.github.com/repos/fixture/acm/releases?per_page=100&page=1", true},
+		{"https://github.com/fixture/acm/releases/download/v0.1.0/checksums.txt", false},
+		{"https://api.github.com.example/repos/fixture/acm/releases", false},
+		{"http://api.github.com/repos/fixture/acm/releases", false},
+	} {
+		request, err := newRequest(test.url, "application/json", token)
+		if err != nil {
+			t.Fatalf("%s: %v", test.url, err)
+		}
+		want := ""
+		if test.auth {
+			want = "Bearer " + token
+		}
+		if got := request.Header.Get("Authorization"); got != want {
+			t.Errorf("%s: Authorization = %q, want %q", test.url, got, want)
+		}
+		if got := request.Header.Get("X-GitHub-Api-Version") != ""; got != test.auth {
+			t.Errorf("%s: API version header present = %v, want %v", test.url, got, test.auth)
+		}
+	}
+	request, err := newRequest("https://api.github.com/repos/fixture/acm/releases", "application/json", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if request.Header.Get("Authorization") != "" {
+		t.Fatal("an anonymous API request carried an Authorization header")
+	}
+}
+
+func TestRedirectDropsTokenOutsideTheGitHubAPI(t *testing.T) {
+	for _, test := range []struct {
+		url  string
+		keep bool
+	}{
+		{"https://api.github.com/repositories/1/releases?page=2", true},
+		{"http://api.github.com/repos/fixture/acm/releases", false},
+		{"https://uploads.api.github.com/repos/fixture/acm/releases", false},
+		{"https://api.github.com:8443/repos/fixture/acm/releases", false},
+		{"https://objects.example/release", false},
+	} {
+		request, err := http.NewRequest("GET", test.url, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		request.Header.Set("Authorization", "Bearer fixture-token")
+		if err := keepTokenOnAPI(request, make([]*http.Request, 1)); err != nil {
+			t.Fatalf("%s: %v", test.url, err)
+		}
+		if kept := request.Header.Get("Authorization") != ""; kept != test.keep {
+			t.Errorf("%s: token kept = %v, want %v", test.url, kept, test.keep)
+		}
+	}
+	request, err := http.NewRequest("GET", "https://api.github.com/repos/fixture/acm/releases", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if keepTokenOnAPI(request, make([]*http.Request, 10)) == nil {
+		t.Fatal("the helper followed more than 10 redirects")
+	}
+}
+
+func TestClientFollowsRedirectsWithoutForwardingTheToken(t *testing.T) {
+	var reached bool
+	var forwarded string
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		reached = true
+		forwarded = r.Header.Get("Authorization")
+	}))
+	defer target.Close()
+	origin := httptest.NewServer(http.RedirectHandler(target.URL, http.StatusFound))
+	defer origin.Close()
+	request, err := http.NewRequest("GET", origin.URL, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Header.Set("Authorization", "Bearer fixture-token")
+	response, err := client.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	response.Body.Close()
+	if !reached || response.StatusCode != http.StatusOK {
+		t.Fatalf("the helper client did not follow the redirect: status %d", response.StatusCode)
+	}
+	if forwarded != "" {
+		t.Fatal("the helper client forwarded the token across a redirect")
 	}
 }
 

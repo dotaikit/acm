@@ -339,8 +339,10 @@ func TestRunUpgradeFailureStagesPreserveBinaryAndRedactURLs(t *testing.T) {
 				Upgrade: UpgradeOptions{ReleaseKey: releasetest.PublicKey(), APIBaseURL: server.URL, GOOS: "linux", GOARCH: "amd64", Executable: path, Client: server.Client()},
 			})
 			var result upgradeJSON
+			// Failed runs report only the phases that ran. A fast phase can
+			// measure 0 ms on Windows, whose monotonic clock ticks coarsely.
 			if code != 1 || json.Unmarshal(stdout.Bytes(), &result) != nil || result.Status != "failed" ||
-				result.Error != tc.message || result.Timings["release_lookup"] <= 0 {
+				result.Error != tc.message || !measuredPhase(result.Timings, "release_lookup") {
 				t.Fatalf("JSON failure = %d, %s", code, &stdout)
 			}
 			_, measuredDownload := result.Timings["download"]
@@ -387,10 +389,17 @@ func TestRunUpgradeChannelRepairAndNetworkRetry(t *testing.T) {
 	stdout.Reset()
 	result = upgradeJSON{}
 	if code := RunWithOptions([]string{"upgrade", "--check", "--pre", "--json"}, &stdout, &stderr, options); code != 1 ||
-		json.Unmarshal(stdout.Bytes(), &result) != nil || result.Status != "failed" || result.Channel != "pre" || result.Timings["release_lookup"] <= 0 ||
+		json.Unmarshal(stdout.Bytes(), &result) != nil || result.Status != "failed" || result.Channel != "pre" || !measuredPhase(result.Timings, "release_lookup") ||
 		stderr.String() != "acm: error: release query failed: fetch releases: network request failed for api.github.com. Current version kept. Check the network connection, then retry 'acm upgrade --check --pre'.\n" {
 		t.Fatalf("network error, exit %d, stderr %q", code, stderr.String())
 	}
+}
+
+// measuredPhase reports whether a phase recorded a duration. Its value may
+// be 0 because coarse clocks round fast phases down to 0 ms.
+func measuredPhase(timings map[string]float64, phase string) bool {
+	_, ok := timings[phase]
+	return ok
 }
 
 type failingUpgradeTransport struct{}

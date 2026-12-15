@@ -21,4 +21,4 @@ COPY README.md install.sh install.ps1 ./
 RUN chown -R acm:acm /src
 USER acm
 
-CMD ["go", "test", "./..."]
+CMD ["go", "test", "./...", "./deploy/testdata/native"]
