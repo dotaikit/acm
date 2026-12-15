@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -185,6 +186,30 @@ func TestClientFollowsRedirectsWithoutForwardingTheToken(t *testing.T) {
 	}
 }
 
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(request *http.Request) (*http.Response, error) { return f(request) }
+
+func TestPrepareAuthenticatesTheReleaseListFromTheEnvironment(t *testing.T) {
+	t.Setenv("GH_TOKEN", "fixture-token")
+	var seen []string
+	saved := client.Transport
+	t.Cleanup(func() { client.Transport = saved })
+	client.Transport = roundTripFunc(func(request *http.Request) (*http.Response, error) {
+		seen = append(seen, request.URL.String()+" "+request.Header.Get("Authorization"))
+		return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header),
+			Body: io.NopCloser(strings.NewReader("[]")), Request: request}, nil
+	})
+	err := prepare("fixture/acm", "v0.1.0", t.TempDir())
+	if err == nil || err.Error() != "requested tag is not a published signed release" {
+		t.Fatalf("prepare error = %v", err)
+	}
+	want := "https://api.github.com/repos/fixture/acm/releases?per_page=100&page=1 Bearer fixture-token"
+	if strings.Join(seen, "\n") != want {
+		t.Fatalf("requests = %q, want %q", seen, want)
+	}
+}
+
 func TestTamperTransport(t *testing.T) {
 	dir := t.TempDir()
 	tag := "v0.1.0-pre.14"
@@ -293,7 +318,7 @@ func TestUnixDrillReportsBoundedSanitizedFailure(t *testing.T) {
 	summary := filepath.Join(dir, "summary")
 	workspace := filepath.Join(dir, "fixture workspace")
 	command := exec.Command("bash", "unix.sh")
-	command.Env = append(os.Environ(), "PATH="+dir+string(os.PathListSeparator)+os.Getenv("PATH"),
+	command.Env = drillEnv(dir,
 		"RUNNER_TEMP="+runner, "GITHUB_STEP_SUMMARY="+summary, "GITHUB_WORKSPACE="+workspace,
 		"USER=fixture-person", "GITHUB_REPOSITORY=fixture/acm", "ACM_NATIVE_TAG=v0.1.0-pre.1",
 		// Hosted runners log in as runner, which also occurs in the [runner] placeholder.
@@ -327,5 +352,66 @@ func TestUnixDrillReportsBoundedSanitizedFailure(t *testing.T) {
 	body, err := os.ReadFile(summary)
 	if err != nil || !strings.Contains(string(body), "| Verify the published release inputs | FAIL |") {
 		t.Fatalf("summary = %q, %v", body, err)
+	}
+}
+
+// drillEnv gives the harness a fixed environment, so host variables cannot
+// change what it redacts or which tools it runs.
+func drillEnv(dir string, extra ...string) []string {
+	return append([]string{"PATH=" + dir + string(os.PathListSeparator) + "/usr/bin:/bin",
+		"HOME=" + filepath.Join(dir, "home")}, extra...)
+}
+
+func TestUnixDrillGivesTheTokenOnlyToPrepare(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("executes the macOS Bash harness and shell fixtures")
+	}
+	realMktemp, err := exec.LookPath("mktemp")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	runner := filepath.Join(dir, "runner")
+	if err := os.Mkdir(runner, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	record := filepath.Join(dir, "record")
+	fixtures := map[string]string{
+		"mktemp": "#!/bin/sh\n" +
+			"printf 'mktemp:%s:%s\\n' \"${GH_TOKEN-unset}\" \"${GITHUB_TOKEN-unset}\" >> \"$ACM_TEST_RECORD\"\n" +
+			"exec '" + realMktemp + "' \"$@\"\n",
+		// The fake build writes a helper that records its environment and fails.
+		"go": "#!/bin/sh\n" +
+			"printf 'go:%s:%s\\n' \"${GH_TOKEN-unset}\" \"${GITHUB_TOKEN-unset}\" >> \"$ACM_TEST_RECORD\"\n" +
+			"[ \"$1\" = build ] && [ \"$2\" = -o ] || exit 1\n" +
+			"printf '%s\\n' '#!/bin/sh' " +
+			"'printf \"%s:%s:%s\\\\n\" \"$1\" \"${GH_TOKEN-unset}\" \"${GITHUB_TOKEN-unset}\" >> \"$ACM_TEST_RECORD\"' 'exit 1' > \"$3\"\n" +
+			"chmod +x \"$3\"\n",
+	}
+	for name, body := range fixtures {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	command := exec.Command("bash", "unix.sh")
+	command.Env = drillEnv(dir,
+		"RUNNER_TEMP="+runner, "GITHUB_STEP_SUMMARY="+filepath.Join(dir, "summary"),
+		"GITHUB_WORKSPACE="+dir, "GITHUB_REPOSITORY=fixture/acm", "ACM_NATIVE_TAG=v0.1.0-pre.1",
+		"ACM_TEST_RECORD="+record, "GH_TOKEN=fixture-token", "GITHUB_TOKEN=fixture-other-token")
+	output, err := command.CombinedOutput()
+	var exit *exec.ExitError
+	if !errors.As(err, &exit) || exit.ExitCode() != 1 || !strings.Contains(string(output), "FAIL Verify the published release inputs") {
+		t.Fatalf("drill exit = %v, output = %s", err, output)
+	}
+	if strings.Contains(string(output), "fixture-token") || strings.Contains(string(output), "fixture-other-token") {
+		t.Fatalf("job output exposed a token: %s", output)
+	}
+	got, err := os.ReadFile(record)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "mktemp:unset:unset\ngo:unset:unset\nprepare:fixture-token:unset\n"
+	if string(got) != want {
+		t.Fatalf("token visibility = %q, want %q", got, want)
 	}
 }

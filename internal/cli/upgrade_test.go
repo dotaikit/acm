@@ -395,11 +395,11 @@ func TestRunUpgradeChannelRepairAndNetworkRetry(t *testing.T) {
 	}
 }
 
-// measuredPhase reports whether a phase recorded a duration. Its value may
-// be 0 because coarse clocks round fast phases down to 0 ms.
+// measuredPhase reports whether a phase recorded a valid duration. Zero is
+// valid because coarse clocks round fast phases down to 0 ms.
 func measuredPhase(timings map[string]float64, phase string) bool {
-	_, ok := timings[phase]
-	return ok
+	elapsed, ok := timings[phase]
+	return ok && elapsed >= 0
 }
 
 type failingUpgradeTransport struct{}

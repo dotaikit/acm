@@ -25,6 +25,10 @@ $RedactNames = @($env:USERNAME, $env:RUNNER_NAME)
 $SecretValues = @(Get-ChildItem Env: | Where-Object {
     $_.Value -and $_.Name -match 'TOKEN|PASSWORD|PASSPHRASE|SECRET|CREDENTIAL|API[_-]?KEY|ACCESS[_-]?KEY|PRIVATE[_-]?KEY|AUTHORIZATION|COOKIE'
 } | Sort-Object { $_.Value.Length } -Descending | ForEach-Object { $_.Value })
+# Hold the workflow token outside the environment; only the release-list
+# query receives it.
+$GitHubToken = $env:GH_TOKEN
+Remove-Item Env:GH_TOKEN, Env:GITHUB_TOKEN -ErrorAction SilentlyContinue
 
 function Protect-LogLine([string]$Line) {
     $Line = $Line -replace '\x1b\[[0-?]*[ -/]*[@-~]', '' -replace '[\x00-\x08\x0a-\x1f\x7f]', ' '
@@ -188,9 +192,7 @@ try {
     foreach ($Folder in @($env:USERPROFILE, $env:LOCALAPPDATA, $env:APPDATA, $env:TEMP)) {
         Set-PrivateDirectory $Folder
     }
-    # Only the release-list query sees the workflow token; installers stay anonymous.
-    $GitHubToken = $env:GH_TOKEN
-    Remove-Item Env:GH_TOKEN, Env:GITHUB_TOKEN, Env:ACM_CHANNEL -ErrorAction SilentlyContinue
+    Remove-Item Env:ACM_CHANNEL -ErrorAction SilentlyContinue
     $Go = (Get-Command go -CommandType Application | Select-Object -First 1).Source
     if ((Invoke-Captured $Go "test ./..." "go-test") -ne 0) { throw "go test ./... failed" }
     Complete-Drill

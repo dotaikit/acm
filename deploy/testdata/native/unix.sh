@@ -1,6 +1,10 @@
 #!/usr/bin/env bash
 set -euo pipefail
 umask 077
+# Hold the workflow token outside the environment; only the release-list
+# query receives it.
+gh_token=${GH_TOKEN:-} github_token=${GITHUB_TOKEN:-}
+unset GH_TOKEN GITHUB_TOKEN
 
 if ! work=$(mktemp -d "${RUNNER_TEMP:?}/acm-native.XXXXXXXX" 2>/dev/null); then
   printf 'FAIL Could not create the private drill directory\n' >&2
@@ -10,7 +14,6 @@ summary=${GITHUB_STEP_SUMMARY:?}
 log="$work/command.log"
 active=
 export ACM_DRILL_ORIGINAL_HOME="${HOME:-}" ACM_DRILL_ORIGINAL_TMPDIR="${TMPDIR:-}"
-gh_token=${GH_TOKEN:-} github_token=${GITHUB_TOKEN:-}
 # Keep the job streams available while capturing every command in a drill.
 exec 3>&1 4>&2
 if ! printf '### macOS native drills\n\n| Check | Result |\n| --- | --- |\n' 2>/dev/null >> "$summary"; then
@@ -19,7 +22,7 @@ if ! printf '### macOS native drills\n\n| Check | Result |\n| --- | --- |\n' 2>/
 fi
 
 failure_excerpt() {
-  ACM_DRILL_WORK="$work" GH_TOKEN="$gh_token" GITHUB_TOKEN="$github_token" LC_ALL=C awk '
+  ACM_DRILL_WORK="$work" GH_TOKEN="$gh_token" GITHUB_TOKEN="$github_token" LC_ALL=C /usr/bin/awk '
     function redact(line, value, label,    rest, result, at) {
       if (value == "") return line
       rest = line
@@ -111,10 +114,10 @@ start 'Verify the published release inputs'
 export HOME="$work/home" TMPDIR="$work/tmp" ACM_INSTALL_DIR="$work/home/standalone"
 export ACM_COMPLETION=no ACM_REPO="$GITHUB_REPOSITORY" ACM_VERSION="$ACM_NATIVE_TAG"
 export ACM_NATIVE_RELEASE="$work/release"
-unset GH_TOKEN GITHUB_TOKEN ACM_CHANNEL
+unset ACM_CHANNEL
 mkdir -p "$HOME" "$TMPDIR"
 quiet 'Build the drill helper' go build -o "$work/native" ./deploy/testdata/native
-# Only the release-list query sees the workflow token; installers stay anonymous.
+# Installers stay anonymous.
 if ! GH_TOKEN="$gh_token" "$work/native" prepare "$work"; then fail 'Release preparation failed'; fi
 quiet 'Extract the README blocks' "$work/native" readme "$work"
 version=${ACM_NATIVE_TAG#v}
