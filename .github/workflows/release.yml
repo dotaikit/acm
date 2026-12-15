@@ -52,7 +52,7 @@ jobs:
           cache: true
 
       - name: Test
-        run: go test ./... ./deploy/testdata/native
+        run: go test ./...
 
       - name: Test offline operations
         run: |
@@ -128,39 +128,12 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: bash deploy/publish-release.sh "$GITHUB_REF_NAME"
 
-  macos:
-    name: macOS installer, rollback, and Homebrew
+  latest:
+    name: Mark verified formal release Latest
     needs: release
     if: >-
       !cancelled() && (
-        needs.release.result == 'success' ||
-        (github.event_name == 'workflow_dispatch' && inputs.reconcile_latest)
-      )
-    runs-on: macos-latest
-    timeout-minutes: 25
-    env:
-      ACM_NATIVE_TAG: ${{ needs.release.result == 'success' && github.ref_name || inputs.release_tag }}
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: actions/setup-go@v5
-        with:
-          go-version-file: go.mod
-          cache: false
-      - name: Run the macOS drills
-        shell: bash
-        env:
-          # The harness passes this only to the drill helper's GitHub API queries.
-          GH_TOKEN: ${{ github.token }}
-        run: bash deploy/testdata/native/unix.sh
-
-  latest:
-    name: Mark verified formal release Latest
-    needs: macos
-    if: >-
-      !cancelled() && needs.macos.result == 'success' && (
-        (startsWith(github.ref, 'refs/tags/') && !contains(github.ref_name, '-pre.') && !inputs.reconcile_latest) ||
+        (needs.release.result == 'success' && startsWith(github.ref, 'refs/tags/') && !contains(github.ref_name, '-pre.') && !inputs.reconcile_latest) ||
         (github.event_name == 'workflow_dispatch' && inputs.reconcile_latest)
       )
     runs-on: ubuntu-latest

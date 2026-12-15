@@ -41,7 +41,17 @@ block() {
 }
 
 go build -buildvcs=false -o "$work/release-sign" ./deploy/release-sign
-go build -buildvcs=false -o "$work/native" ./deploy/testdata/native
+# version-is BINARY VERSION accepts plain and release-stamped version output.
+cat > "$work/version-is" <<'EOF_VERSION'
+#!/bin/sh
+out=$("$1" version) || exit 1
+case "$out" in
+  "acm $2" | "acm $2 (commit "*", built "*")") exit 0 ;;
+esac
+printf 'expected acm version %s\n' "$2" >&2
+exit 1
+EOF_VERSION
+chmod 700 "$work/version-is"
 signer=$("$work/release-sign" keygen -private "$work/fixture.key" -public "$work/fixture.pub")
 "$work/release-sign" keygen -private "$work/other.key" -public "$work/other.pub" > /dev/null
 write_fixture_installer install.sh "$work/install.sh" "$signer"
@@ -102,7 +112,7 @@ echo '## Unix installer and README bootstrap'
 expect 0 sh "$work/bootstrap.sh"
 expect 0 acm version
 expect 0 acm upgrade channel
-expect 0 "$work/native" version-is acm 0.2.0
+expect 0 "$work/version-is" acm 0.2.0
 printf '%s' unsigned-latest > "$work/mode"
 expect 0 env HOME="$work/no-formal-home" ACM_INSTALL_DIR="$work/unsigned-latest" sh "$work/install.sh"
 expect 0 cmp "$work/unsigned-latest/acm" "$work/0.1.0/acm"
@@ -115,12 +125,12 @@ expect 0 cmp "$HOME/.local/bin/acm" "$work/0.2.0/acm"
 expect 0 test ! -e "$HOME/.acm/update.json"
 : > "$work/mode"
 expect 0 env ACM_CHANNEL=pre sh "$work/bootstrap.sh"
-expect 0 "$work/native" version-is acm 0.3.0-pre.1
+expect 0 "$work/version-is" acm 0.3.0-pre.1
 expect 0 acm upgrade channel
 expect 0 check_file '{"channel":"pre"}' "$HOME/.acm/update.json"
 expect 0 stat -c '%a %n' "$HOME/.acm/update.json"
 expect 0 env ACM_VERSION=0.1.0 sh "$work/bootstrap.sh"
-expect 0 "$work/native" version-is acm 0.1.0
+expect 0 "$work/version-is" acm 0.1.0
 expect 0 acm upgrade channel
 expect 0 cmp "$HOME/.local/bin/acm" "$work/0.1.0/acm"
 expect 0 cmp "$HOME/.local/bin/acm.old" "$work/0.3.0-pre.1/acm"
@@ -183,7 +193,7 @@ cp "$work/allowed_signers" "$work/0.2.0/"
   expect 0 env ACM_INSTALL_DIR="$work/manual-private" sh "$work/manual.sh"
 )
 expect 0 cmp "$work/manual-private/acm" "$work/0.2.0/acm"
-expect 0 "$work/native" version-is "$work/manual-private/acm" 0.2.0
+expect 0 "$work/version-is" "$work/manual-private/acm" 0.2.0
 
 echo '## Upgrades and recovery'
 expect 0 acm upgrade channel stable
@@ -260,7 +270,7 @@ expect 0 timeout 12 env PATH="$work/no-flock" sh "$work/readme-rollback-matching
 expect 0 test ! -e "$HOME/.local/bin/.acm.upgrade.lock.d"
 expect 0 flock -n "$HOME/.local/bin/.acm.upgrade.lock" true
 expect 0 cmp "$HOME/.local/bin/acm.old" "$work/known-good"
-expect 0 "$work/native" version-is acm 0.2.0
+expect 0 "$work/version-is" acm 0.2.0
 expect 0 cmp "$HOME/.local/bin/acm" "$HOME/.local/bin/acm.old"
 cat > "$HOME/.local/bin/acm" <<'STUB'
 #!/bin/sh

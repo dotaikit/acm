@@ -15,10 +15,10 @@ COPY cmd ./cmd
 COPY internal ./internal
 COPY deploy ./deploy
 COPY docs/cli.md ./docs/cli.md
-COPY .github/workflows/release.yml .github/workflows/native.yml ./.github/workflows/
+COPY .github/workflows/release.yml ./.github/workflows/
 COPY README.md install.sh install.ps1 ./
 
 RUN chown -R acm:acm /src
 USER acm
 
-CMD ["go", "test", "./...", "./deploy/testdata/native"]
+CMD ["go", "test", "./..."]

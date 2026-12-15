@@ -94,7 +94,7 @@ run 0 grep -Fx false "$FIXTURE_REMOTE/prerelease"
 run 0 grep -Fx v0.1.0 "$FIXTURE_REMOTE/latest"
 run 0 test ! -e "$GITHUB_OUTPUT"
 
-echo '## Promote only after the native jobs and permit a safe rerun'
+echo '## Promote only after publication and permit a safe rerun'
 printf 'v0.2.0\n' >> "$FIXTURE_REMOTE/published"
 run 1 env PACKAGE_TOKEN=fixture bash deploy/publish-package.sh scoop v0.2.0
 run 0 test ! -e "$FIXTURE_PUBLISHED/scoop"
@@ -209,22 +209,16 @@ run 0 grep -F 'environment: release' "$source_dir/.github/workflows/release.yml"
 run 0 grep -F 'fail-fast: false' "$source_dir/.github/workflows/release.yml"
 run 0 grep -F 'GITHUB_STEP_SUMMARY' "$source_dir/.github/workflows/release.yml"
 
-echo '## Native jobs gate tag publication and manual Latest reconciliation'
+echo '## Publication gates Latest and manual Latest reconciliation'
 job() {
   awk -v job="$1:" '$0 == "  " job { found = 1; next } found && /^  [^ ]/ { exit } found' \
     "$FIXTURE_RELEASE_WORKFLOW"
 }
-native=$(job macos)
-run 0 grep -Fx '    needs: release' <<< "$native"
-run 0 grep -F "needs.release.result == 'success'" <<< "$native"
-run 0 grep -F "github.event_name == 'workflow_dispatch' && inputs.reconcile_latest" <<< "$native"
-run 0 grep -F 'github.ref_name || inputs.release_tag' <<< "$native"
-run 1 grep -E 'continue-on-error:|secrets\.|environment:' <<< "$native"
 latest_job=$(job latest)
-run 0 grep -Fx '    needs: macos' <<< "$latest_job"
-run 0 grep -F "!cancelled() && needs.macos.result == 'success' && (" <<< "$latest_job"
-run 1 grep -Fx '  windows:' "$FIXTURE_RELEASE_WORKFLOW"
-run 0 grep -F "startsWith(github.ref, 'refs/tags/') && !contains(github.ref_name, '-pre.') && !inputs.reconcile_latest" <<< "$latest_job"
+run 0 grep -Fx '    needs: release' <<< "$latest_job"
+run 0 grep -F "needs.release.result == 'success' && startsWith(github.ref, 'refs/tags/') && !contains(github.ref_name, '-pre.') && !inputs.reconcile_latest" <<< "$latest_job"
+run 0 grep -F "github.event_name == 'workflow_dispatch' && inputs.reconcile_latest" <<< "$latest_job"
+run 1 grep -E '^  (windows|macos):' "$FIXTURE_RELEASE_WORKFLOW"
 run 0 grep -F -- '--promote-latest "$GITHUB_REF_NAME"' <<< "$latest_job"
 run 0 grep -F -- '--reconcile-latest "$RELEASE_TAG"' <<< "$latest_job"
 packages=$(job packages)
@@ -232,5 +226,4 @@ run 0 grep -Fx '    needs: latest' <<< "$packages"
 run 0 grep -F "needs.latest.result == 'success' && needs.latest.outputs.latest == 'true'" <<< "$packages"
 run 0 grep -F "needs.latest.result == 'success' && github.ref_name || inputs.release_tag" <<< "$packages"
 run 0 grep -F "github.event_name == 'workflow_dispatch' && (inputs.package == 'homebrew' || inputs.package == 'scoop')" <<< "$packages"
-run 0 grep -Fx '  workflow_dispatch:' "$source_dir/.github/workflows/native.yml"
-run 1 grep -Fx '  push:' "$source_dir/.github/workflows/native.yml"
+run 1 test -e "$source_dir/.github/workflows/native.yml"

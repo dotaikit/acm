@@ -44,6 +44,7 @@ Close the round 25 gates that block the first formal release `v0.1.0`. The user 
 - Criterion 5a done (2026-12-13): `release.yml` runs `windows` and `macos` after `release`; a new `latest` job promotes a formal tag only after both pass, and `packages` follows `latest`. Initial formal publication no longer sets Latest. `native.yml` is dispatch-only. Offline release and operations replays, Docker suite, race, vet, gofmt, and actionlint passed (actionlint 1.7.9 does not know `concurrency.queue`; that diagnostic is suppressed). First hosted run: the next pre-release tag.
 
 - Windows drill removed (user decision, 2026-12-15): after pre.15–pre.20 the hosted Windows job never went green, so `release.yml` and `native.yml` drop it, `deploy/testdata/native/windows.ps1` is deleted, and Latest and packages wait only for the macOS drill. Criterion 2 and the Windows parts of 5a, 7, and 9 are dropped; native PowerShell 5.1 and Scoop stay unverified in `docs/readiness.md`. The macOS drill passed on `v0.1.0-pre.20`.
+- All native drills removed (user decision, 2026-12-15): `release.yml` drops the macOS job, `native.yml` and `deploy/testdata/native/` are deleted, and Latest follows the release job directly. Criteria 1–5a and 9 are dropped. The operations walks check versions with a small shell script instead of the drill helper.
 
 ## Notes
 
