@@ -168,7 +168,7 @@ printf 'v0.1.0\n' > "$FIXTURE_REMOTE/latest"
   mv "$HOME/disabled-build" deploy/build-release.sh
 )
 run 0 grep -Fx v0.2.0 "$FIXTURE_REMOTE/latest"
-echo '## A lower tag cannot promote an undrilled higher tag'
+echo '## A lower tag cannot take Latest from a higher published tag'
 mkdir "$FIXTURE_REMOTE/higher"
 for file in dist/acm_0.2.0_* dist/{install.sh,install.ps1,acm.rb,scoop-acm.json}; do
   name=${file##*/}
