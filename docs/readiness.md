@@ -379,7 +379,7 @@ The solo `go run ./internal/performance` run started after the other checks fini
 
 | Gap | Open work | Target |
 | --- | --- | --- |
-| G1 · B1 · Loaded executable identity | On macOS and systems without usable procfs, a pathname snapshot can accept a replacement made between exec and Go package initialization. | Round 26 (O6). Bind self-update to the loaded executable or refuse replacement when its identity is unavailable. In a native test, replace the path before initialization and verify zero release requests and preservation of the live and rollback bytes. |
+| G1 · B1 · Loaded executable identity | On macOS and systems without usable procfs, a pathname snapshot can accept a replacement made between exec and Go package initialization. | Accepted risk (user decision, 2026-12-15). Exploiting it needs write access to the install directory, which already allows replacing the binary. |
 | G2 · A20 · Installer fixture harness | Closed in round 25: the offline walkthroughs are committed under `deploy/testdata/operations`. | — |
 | G2/G3 · Native PowerShell | Installer and restore evidence comes from stand-ins. Native PowerShell, NTFS ACL enforcement, and the Restricted-policy instructions remain unverified. | Windows operations drill. Walk the installer, manual ZIP path, and state restore under native PowerShell, including timeout, interrupted replacement, and ACL checks in an isolated home. |
 | G3 · Native Homebrew | Rollback and return to the current version were exercised with a command stand-in. | Native macOS package drill. Perform rollback and return using Homebrew and verify the PATH-resolved version after each step. |
@@ -394,8 +394,8 @@ From the round 25 operations review (three reviews, 2026-12-12 to 2026-12-13). A
 
 | Gap | Open work | Target |
 | --- | --- | --- |
-| O6 · G1 · Loaded executable identity | See G1 above | Round 26 |
-| O9 · Combined rollback | Rollback of state and binary is not resumable as one step | Round 26 |
+| O6 · G1 · Loaded executable identity | See G1 above | Accepted risk (2026-12-15) |
+| O9 · Combined rollback | Rollback of state and binary is not resumable as one step; after an interruption, recover by hand as documented in the README | Known limitation (2026-12-15) |
 | P5 · Direct tag on an old commit | A tag pushed on a commit before the gated workflow runs that commit's own workflow; this relies on owner-only write access | Accepted risk; documented in the README |
 | Hosted rehearsal | A second operator runs the release and package retry on hosted Actions | Round 26 formal release gate |
 | Native drills | The hosted native drills were removed on 2026-12-15 (user decision). Native PowerShell 5.1 (including `deploy/testdata/operations/windows-walk.ps1`), Homebrew, and Scoop remain unverified on real hosts | Deferred |
@@ -472,7 +472,7 @@ From the fourth expert review (2026-12-10). Round 16 closed the round 15 gaps S1
 
 - Publish the round 25 work as the first signed pre-release and upgrade to it on the author's machines.
 - Gates before the formal tag: a solo performance run with a passing gate record for the tagged commit and a hosted rehearsal by a second operator.
-- Close O6 and O9, then squash-merge to `main` and publish the first formal release. Record the hosted Latest marking, both package jobs, and the public bootstrap from the default branch.
+- Squash-merge to `main` and publish the first formal release. Record the hosted Latest marking, both package jobs, and the public bootstrap from the default branch.
 
 ## History
 

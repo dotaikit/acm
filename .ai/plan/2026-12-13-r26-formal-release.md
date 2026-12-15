@@ -12,10 +12,10 @@ Close the round 25 gates that block the first formal release `v0.1.0`. Close O6 
 
 The hosted native drills were built, then removed on 2026-12-15 (user decision); see Progress.
 
-### Step B · O6 and O9 (Worker B)
+### Step B · O6 and O9 — dropped
 
-6. O6: when the loaded executable's identity cannot be bound to the path (macOS, or Linux without usable procfs), `acm upgrade` either binds to the loaded executable through an OS facility or refuses replacement with a clear message and exit code. It never accepts a path replaced between exec and initialization. A native-style test replaces the path before initialization and checks zero release requests and that the live and rollback bytes are preserved.
-7. O9: the combined state-and-binary rollback (README Unix and Windows blocks) can be resumed. An interruption at any step (after a state move, after the binary swap, before cleanup) leaves a recorded journal. Rerunning the same block finishes or reverses the rollback without the user editing variables. Linux fixtures inject a failure at each step.
+Both were attempted and discarded on 2026-12-15 (user decision); see Progress.
+
 8. Gates: Docker suite `--network=none`, race, vet, gofmt, five cross-builds, offline walkthrough replays, host `go test ./...` with a temporary HOME.
 
 ### Step C · Release (Orchestrator and user)
@@ -31,6 +31,7 @@ The hosted native drills were built, then removed on 2026-12-15 (user decision);
 
 - Windows drill removed (user decision, 2026-12-15): after pre.15–pre.20 the hosted Windows job never went green, so `release.yml` and `native.yml` drop it, `deploy/testdata/native/windows.ps1` is deleted, and Latest and packages wait only for the macOS drill. Criterion 2 and the Windows parts of 5a, 7, and 9 are dropped; native PowerShell 5.1 and Scoop stay unverified in `docs/readiness.md`. The macOS drill passed on `v0.1.0-pre.20`.
 - All native drills removed (user decision, 2026-12-15): `release.yml` drops the macOS job, `native.yml` and `deploy/testdata/native/` are deleted, and Latest follows the release job directly. Criteria 1–5a and 9 are dropped. The operations walks check versions with a small shell script instead of the drill helper.
+- Step B dropped (user decision, 2026-12-15): Workers implemented O6 (procfs binding, but self-upgrade refused on macOS) and O9 (about 420 README lines of journaled rollback). Both were discarded as too complex for their value. O6 is recorded as an accepted risk and O9 as a known limitation in `docs/readiness.md`. No further upgrade hardening is planned.
 
 ## Notes
 
