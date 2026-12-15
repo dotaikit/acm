@@ -295,7 +295,9 @@ func TestUnixDrillReportsBoundedSanitizedFailure(t *testing.T) {
 	command := exec.Command("bash", "unix.sh")
 	command.Env = append(os.Environ(), "PATH="+dir+string(os.PathListSeparator)+os.Getenv("PATH"),
 		"RUNNER_TEMP="+runner, "GITHUB_STEP_SUMMARY="+summary, "GITHUB_WORKSPACE="+workspace,
-		"USER=fixture-person", "GITHUB_REPOSITORY=fixture/acm", "ACM_NATIVE_TAG=v0.1.0-pre.1")
+		"USER=fixture-person", "GITHUB_REPOSITORY=fixture/acm", "ACM_NATIVE_TAG=v0.1.0-pre.1",
+		// Hosted runners log in as runner, which also occurs in the [runner] placeholder.
+		"LOGNAME=runner", "RUNNER_NAME=runner")
 	output, err := command.CombinedOutput()
 	var exit *exec.ExitError
 	if !errors.As(err, &exit) || exit.ExitCode() != 1 {

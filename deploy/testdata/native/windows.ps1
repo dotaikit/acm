@@ -28,21 +28,25 @@ $SecretValues = @(Get-ChildItem Env: | Where-Object {
 
 function Protect-LogLine([string]$Line) {
     $Line = $Line -replace '\x1b\[[0-?]*[ -/]*[@-~]', '' -replace '[\x00-\x08\x0a-\x1f\x7f]', ' '
+    # Control characters mark replacements until every value is redacted,
+    # so a later value such as a runner name cannot rewrite a placeholder.
+    $Runner, $Redacted, $Url, $Email = [string][char]1, [string][char]2, [string][char]3, [string][char]4
     foreach ($Value in $SecretValues) {
-        $Line = $Line.Replace($Value, '[redacted]')
+        $Line = $Line.Replace($Value, $Redacted)
     }
-    $Line = $Line -replace '(?i)\b(?:https?|file)://[^\s]+', '[URL]'
+    $Line = $Line -replace '(?i)\b(?:https?|file)://[^\s]+', $Url
     foreach ($Path in $RedactPaths) {
         if ($Path) {
             foreach ($Spelling in @($Path, $Path.Replace('\', '/'), $Path.Replace('\', '\\'))) {
-                $Line = $Line -ireplace [regex]::Escape($Spelling), '[runner]'
+                $Line = $Line -ireplace [regex]::Escape($Spelling), $Runner
             }
         }
     }
     foreach ($Name in $RedactNames) {
-        if ($Name) { $Line = $Line -ireplace [regex]::Escape($Name), '[runner]' }
+        if ($Name) { $Line = $Line -ireplace [regex]::Escape($Name), $Runner }
     }
-    $Line = $Line -replace '(?i)[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}', '[email]'
+    $Line = $Line -replace '(?i)[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}', $Email
+    $Line = $Line.Replace($Runner, '[runner]').Replace($Redacted, '[redacted]').Replace($Url, '[URL]').Replace($Email, '[email]')
     if ($Line -match '(?i)(token|password|passphrase|secret|credential|api[_-]?key|access[_-]?key|private[_-]?key|authorization|cookie)["'']?\s*[:=]|\b(bearer|basic)\s+\S+|-----.*PRIVATE KEY-----|\b(gh[pousr]_|github_pat_|sk-|xox[baprs]-|AIza|eyJ)[A-Za-z0-9_.-]+') {
         return '[credential data redacted]'
     }

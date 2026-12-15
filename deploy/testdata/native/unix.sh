@@ -48,14 +48,17 @@ failure_excerpt() {
       line = $0
       gsub(/\033\[[0-?]*[ -\/]*[@-~]/, "", line)
       gsub(/[[:cntrl:]]/, " ", line)
-      for (name in secrets) line = redact(line, secrets[name], "[redacted]")
-      gsub(/([Hh][Tt][Tt][Pp][Ss]?|[Ff][Ii][Ll][Ee]):\/\/[^[:space:]]+/, "[URL]", line)
+      # Control characters mark replacements until every value is redacted,
+      # so a later value such as LOGNAME=runner cannot rewrite a placeholder.
+      for (name in secrets) line = redact(line, secrets[name], "\002")
+      gsub(/([Hh][Tt][Tt][Pp][Ss]?|[Ff][Ii][Ll][Ee]):\/\/[^[:space:]]+/, "\003", line)
       for (i = 1; i <= count; i++) {
         path = ENVIRON[names[i]]
-        if (path ~ /^\/var\//) line = redact(line, "/private" path, "[runner]")
-        line = redact(line, path, "[runner]")
+        if (path ~ /^\/var\//) line = redact(line, "/private" path, "\001")
+        line = redact(line, path, "\001")
       }
-      gsub(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z][A-Za-z]+/, "[email]", line)
+      gsub(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z][A-Za-z]+/, "\004", line)
+      line = redact(redact(redact(redact(line, "\001", "[runner]"), "\002", "[redacted]"), "\003", "[URL]"), "\004", "[email]")
       if (tolower(line) ~ /(token|password|passphrase|secret|credential|api[_-]?key|access[_-]?key|private[_-]?key|authorization|cookie)["\047]?[[:space:]]*[:=]|(^|[^[:alnum:]_])(bearer|basic)[[:space:]]+[^[:space:]]|(^|[^[:alnum:]_])(gh[pousr]_|github_pat_|sk-|xox[baprs]-|aiza|eyj)[a-z0-9_.-]+/)
         line = "[credential data redacted]"
       if (length(line) > 1000) line = substr(line, 1, 1000) " ..."
