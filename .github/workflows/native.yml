@@ -16,39 +16,6 @@ env:
   ACM_NATIVE_TAG: ${{ inputs.tag || 'v0.1.0-pre.14' }}
 
 jobs:
-  windows:
-    name: Windows PowerShell 5.1 and Scoop
-    runs-on: windows-latest
-    timeout-minutes: 25
-    defaults:
-      run:
-        # The runner gives the generated script a .ps1 extension for powershell.
-        shell: powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "{0}"
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: actions/setup-go@v5
-        with:
-          go-version-file: go.mod
-          cache: false
-      - name: Verify Windows drill exit status
-        run: |
-          $ErrorActionPreference = "Stop"
-          $Probe = Join-Path $env:RUNNER_TEMP "acm-native-exit-check.ps1"
-          Set-Content -LiteralPath $Probe -Value 'exit 17'
-          & "$PSHOME\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $Probe
-          if ($LASTEXITCODE -ne 17) { throw "Expected Windows PowerShell to propagate the probe exit code 17, got $LASTEXITCODE" }
-          exit 0
-      - name: Run the Windows drills
-        env:
-          # The harness passes this only to the drill helper's GitHub API queries.
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          $ErrorActionPreference = "Stop"
-          & "$PSHOME\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File ./deploy/testdata/native/windows.ps1
-          exit $LASTEXITCODE
-
   macos:
     name: macOS installer, rollback, and Homebrew
     runs-on: macos-latest

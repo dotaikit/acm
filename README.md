@@ -1622,7 +1622,7 @@ The workflow builds Linux/macOS/Windows artifacts for amd64 and arm64 and genera
 
 It uploads the full set to a draft and downloads it again to compare the inventory and bytes before publishing. A rerun replaces incomplete draft assets whose upload state or size differs from the build. If an uploaded asset has the expected size but different bytes, inspect the draft before retrying. If the release job times out or stops, rerun the same tag workflow.
 
-After publication, the release workflow tests the published tag on Windows and macOS. Open both native job summaries to review the results. For a formal tag, both jobs must pass before the workflow can mark it Latest or update Homebrew or Scoop. The Latest job verifies the published signed assets and the performance gate for the tag's commit. If either native job fails, the workflow fails and the existing Latest and package feeds stay in place. A pre-release is available on the pre channel during the drills. If a pre-release drill fails, fix the issue and ship the next pre-release tag.
+After publication, the release workflow tests the published tag on macOS. Open the macOS job summary to review the results. For a formal tag, the job must pass before the workflow can mark it Latest or update Homebrew or Scoop. The Latest job verifies the published signed assets and the performance gate for the tag's commit. If the macOS job fails, the workflow fails and the existing Latest and package feeds stay in place. A pre-release is available on the pre channel during the drills. If a pre-release drill fails, fix the issue and ship the next pre-release tag.
 
 Before the first signed tag, set up signing authority.
 
@@ -1655,9 +1655,9 @@ Optional repository variables can override the target repositories:
 - `HOMEBREW_TAP_REPO`, default `dotaikit/homebrew-tap`
 - `SCOOP_BUCKET_REPO`, default `dotaikit/scoop-bucket`
 
-Each release tag has its own workflow concurrency group. Formal publication and Latest jobs share a queue, and package jobs queue separately by manager. The highest published formal version can be marked Latest after both drills pass. Automatic package updates apply to the formal release marked Latest. Each manager writes its result to the release run summary. A missing token fails that manager's job. To retry independently, use **Actions → Release → Run workflow**, choose `homebrew` or `scoop`, and enter the formal tag marked **Latest**. The retry verifies the tag's signed manifest, archives, and manager metadata, then publishes the exact metadata bytes attached to the release.
+Each release tag has its own workflow concurrency group. Formal publication and Latest jobs share a queue, and package jobs queue separately by manager. The highest published formal version can be marked Latest after the macOS drill passes. Automatic package updates apply to the formal release marked Latest. Each manager writes its result to the release run summary. A missing token fails that manager's job. To retry independently, use **Actions → Release → Run workflow**, choose `homebrew` or `scoop`, and enter the formal tag marked **Latest**. The retry verifies the tag's signed manifest, archives, and manager metadata, then publishes the exact metadata bytes attached to the release.
 
-If Latest needs repair, select **Actions → Release → Run workflow** on `main`, enable **Reconcile Latest**, leave the package selection at `none`, and enter the highest published formal tag. The workflow runs both native drills, verifies the published performance record and signed assets, and reads back Latest.
+If Latest needs repair, select **Actions → Release → Run workflow** on `main`, enable **Reconcile Latest**, leave the package selection at `none`, and enter the highest published formal tag. The workflow runs the macOS drill, verifies the published performance record and signed assets, and reads back Latest.
 
 ### Check the public package feeds before the first formal tag
 

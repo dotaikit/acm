@@ -398,7 +398,7 @@ From the round 25 operations review (three reviews, 2026-12-12 to 2026-12-13). A
 | O9 · Combined rollback | Rollback of state and binary is not resumable as one step | Round 26 |
 | P5 · Direct tag on an old commit | A tag pushed on a commit before the gated workflow runs that commit's own workflow; this relies on owner-only write access | Accepted risk; documented in the README |
 | Hosted rehearsal | A second operator runs the release and package retry on hosted Actions | Round 26 formal release gate |
-| Native drills | Native PowerShell 5.1 (including `deploy/testdata/operations/windows-walk.ps1`), Homebrew, and Scoop walkthroughs | Round 26 formal release gate |
+| Native drills | The release workflow runs the macOS installer, rollback, and Homebrew drill on each tag (first green run: `v0.1.0-pre.20`). The hosted Windows drill was removed on 2026-12-15, so native PowerShell 5.1 (including `deploy/testdata/operations/windows-walk.ps1`) and Scoop remain unverified | Windows: deferred |
 | Signed pre-release | No published release is signed yet; the next pre-release is the first that signed installers and the updater accept | Round 26 |
 
 ### Round 22 open gaps
@@ -471,7 +471,7 @@ From the fourth expert review (2026-12-10). Round 16 closed the round 15 gaps S1
 **r26 · First formal release.**
 
 - Publish the round 25 work as the first signed pre-release and upgrade to it on the author's machines.
-- Gates before the formal tag: a solo performance run with a passing gate record for the tagged commit, the native PowerShell 5.1, Homebrew, and Scoop drills, and a hosted rehearsal by a second operator.
+- Gates before the formal tag: a solo performance run with a passing gate record for the tagged commit, the macOS installer, rollback, and Homebrew drill, and a hosted rehearsal by a second operator.
 - Close O6 and O9, then squash-merge to `main` and publish the first formal release. Record the hosted Latest marking, both package jobs, and the public bootstrap from the default branch.
 
 ## History

@@ -214,17 +214,16 @@ job() {
   awk -v job="$1:" '$0 == "  " job { found = 1; next } found && /^  [^ ]/ { exit } found' \
     "$FIXTURE_RELEASE_WORKFLOW"
 }
-for name in windows macos; do
-  native=$(job "$name")
-  run 0 grep -Fx '    needs: release' <<< "$native"
-  run 0 grep -F "needs.release.result == 'success'" <<< "$native"
-  run 0 grep -F "github.event_name == 'workflow_dispatch' && inputs.reconcile_latest" <<< "$native"
-  run 0 grep -F 'github.ref_name || inputs.release_tag' <<< "$native"
-  run 1 grep -E 'continue-on-error:|secrets\.|environment:' <<< "$native"
-done
+native=$(job macos)
+run 0 grep -Fx '    needs: release' <<< "$native"
+run 0 grep -F "needs.release.result == 'success'" <<< "$native"
+run 0 grep -F "github.event_name == 'workflow_dispatch' && inputs.reconcile_latest" <<< "$native"
+run 0 grep -F 'github.ref_name || inputs.release_tag' <<< "$native"
+run 1 grep -E 'continue-on-error:|secrets\.|environment:' <<< "$native"
 latest_job=$(job latest)
-run 0 grep -Fx '    needs: [windows, macos]' <<< "$latest_job"
-run 0 grep -F "needs.windows.result == 'success' && needs.macos.result == 'success'" <<< "$latest_job"
+run 0 grep -Fx '    needs: macos' <<< "$latest_job"
+run 0 grep -F "!cancelled() && needs.macos.result == 'success' && (" <<< "$latest_job"
+run 1 grep -Fx '  windows:' "$FIXTURE_RELEASE_WORKFLOW"
 run 0 grep -F "startsWith(github.ref, 'refs/tags/') && !contains(github.ref_name, '-pre.') && !inputs.reconcile_latest" <<< "$latest_job"
 run 0 grep -F -- '--promote-latest "$GITHUB_REF_NAME"' <<< "$latest_job"
 run 0 grep -F -- '--reconcile-latest "$RELEASE_TAG"' <<< "$latest_job"

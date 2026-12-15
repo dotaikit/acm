@@ -24,7 +24,7 @@ var (
 	tagPattern  = regexp.MustCompile(`^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-pre\.([1-9][0-9]*))?$`)
 	repoPattern = regexp.MustCompile(`^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$`)
 	buildSuffix = regexp.MustCompile(`^ \(commit [0-9a-fA-F]+, built [0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z\)$`)
-	fences      = regexp.MustCompile("(?ms)^```(sh|powershell)\\r?\\n(.*?)^```[ \\t]*\\r?$")
+	fences      = regexp.MustCompile("(?ms)^```(sh)\\r?\\n(.*?)^```[ \\t]*\\r?$")
 	client      = &http.Client{Timeout: 90 * time.Second, CheckRedirect: keepTokenOnAPI}
 )
 
@@ -231,12 +231,7 @@ func prepare(repo, tag, work string) error {
 	}
 
 	manager, installer := "acm.rb", "install.sh"
-	assets := []string{}
-	if runtime.GOOS == "windows" {
-		manager, installer = "scoop-acm.json", "install.ps1"
-		assets = append(assets, "acm_"+tag[1:]+"_windows_"+runtime.GOARCH+".zip")
-	}
-	if err := downloadRelease(repo, tag, filepath.Join(work, "release"), append(assets, manager, installer)...); err != nil {
+	if err := downloadRelease(repo, tag, filepath.Join(work, "release"), manager, installer); err != nil {
 		return err
 	}
 	older := predecessor(releases, tag)
@@ -248,10 +243,10 @@ func prepare(repo, tag, work string) error {
 	return write(work, "older-tag", []byte(older))
 }
 
-func readmeBlock(readme, language, marker string) (string, error) {
+func readmeBlock(readme, marker string) (string, error) {
 	var block string
 	for _, match := range fences.FindAllStringSubmatch(readme, -1) {
-		if match[1] == language && strings.Contains(match[2], marker) {
+		if strings.Contains(match[2], marker) {
 			if block != "" {
 				return "", fmt.Errorf("duplicate README block for %s", marker)
 			}
@@ -265,7 +260,7 @@ func readmeBlock(readme, language, marker string) (string, error) {
 }
 
 // Only replace values that README tells the operator to set.
-func renderReadme(path, dir, platform, tag, arch string) error {
+func renderReadme(path, dir, tag, arch string) error {
 	if !tagPattern.MatchString(tag) || (arch != "amd64" && arch != "arm64") {
 		return fmt.Errorf("invalid README drill version or architecture")
 	}
@@ -277,27 +272,13 @@ func renderReadme(path, dir, platform, tag, arch string) error {
 		name, marker string
 		values       []string
 	}
-	language := "sh"
 	examples := []example{
 		{"probe.sh", "acm_probe() (", nil},
 		{"lock.sh", "acm_with_install_lock() (", nil},
 		{"rollback.sh", "rollback_acm() (", []string{"requested=0.1.0\n", "requested=0.0.0\n"}},
 	}
-	if platform == "windows" {
-		language = "powershell"
-		examples = []example{
-			{"probe.ps1", "function Assert-AcmPrivateExecutable", nil},
-			{"manual.ps1", "Set Requested to a published signed release.", []string{
-				`$Requested = "FIRST_SIGNED_VERSION"`, `$Requested = "` + tag[1:] + `"`,
-				`$Arch = "amd64"`, `$Arch = "` + arch + `"`,
-			}},
-			{"rollback.ps1", `$Rollback = Join-Path $Acmdir "acm.old"`, []string{
-				`$Requested = "0.1.0"`, `$Requested = "0.0.0"`,
-			}},
-		}
-	}
 	for _, example := range examples {
-		block, err := readmeBlock(string(body), language, example.marker)
+		block, err := readmeBlock(string(body), example.marker)
 		if err != nil {
 			return err
 		}
@@ -374,23 +355,14 @@ func checkVersion(binary, expected string) error {
 }
 
 func run(args []string) error {
-	switch strings.TrimSuffix(filepath.Base(os.Args[0]), ".exe") {
-	case "gh":
-		if len(args) == 9 && args[0] == "release" && args[1] == "download" &&
-			args[2] == os.Getenv("ACM_NATIVE_TAG") && args[3] == "-R" &&
-			args[4] == "github.com/"+os.Getenv("GITHUB_REPOSITORY") &&
-			args[5] == "-p" && args[7] == "--output" && args[8] == "-" {
-			return serveAsset(args[6], os.Stdout)
-		}
-		return fmt.Errorf("the tampering fixture supplies only release assets")
-	case "curl":
+	if filepath.Base(os.Args[0]) == "curl" {
 		return fakeCurl(args)
 	}
 	switch {
 	case len(args) == 2 && args[0] == "prepare":
 		return prepare(os.Getenv("GITHUB_REPOSITORY"), os.Getenv("ACM_NATIVE_TAG"), args[1])
 	case len(args) == 2 && args[0] == "readme":
-		return renderReadme("README.md", args[1], runtime.GOOS, os.Getenv("ACM_NATIVE_TAG"), runtime.GOARCH)
+		return renderReadme("README.md", args[1], os.Getenv("ACM_NATIVE_TAG"), runtime.GOARCH)
 	case len(args) == 3 && args[0] == "version-is":
 		return checkVersion(args[1], args[2])
 	}

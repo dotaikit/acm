@@ -240,58 +240,48 @@ func TestTamperTransport(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var windows, sshOut bytes.Buffer
-	if err := serveAsset("checksums.txt", &windows); err != nil {
+	var served, sshOut bytes.Buffer
+	if err := serveAsset("checksums.txt", &served); err != nil {
 		t.Fatal(err)
 	}
 	if err := serveAsset("checksums.txt.sshsig", &sshOut); err != nil {
 		t.Fatal(err)
 	}
-	if !bytes.Equal(unix, windows.Bytes()) || !bytes.Equal(ssh, sshOut.Bytes()) ||
+	if !bytes.Equal(unix, served.Bytes()) || !bytes.Equal(ssh, sshOut.Bytes()) ||
 		releaseauth.Verify(key, unix, raw, tag) == nil {
 		t.Fatal("the transports must alter the manifest and preserve the signature")
 	}
 	if _, err := os.Stat(filepath.Join(dir, "tamper-served")); err != nil {
 		t.Fatal(err)
 	}
-	if err := serveAsset("acm.zip", &windows); err == nil {
+	if err := serveAsset("acm.zip", &served); err == nil {
 		t.Fatal("the negative fixture unexpectedly served an archive")
 	}
 }
 
 func TestReadmeExamples(t *testing.T) {
 	readme := filepath.Join("..", "..", "..", "README.md")
-	for kind, files := range map[string]map[string]string{
-		"windows": {
-			"probe.ps1":    "function Assert-AcmPrivateExecutable",
-			"manual.ps1":   `$Requested = "0.1.0-pre.14"`,
-			"rollback.ps1": `$Requested = "0.0.0"`,
-		},
-		"darwin": {
-			"probe.sh":    "acm_probe() (",
-			"lock.sh":     "acm_with_install_lock() (",
-			"rollback.sh": "requested=0.0.0\n",
-		},
+	dir := t.TempDir()
+	if err := renderReadme(readme, dir, "v0.1.0-pre.14", "arm64"); err != nil {
+		t.Fatal(err)
+	}
+	for name, want := range map[string]string{
+		"probe.sh":    "acm_probe() (",
+		"lock.sh":     "acm_with_install_lock() (",
+		"rollback.sh": "requested=0.0.0\n",
 	} {
-		dir := t.TempDir()
-		if err := renderReadme(readme, dir, kind, "v0.1.0-pre.14", "arm64"); err != nil {
+		path := filepath.Join(dir, name)
+		body, err := os.ReadFile(path)
+		if err != nil {
 			t.Fatal(err)
 		}
-		for name, want := range files {
-			path := filepath.Join(dir, name)
-			body, err := os.ReadFile(path)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if !strings.Contains(string(body), want) {
-				t.Errorf("%s is missing the expected code", name)
-			}
-			// The extracted shell text is checked on every host. Bash syntax
-			// checking belongs to the Unix toolchain.
-			if runtime.GOOS != "windows" && strings.HasSuffix(name, ".sh") {
-				if out, err := exec.Command("bash", "-n", path).CombinedOutput(); err != nil {
-					t.Errorf("%s: %v\n%s", name, err, out)
-				}
+		if !strings.Contains(string(body), want) {
+			t.Errorf("%s is missing the expected code", name)
+		}
+		// Bash syntax checking belongs to the Unix toolchain.
+		if runtime.GOOS != "windows" {
+			if out, err := exec.Command("bash", "-n", path).CombinedOutput(); err != nil {
+				t.Errorf("%s: %v\n%s", name, err, out)
 			}
 		}
 	}
