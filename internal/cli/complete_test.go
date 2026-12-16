@@ -97,7 +97,7 @@ func TestCompletionCandidates(t *testing.T) {
 			}
 		})
 	}
-	for _, verb := range []string{"use", "show", "edit", "rename", "remove", "import"} {
+	for _, verb := range []string{"use", "show", "edit", "rename", "remove", "import", "export"} {
 		got, _ := completionNames(t, options, "config", verb, "codex", "")
 		if !slices.Equal(got, []string{"relay'$;&[x]", "résumé", "work", "work space"}) {
 			t.Errorf("config %s candidates: %q", verb, got)

@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"runtime"
 	"slices"
 	"strings"
 
@@ -534,6 +535,57 @@ func runConfigImport(stdout, stderr io.Writer, options Options, call *parsed) in
 	}
 	printOutcome(stdout, fmt.Sprintf("Imported %s/%s", client, name))
 	return 0
+}
+
+func runConfigExport(stdout, stderr io.Writer, options Options, call *parsed) int {
+	home, code := needHome(options, stderr)
+	if code != 0 {
+		return code
+	}
+	to, _ := call.flag("to")
+	if to == "" {
+		writeUsageError(stderr, call.node, "--to <dir> is required")
+		return 2
+	}
+	asJSON := call.boolFlag("json")
+	result, err := core.SwitchExport(home, call.arg(0), call.arg(1), to)
+	if err != nil {
+		if asJSON {
+			writeJSON(stdout, commandFailureJSON{Error: publicErrorText(err)})
+		}
+		return printCLIError(stderr, err)
+	}
+	fmt.Fprintln(stderr, "acm: warning: "+publicText(result.Dir+" holds credentials. Keep it private and delete it after importing."))
+	if result.CustomFieldsUnreadable {
+		fmt.Fprintln(stderr, "acm: warning: Could not read custom field registrations. Check the destination's tracked fields before importing.")
+	} else if len(result.CustomFields) > 0 {
+		fmt.Fprintln(stderr, "acm: note: Run these commands on the destination before importing to track the same custom fields.")
+		for _, field := range result.CustomFields {
+			fmt.Fprintf(stderr, "  acm config field add %s %s %s\n", result.Client, exportFieldArg(field.File), exportFieldArg(field.Key))
+		}
+	}
+	if asJSON {
+		return writeJSON(stdout, configExportJSON{Client: result.Client, Name: result.Name, Dir: result.Dir, Files: result.Files})
+	}
+	printOutcome(stdout, fmt.Sprintf("Exported %s/%s to %s", result.Client, result.Name, result.Dir))
+	return 0
+}
+
+// Keep simple field names readable and quote shell punctuation in custom keys.
+func exportFieldArg(value string) string {
+	value = publicText(value)
+	prefix := ""
+	if isFlagToken(value) {
+		prefix = "-- "
+	}
+	if strings.Trim(value, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.-") == "" {
+		return prefix + value
+	}
+	quote := "'\\''"
+	if runtime.GOOS == "windows" {
+		quote = "''" // PowerShell
+	}
+	return prefix + "'" + strings.ReplaceAll(value, "'", quote) + "'"
 }
 
 func runConfigEdit(stdout, stderr io.Writer, options Options, call *parsed) int {

@@ -216,7 +216,7 @@ func positionalCompletions(options Options, node *cmdNode, args []string) []comp
 		return readCompletions(options, func(home string) ([]string, error) {
 			return core.CompletionVersions(home, client)
 		})
-	case "config use", "config show", "config edit", "config rename", "config remove", "config import":
+	case "config use", "config show", "config edit", "config rename", "config remove", "config import", "config export":
 		if index == 1 {
 			return readCompletions(options, func(home string) ([]string, error) {
 				return core.CompletionConfigNames(home, client)

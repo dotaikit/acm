@@ -65,6 +65,13 @@ func writeJSON(stdout io.Writer, value any) int {
 	return 0
 }
 
+type configExportJSON struct {
+	Client string   `json:"client"`
+	Name   string   `json:"name"`
+	Dir    string   `json:"dir"`
+	Files  []string `json:"files"`
+}
+
 type versionJSON struct {
 	Version   string `json:"version"`
 	Commit    string `json:"commit"`

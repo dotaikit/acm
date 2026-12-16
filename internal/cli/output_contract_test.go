@@ -132,6 +132,7 @@ func TestJSONShapesArePinned(t *testing.T) {
 		{[]string{"config", "status", "codex", "--json"}, append([]string{"clients"}, prefixed("clients[].", status...)...)},
 		{[]string{"config", "list", "--json"}, append(append([]string{"clients", "clients[].configs"}, prefixed("clients[].", status...)...), prefixed("clients[].configs[].", "name", "description", "current")...)},
 		{[]string{"config", "show", "codex", "work", "--json"}, []string{"client", "name", "description", "login", "identity", "endpoint", "model", "key_set", "credentials", "current"}},
+		{[]string{"config", "export", "codex", "work", "--to", filepath.Join(home, "export"), "--json"}, []string{"client", "name", "dir", "files"}},
 		{[]string{"config", "diff", "--json"}, append(append([]string{"clients"}, prefixed("clients[].", "client", "config", "busy", "config_changes", "base_changes", "warnings")...), prefixed("clients[].config_changes[].", change...)...)},
 		{[]string{"config", "diff", "codex", "--json"}, append(append([]string{"clients"}, prefixed("clients[].", "client", "config", "busy", "config_changes", "base_changes", "warnings")...), prefixed("clients[].config_changes[].", change...)...)},
 		{[]string{"config", "backups", "--json"}, append([]string{"backups"}, prefixed("backups[].", "client", "time", "reason", "path")...)},

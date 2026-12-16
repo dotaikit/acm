@@ -299,6 +299,7 @@ func buildCommands() *cmdNode {
 					{name: "show", summary: "Show a saved config.", positionals: []posSpec{clientPos, namePos}, flags: []flagSpec{jsonFlag}, run: runConfigShow, example: "acm config show codex work"},
 					{name: "create", summary: "Create a config from an API key.", positionals: []posSpec{clientPos, {name: "name"}}, flags: []flagSpec{description, endpoint, endpointStdin, endpointFile, model, apiKey}, run: runConfigCreate, example: "acm config create codex work --model demo"},
 					{name: "import", summary: "Import a config from the live files or a directory.", positionals: []posSpec{clientPos, namePos}, flags: []flagSpec{description, {name: "from", value: "dir", help: "Import from this directory instead of the live files."}}, run: runConfigImport, example: "acm config import codex work"},
+					{name: "export", summary: "Write a saved config's files to a directory.", note: "Writes the client's own files for 'acm config import --from'. The files hold credentials. Choose a new or empty directory under an existing parent. On Unix, the directory has mode 0700 and the files have mode 0600. On Windows, access follows the parent directory's ACL.", usage: "acm config export <client> <name> --to <dir> [--json]", positionals: []posSpec{clientPos, namePos}, flags: []flagSpec{{name: "to", value: "dir", help: "Write the files into this new or empty directory (required)."}, jsonFlag}, run: runConfigExport, example: "acm config export codex work --to ./work-codex"},
 					{name: "edit", summary: "Change a saved config.", usage: "acm config edit <client> <name> [--description <text>] [--endpoint <url> | --endpoint-stdin | --endpoint-file <path>] [--model <name>] [--api-key-stdin] [--keep-live | --take-config]", positionals: []posSpec{clientPos, namePos}, flags: []flagSpec{description, endpoint, endpointStdin, endpointFile, model, apiKey, keep, take}, run: runConfigEdit, example: "acm config edit codex work --description desk"},
 					{name: "rename", summary: "Rename a saved config.", positionals: []posSpec{clientPos, {name: "old", required: true}, {name: "new", required: true}}, run: runConfigRename, example: "acm config rename codex work desk"},
 					{name: "remove", summary: "Remove a saved config.", positionals: []posSpec{clientPos, namePos}, flags: []flagSpec{yes}, run: runConfigRemove, example: "acm config remove codex work"},
@@ -419,7 +420,10 @@ func parseAt(node *cmdNode, args []string) (*parsed, error) {
 		if isFlagToken(arg) {
 			name, value, extra, err := takeFlag(node, args, i)
 			if err != nil {
-				if node.commandPath() != "acm config diff" && node.commandPath() != "acm upgrade" {
+				switch node.commandPath() {
+				case "acm config diff", "acm config export", "acm upgrade":
+					// Keep parsing so --json works on either side of the error.
+				default:
 					return nil, err
 				}
 				if flagError == nil {
@@ -489,7 +493,8 @@ func takeFlag(node *cmdNode, args []string, index int) (name, value string, extr
 	if hasInline {
 		return name, inline, 0, nil
 	}
-	if index+1 >= len(args) || args[index+1] == "--" {
+	if index+1 >= len(args) || args[index+1] == "--" ||
+		(name == "to" && node.name == "export" && isFlagToken(args[index+1])) {
 		return "", "", 0, &parseError{node: node, what: fmt.Sprintf("flag --%s needs a value", name)}
 	}
 	return name, args[index+1], 1, nil
@@ -548,7 +553,10 @@ func validateParsed(call *parsed) error {
 	if oneOf > 0 && oneCount == 0 {
 		return &parseError{node: node, what: "missing " + node.oneOfText()}
 	}
-	if value, ok := call.flags["to"]; ok {
+	if from, present := call.flag("from"); present && from == "" {
+		return &parseError{node: node, what: "flag --from needs a non-empty directory path"}
+	}
+	if value, ok := call.flags["to"]; ok && node.flagSpec("to").value == "config|base|all" {
 		switch value {
 		case "config", "base", "all":
 		default:

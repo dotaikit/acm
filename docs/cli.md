@@ -63,7 +63,7 @@ Unless specified below, 0 means success, including a cancelled prompt or a no-op
 | `client shell` | Follow the general rule. |
 | `config list` | 1 if the named client is busy. An all-client listing reports per-client problems under their headings and exits 0. |
 | `config status` | 1 if the named client is busy, has a missing config, or has a read error. Reporting those states for all clients exits 0. |
-| `config use`, `config show`, `config create`, `config import`, `config edit`, `config rename`, `config remove`, `config save`, `config discard` | Follow the general rule. Choosing to keep conflicting live values on use or edit returns 1. |
+| `config use`, `config show`, `config create`, `config import`, `config export`, `config edit`, `config rename`, `config remove`, `config save`, `config discard` | Follow the general rule. Choosing to keep conflicting live values on use or edit returns 1. |
 | `config diff` | 0 after reading the diff, even when there are unsaved changes. A named client that is busy or lacks a current config exits 1. The all-client command skips clients without a current config and reports held locks. |
 | `config backups`, `config field list`, `config field add`, `config field remove` | Follow the general rule. |
 | `schema list`, `schema show`, `schema update`, `schema source`, `schema import` | Follow the general rule. |

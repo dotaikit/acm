@@ -71,6 +71,7 @@ func TestEveryCommandOutputContract(t *testing.T) {
 		"config show":             {args: "codex work", shape: "record", stdout: "https://relay.example/v1/[redacted]/models"},
 		"config create":           {args: "codex new --api-key-stdin", input: "fixture-private-key\n", shape: "outcome", stdout: "Created codex/new.", stderr: "Run 'acm config use"},
 		"config import":           {args: "codex new", shape: "outcome", stdout: "Imported codex/new."},
+		"config export":           {args: "codex work --to EXPORT", shape: "outcome", stdout: "Exported codex/work to ", stderr: "holds credentials"},
 		"config edit":             {args: "codex other --description edited", shape: "outcome", stdout: "Updated codex/other."},
 		"config rename":           {args: "codex other new", shape: "outcome", stdout: "Renamed codex/other to new."},
 		"config remove":           {args: "codex other", shape: "outcome", stdout: "Removed codex/other."},
@@ -117,6 +118,9 @@ func TestEveryCommandOutputContract(t *testing.T) {
 					for i, arg := range args {
 						if arg == "SCHEMA" {
 							args[i] = filepath.Join(home, "schema.json")
+						}
+						if arg == "EXPORT" {
+							args[i] = filepath.Join(home, "export")
 						}
 					}
 					if format != "" {
