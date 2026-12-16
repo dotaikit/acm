@@ -697,6 +697,19 @@ func TestSwitchHelpListsCommand(t *testing.T) {
 	}
 }
 
+func TestSwitchDiscardWithoutChangesNeedsNoConfirmation(t *testing.T) {
+	home := t.TempDir()
+	markInstalled(t, home, "codex")
+	seedSwitchConfigs(t, home)
+	if code, _, stderr := run3(t, home, false, "", "config", "use", "codex", "apikey"); code != 0 {
+		t.Fatal(stderr)
+	}
+	code, stdout, stderr := run3(t, home, false, "", "config", "discard", "codex")
+	if code != 0 || stdout != "Nothing to discard.\n" || stderr != "" {
+		t.Fatalf("discard = %d %q %q", code, stdout, stderr)
+	}
+}
+
 func TestSwitchRestoreWithoutAppliedRecord(t *testing.T) {
 	for _, scenario := range []string{"missing", "corrupt", "empty name", "never applied"} {
 		t.Run(scenario, func(t *testing.T) {
@@ -734,6 +747,36 @@ func TestSwitchRestoreWithoutAppliedRecord(t *testing.T) {
 			}
 			assertRegularFile(t, live, edited)
 		})
+	}
+}
+
+func TestSwitchPromptWarnsOnceAboutMissingCredentialKeys(t *testing.T) {
+	home := t.TempDir()
+	markInstalled(t, home, "codex")
+	seedSwitchConfigs(t, home)
+	if code, _, stderr := run3(t, home, false, "", "config", "use", "codex", "apikey"); code != 0 {
+		t.Fatal(stderr)
+	}
+	live := filepath.Join(home, ".codex", "auth.json")
+	const edited = `{"other":"replacement-secret"}`
+	mustWriteFile(t, live, edited, 0o600)
+	const warning = "auth.json is replaced as a whole file. Fields the live copy is missing will be dropped from the current config."
+	for _, target := range []string{"apikey", "chatgpt"} {
+		code, stdout, stderr := run3(t, home, true, "\n", "config", "use", "codex", target)
+		if code != 0 || stdout != "" || strings.Count(stderr, warning) != 1 || !strings.Contains(stderr, "Save, discard, or cancel?") || strings.Contains(stderr, "replacement-secret") {
+			t.Errorf("switch to %s = %d %q %q", target, code, stdout, stderr)
+		}
+		assertRegularFile(t, live, edited)
+	}
+	code, stdout, stderr := run3(t, home, false, "", "config", "diff", "codex")
+	if code != 0 || stderr != "acm: warning: "+warning+"\n" || strings.Contains(stdout, warning) || strings.Contains(stdout, "replacement-secret") {
+		t.Errorf("diff = %d %q %q", code, stdout, stderr)
+	}
+	code, stdout, stderr = run3(t, home, false, "", "config", "diff", "codex", "--json")
+	var result diffListJSON
+	if code != 0 || stderr != "" || strings.Contains(stdout, "replacement-secret") || json.Unmarshal([]byte(stdout), &result) != nil ||
+		len(result.Clients) != 1 || len(result.Clients[0].Warnings) != 1 || result.Clients[0].Warnings[0] != "note: "+warning {
+		t.Errorf("diff --json = %d %q %q", code, stdout, stderr)
 	}
 }
 

@@ -149,6 +149,35 @@ func TestVerbHelpDescribesEveryFlag(t *testing.T) {
 	walk(commands())
 }
 
+func TestExclusiveFlagUsage(t *testing.T) {
+	const endpoint = "[--endpoint <url> | --endpoint-stdin | --endpoint-file <path>]"
+	for _, tc := range []struct{ command, want string }{
+		{"config create", "acm config create <client> [name] [--description <text>] " + endpoint + " [--model <name>] [--api-key-stdin]"},
+		{"config edit", "acm config edit <client> <name> [--description <text>] " + endpoint + " [--model <name>] [--api-key-stdin] [--keep-live | --take-config]"},
+		{"schema source", "acm schema source <client> --url <url> | --url-file <path> | --url-stdin | --command <command>"},
+	} {
+		code, stdout, stderr := runAt(t, strings.Fields(tc.command+" --help")...)
+		if code != 0 || stderr != "" || !strings.Contains(stdout, "\n  "+tc.want+"\n") {
+			t.Errorf("%s help = %d %q %q", tc.command, code, stdout, stderr)
+		}
+	}
+}
+
+func TestExclusiveFlagDiagnostics(t *testing.T) {
+	for _, tc := range []struct{ args, want string }{
+		{"config use codex work --take-config --keep-live", "conflicting flags --keep-live and --take-config"},
+		{"config use codex work --take-config --keep-live --discard --save", "conflicting flags --save and --discard"},
+		{"config edit codex work --take-config --keep-live --endpoint-file=path --endpoint-stdin", "conflicting flags --endpoint-stdin and --endpoint-file"},
+		{"config create codex work --endpoint-file=path --endpoint-stdin --endpoint=value", "conflicting flags --endpoint and --endpoint-stdin and --endpoint-file"},
+		{"schema source codex --url-stdin --url-file=path --command=value --url=value", "conflicting flags --url and --command and --url-file and --url-stdin"},
+		{"schema source codex", "missing --url <url> | --command <command> | --url-file <path> | --url-stdin"},
+	} {
+		if _, err := parseCommand(strings.Fields(tc.args)); err == nil || err.Error() != tc.want {
+			t.Errorf("%s: got %v, want %q", tc.args, err, tc.want)
+		}
+	}
+}
+
 func TestArgumentErrorsNameTheArgument(t *testing.T) {
 	for _, c := range []struct {
 		args []string

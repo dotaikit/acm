@@ -168,7 +168,8 @@ func TestRecoveryRejectsInvalidUnchangedCredential(t *testing.T) {
 	}
 	applied := switchAppliedDir(home, "codex")
 	before := liveSnapshot(t, auth, toml, filepath.Join(applied, stackStateFile), filepath.Join(applied, "journal.json"))
-	err := settleStackJournal(home, codexSwitchSpec())
+	spec, _ := switchSpec("codex")
+	err := settleStackJournal(home, spec)
 	requireRefusedUnchanged(t, err, before, auth, nothingChanged)
 }
 
@@ -180,7 +181,8 @@ func TestLegacyRecoveryRejectsInvalidCredentialBeforeBackup(t *testing.T) {
 	if err := saveStackState(home, "codex", state); err != nil {
 		t.Fatal(err)
 	}
-	_, err := stackRecoverSwitch(home, codexSwitchSpec(), stackJournal{})
+	spec, _ := switchSpec("codex")
+	_, err := stackRecoverSwitch(home, spec, stackJournal{})
 	requireRefusedUnchanged(t, err, map[string]string{live: "{}"}, live, nothingChanged)
 	if _, err := os.Stat(filepath.Join(home, ".acm", "backups")); !os.IsNotExist(err) {
 		t.Errorf("created a backup before rejecting malformed credentials: %v", err)
@@ -301,7 +303,8 @@ func TestImportSettlesPartialSwitchBeforeReadingSource(t *testing.T) {
 			if got := stackCurrentName(home, "codex"); got != "two" {
 				t.Fatalf("current = %q", got)
 			}
-			for _, file := range codexSwitchSpec().files {
+			spec, _ := switchSpec("codex")
+			for _, file := range spec.files {
 				got := mustRead(t, filepath.Join(switchConfigDir(home, "codex", "copy"), file))
 				if string(got) != string(mustRead(t, filepath.Join(want, file))) {
 					t.Errorf("imported %s before recovery finished", file)

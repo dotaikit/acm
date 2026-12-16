@@ -3,7 +3,8 @@ package core
 import (
 	"bytes"
 	"encoding/json"
-	"sort"
+	"maps"
+	"slices"
 	"strings"
 
 	"acm/internal/cliout"
@@ -187,21 +188,17 @@ func renderEnvDoc(live []byte, writes map[string]string, deletes []string) []byt
 }
 
 func sortedKeys[V any](values map[string]V) []string {
-	names := make([]string, 0, len(values))
-	for name := range values {
-		names = append(names, name)
-	}
-	sort.Strings(names)
+	names := slices.AppendSeq(make([]string, 0, len(values)), maps.Keys(values))
+	slices.Sort(names)
 	return names
 }
 
 type accountChange struct {
-	File      string
-	Key       string
-	From      string
-	To        string
-	Secret    bool
-	Untracked bool
+	File   string
+	Key    string
+	From   string
+	To     string
+	Secret bool
 }
 
 func (change accountChange) id() string {
@@ -255,23 +252,18 @@ type changeRow struct {
 	key   string
 }
 
-// rows renders one change as human-readable rows: a field name and either
-// "old -> new", the new value alone for untracked keys, or "changed" for secrets.
 func (change accountChange) rows() []changeRow {
 	label := change.label()
 	if change.Secret {
 		return []changeRow{{label, "changed", change.File, change.Key}}
 	}
 	if change.Key == opaqueKey {
-		return []changeRow{{label, opaqueChangeText(change.From, change.To, change.Untracked), change.File, change.Key}}
+		return []changeRow{{label, opaqueChangeText(change.From, change.To), change.File, change.Key}}
 	}
 	if change.File == "config.toml" && (tomlTableRaw(change.From) || tomlTableRaw(change.To)) {
 		return change.tableRows()
 	}
 	to := accountDisplayValue(change.File, change.Key, change.To)
-	if change.Untracked {
-		return []changeRow{{label, to, change.File, change.Key}}
-	}
 	return []changeRow{{label, accountDisplayValue(change.File, change.Key, change.From) + " -> " + to, change.File, change.Key}}
 }
 
@@ -289,7 +281,7 @@ func (change accountChange) tableRows() []changeRow {
 	for _, key := range sortedKeys(keys) {
 		before, hadBefore := from[key]
 		after, hasAfter := to[key]
-		if !change.Untracked && hadBefore == hasAfter && before == after {
+		if hadBefore == hasAfter && before == after {
 			continue
 		}
 		label := accountFieldLabel(change.Key + "." + key)
@@ -305,23 +297,19 @@ func (change accountChange) tableRows() []changeRow {
 		}
 		before = accountDisplayValue(change.File, key, before)
 		after = accountDisplayValue(change.File, key, after)
-		if change.Untracked {
-			rows = append(rows, changeRow{label, after, change.File, change.Key + "." + key})
-			continue
-		}
 		rows = append(rows, changeRow{label, before + " -> " + after, change.File, change.Key + "." + key})
 	}
 	if len(rows) == 0 {
-		rows = append(rows, changeRow{change.label(), opaqueChangeText(change.From, change.To, change.Untracked), change.File, change.Key})
+		rows = append(rows, changeRow{change.label(), opaqueChangeText(change.From, change.To), change.File, change.Key})
 	}
 	return rows
 }
 
-func opaqueChangeText(from, to string, untracked bool) string {
+func opaqueChangeText(from, to string) string {
 	switch {
 	case absentAccountValue(to):
 		return "removed"
-	case untracked || absentAccountValue(from):
+	case absentAccountValue(from):
 		return "added"
 	default:
 		return "changed"
@@ -600,17 +588,12 @@ func secretAccountKey(key string) bool {
 	return strings.HasSuffix(strings.TrimSuffix(folded, `"`), "key")
 }
 
-func formatAccountSections(tracked, untracked []accountChange, stateSummary string) string {
+func formatAccountSections(tracked, base []accountChange) string {
 	var b strings.Builder
 	b.WriteString("Current config changes:\n")
 	writeAccountChanges(&b, tracked)
 	b.WriteString("Base changes:\n")
-	if len(untracked) > 0 || stateSummary == "" {
-		writeAccountChanges(&b, untracked)
-	}
-	if stateSummary != "" {
-		b.WriteString("  " + stateSummary + "\n")
-	}
+	writeAccountChanges(&b, base)
 	return strings.TrimRight(b.String(), "\n")
 }
 

@@ -148,11 +148,11 @@ func readAccountDetail(client, dir string) (accountDetail, error) {
 }
 
 func readCodexDetail(dir string) (accountDetail, error) {
-	auth, _, err := readOptionalFile(filepath.Join(dir, "auth.json"))
+	auth, err := readOptionalFile(filepath.Join(dir, "auth.json"))
 	if err != nil {
 		return accountDetail{}, err
 	}
-	config, _, err := readOptionalFile(filepath.Join(dir, "config.toml"))
+	config, err := readOptionalFile(filepath.Join(dir, "config.toml"))
 	if err != nil {
 		return accountDetail{}, err
 	}
@@ -215,7 +215,7 @@ func codexAuthDetail(path string, data []byte) (accountDetail, error) {
 }
 
 func readClaudeDetail(dir string) (accountDetail, error) {
-	data, _, err := readOptionalFile(filepath.Join(dir, "settings.json"))
+	data, err := readOptionalFile(filepath.Join(dir, "settings.json"))
 	if err != nil {
 		return accountDetail{}, err
 	}
@@ -260,11 +260,11 @@ func readClaudeDetail(dir string) (accountDetail, error) {
 }
 
 func readGeminiDetail(dir string) (accountDetail, error) {
-	settings, _, err := readOptionalFile(filepath.Join(dir, "settings.json"))
+	settings, err := readOptionalFile(filepath.Join(dir, "settings.json"))
 	if err != nil {
 		return accountDetail{}, err
 	}
-	env, _, err := readOptionalFile(filepath.Join(dir, ".env"))
+	env, err := readOptionalFile(filepath.Join(dir, ".env"))
 	if err != nil {
 		return accountDetail{}, err
 	}
@@ -302,11 +302,11 @@ func readGeminiDetail(dir string) (accountDetail, error) {
 }
 
 func readGrokDetail(dir string) (accountDetail, error) {
-	config, _, err := readOptionalFile(filepath.Join(dir, "config.toml"))
+	config, err := readOptionalFile(filepath.Join(dir, "config.toml"))
 	if err != nil {
 		return accountDetail{}, err
 	}
-	auth, _, err := readOptionalFile(filepath.Join(dir, "auth.json"))
+	auth, err := readOptionalFile(filepath.Join(dir, "auth.json"))
 	if err != nil {
 		return accountDetail{}, err
 	}

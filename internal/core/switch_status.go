@@ -111,8 +111,8 @@ func ReadSwitchStatus(home, client string) (SwitchStatus, error) {
 // client does not hide the others.
 func SwitchStatuses(home string) []SwitchStatus {
 	var out []SwitchStatus
-	for _, spec := range switchClients() {
-		out = append(out, overviewStatus(home, spec))
+	for _, spec := range managedClientSpecs() {
+		out = append(out, overviewStatus(home, spec.switchSpec()))
 	}
 	return out
 }

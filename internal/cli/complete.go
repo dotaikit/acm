@@ -53,11 +53,12 @@ func completeWords(words []string, options Options) completionResult {
 		words = words[:len(words)-1]
 	}
 	node := commands()
-	used := map[string]bool{}
+	// A flag already used also rules out every other member of its group.
+	unavailable := map[string]bool{}
 	var positionals []string
 	var pending *flagSpec
 	helpPath := false
-	for _, word := range words {
+	for i, word := range words {
 		switch {
 		case word == "--":
 			return completionResult{}
@@ -68,23 +69,32 @@ func completeWords(words []string, options Options) completionResult {
 			if node == nil || node.hidden {
 				return completionResult{}
 			}
-		case word == "help" && node == commands() && len(used) == 0 && len(positionals) == 0:
+		case word == "help" && node == commands() && len(unavailable) == 0 && len(positionals) == 0:
 			helpPath = true
 		case word == "--help" || word == "-h":
 			if node == commands() {
 				helpPath = true
 			} else {
-				used["help"] = true
+				unavailable["help"] = true
 			}
 		case isFlagToken(word):
 			if flag, _, assigned := splitFlag(node, word); flag != nil {
-				used[flag.name] = true
+				group := node.groupFor(flag.name)
 				if flag.value != "" && !assigned {
+					if group != nil && unavailable[flag.name] && i == len(words)-1 {
+						return completionResult{}
+					}
 					pending = flag
+				}
+				unavailable[flag.name] = true
+				if group != nil {
+					for _, name := range group.names {
+						unavailable[name] = true
+					}
 				}
 			}
 		default:
-			if child := node.child(word); child != nil && len(positionals) == 0 && len(used) == 0 {
+			if child := node.child(word); child != nil && len(positionals) == 0 && len(unavailable) == 0 {
 				if child.hidden {
 					return completionResult{}
 				}
@@ -105,20 +115,20 @@ func completeWords(words []string, options Options) completionResult {
 	}
 	if strings.HasPrefix(current, "-") {
 		if flag, value, assigned := splitFlag(node, current); assigned && flag != nil && flag.value != "" {
-			if used[flag.name] || flagConflicts(flag, used) {
+			if unavailable[flag.name] {
 				return completionResult{}
 			}
 			return completeFlagValue(flag, value, current[:len(current)-len(value)])
 		}
-		return completionMatches(flagCompletions(node, used), current)
+		return completionMatches(flagCompletions(node, unavailable), current)
 	}
 
-	if len(positionals) == 0 && len(used) == 0 && len(node.children) > 0 {
+	if len(positionals) == 0 && len(unavailable) == 0 && len(node.children) > 0 {
 		return completionMatches(childCompletions(node), current)
 	}
 	candidates := positionalCompletions(options, node, positionals)
 	if len(candidates) == 0 {
-		candidates = flagCompletions(node, used)
+		candidates = flagCompletions(node, unavailable)
 	}
 	return completionMatches(candidates, current)
 }
@@ -133,19 +143,10 @@ func childCompletions(node *cmdNode) []completionCandidate {
 	return candidates
 }
 
-func flagConflicts(flag *flagSpec, used map[string]bool) bool {
-	for _, conflict := range flag.conflicts {
-		if used[conflict] {
-			return true
-		}
-	}
-	return false
-}
-
-func flagCompletions(node *cmdNode, used map[string]bool) []completionCandidate {
+func flagCompletions(node *cmdNode, unavailable map[string]bool) []completionCandidate {
 	var candidates []completionCandidate
 	for _, flag := range node.flags {
-		if used[flag.name] || flagConflicts(&flag, used) {
+		if unavailable[flag.name] {
 			continue
 		}
 		candidates = append(candidates, completionCandidate{"--" + flag.name, flag.help})
@@ -153,7 +154,7 @@ func flagCompletions(node *cmdNode, used map[string]bool) []completionCandidate 
 			candidates = append(candidates, completionCandidate{"-" + flag.alias, flag.help})
 		}
 	}
-	if !used["help"] {
+	if !unavailable["help"] {
 		candidates = append(candidates, completionCandidate{"--help", helpDescription}, completionCandidate{"-h", helpDescription})
 	}
 	if node == commands() {

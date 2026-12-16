@@ -35,14 +35,15 @@ type MigrateStep struct {
 func PlanMigrate(home string) ([]MigrateStep, error) {
 	// Reading status can refresh credentials. Check every record before
 	// allowing even the first client to do that.
-	for _, spec := range switchClients() {
-		if err := checkMigrateRecord(home, spec); err != nil {
+	specs := managedClientSpecs()
+	for _, spec := range specs {
+		if err := checkMigrateRecord(home, spec.switchSpec()); err != nil {
 			return nil, err
 		}
 	}
 	var steps []MigrateStep
-	for _, spec := range switchClients() {
-		step, err := planMigrateClient(home, spec)
+	for _, spec := range specs {
+		step, err := planMigrateClient(home, spec.switchSpec())
 		if err != nil {
 			return nil, err
 		}

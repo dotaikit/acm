@@ -65,38 +65,7 @@ func ApplySwitchEdit(home, client, name string, edit SwitchEdit) (string, error)
 		}
 		return fmt.Sprintf("updated %s/%s", spec.id, name), nil
 	}
-	state, err := stackStateForEdit(home, spec, name)
-	if err != nil {
-		return "", err
-	}
-	if state.Name == name {
-		if err := refuseGrokRunning(home, spec); err != nil {
-			return "", err
-		}
-	}
-	before, err := stackConfigFields(config.Dir, spec, state.customSet())
-	if err != nil {
-		return "", err
-	}
-	backup, err := stackSnapshotConfig(config.Dir, spec)
-	if err != nil {
-		return "", err
-	}
-	if err := editSavedAccount(home, spec, config, edit, state.Name == name); err != nil {
-		return "", err
-	}
-	if edit.Description != nil {
-		if err := writeSwitchDescription(config, strings.TrimSpace(*edit.Description)); err != nil {
-			return "", err
-		}
-	}
-	text, err := stackEditCurrent(home, spec, config, state, before, false)
-	if prompt, ok := IsSwitchPrompt(err); ok && prompt.Kind == "edit" {
-		if restoreErr := stackRestoreConfig(config.Dir, backup); restoreErr != nil {
-			return "", restoreErr
-		}
-	}
-	return text, err
+	return editSwitchAccountLocked(home, spec, config, edit, false)
 }
 
 func ApplySwitchEditAdopt(home, client, name string, edit SwitchEdit) (string, error) {
@@ -113,11 +82,16 @@ func ApplySwitchEditAdopt(home, client, name string, edit SwitchEdit) (string, e
 	if !ok {
 		return "", missingConfig(spec.id, name)
 	}
-	state, err := stackStateForEdit(home, spec, name)
+	return editSwitchAccountLocked(home, spec, config, edit, true)
+}
+
+func editSwitchAccountLocked(home string, spec switchClientSpec, config SwitchConfig, edit SwitchEdit, adopt bool) (string, error) {
+	state, err := stackStateForEdit(home, spec, config.Name)
 	if err != nil {
 		return "", err
 	}
-	if state.Name == name {
+	current := state.Name == config.Name
+	if current {
 		if err := refuseGrokRunning(home, spec); err != nil {
 			return "", err
 		}
@@ -126,10 +100,16 @@ func ApplySwitchEditAdopt(home, client, name string, edit SwitchEdit) (string, e
 	if err != nil {
 		return "", err
 	}
-	if err := makeAcmDir(home, config.Dir); err != nil {
+	var backup []switchFileSnapshot
+	if adopt {
+		err = makeAcmDir(home, config.Dir)
+	} else {
+		backup, err = stackSnapshotConfig(config.Dir, spec)
+	}
+	if err != nil {
 		return "", err
 	}
-	if err := editSavedAccount(home, spec, config, edit, state.Name == name); err != nil {
+	if err := editSavedAccount(home, spec, config, edit, current); err != nil {
 		return "", err
 	}
 	if edit.Description != nil {
@@ -137,7 +117,13 @@ func ApplySwitchEditAdopt(home, client, name string, edit SwitchEdit) (string, e
 			return "", err
 		}
 	}
-	return stackEditCurrent(home, spec, config, state, before, true)
+	text, err := stackEditCurrent(home, spec, config, state, before, adopt)
+	if prompt, ok := IsSwitchPrompt(err); !adopt && ok && prompt.Kind == "edit" {
+		if restoreErr := restoreSwitchFiles(backup); restoreErr != nil {
+			return "", restoreErr
+		}
+	}
+	return text, err
 }
 
 func stackStateForEdit(home string, spec switchClientSpec, name string) (stackState, error) {
@@ -161,25 +147,12 @@ func stackStateForEdit(home string, spec switchClientSpec, name string) (stackSt
 // stackSnapshotConfig copies the draft files an edit may change, including
 // the description and the account patch, so a cancelled edit leaves the
 // directory as it was.
-func stackSnapshotConfig(dir string, spec switchClientSpec) (map[string][]byte, error) {
-	out := map[string][]byte{}
-	for _, file := range append(append([]string{}, spec.files...), switchMetaFile, "patch.json") {
-		data, err := readAccountFile(filepath.Join(dir, file), false)
-		if err != nil {
-			return nil, err
-		}
-		out[file] = append([]byte{}, data...)
+func stackSnapshotConfig(dir string, spec switchClientSpec) ([]switchFileSnapshot, error) {
+	var paths []string
+	for _, file := range spec.files {
+		paths = append(paths, filepath.Join(dir, file))
 	}
-	return out, nil
-}
-
-func stackRestoreConfig(dir string, files map[string][]byte) error {
-	for file, data := range files {
-		if err := writeStackBytes(filepath.Join(dir, file), data); err != nil {
-			return err
-		}
-	}
-	return nil
+	return snapshotSwitchFiles(append(paths, filepath.Join(dir, switchMetaFile), filepath.Join(dir, "patch.json")))
 }
 
 func validateSwitchEdit(client string, edit SwitchEdit) error {
@@ -256,11 +229,11 @@ func editSavedAccount(home string, spec switchClientSpec, config SwitchConfig, e
 func editCodexAccount(home string, config SwitchConfig, edit SwitchEdit) error {
 	authPath := filepath.Join(config.Dir, "auth.json")
 	configPath := filepath.Join(config.Dir, "config.toml")
-	auth, _, err := readOptionalFile(authPath)
+	auth, err := readOptionalFile(authPath)
 	if err != nil {
 		return err
 	}
-	toml, _, err := readOptionalFile(configPath)
+	toml, err := readOptionalFile(configPath)
 	if err != nil {
 		return err
 	}
@@ -349,7 +322,7 @@ func editSettings(path, liveDir string, data []byte, writes map[string]string, d
 
 func editClaudeAccount(home string, config SwitchConfig, edit SwitchEdit, liveDir string) error {
 	path := filepath.Join(config.Dir, "settings.json")
-	data, _, err := readOptionalFile(path)
+	data, err := readOptionalFile(path)
 	if err != nil {
 		return err
 	}
@@ -405,11 +378,11 @@ func editGeminiAccount(config SwitchConfig, edit SwitchEdit, liveDir string) err
 	}
 	settingsPath := filepath.Join(config.Dir, "settings.json")
 	envPath := filepath.Join(config.Dir, ".env")
-	settings, _, err := readOptionalFile(settingsPath)
+	settings, err := readOptionalFile(settingsPath)
 	if err != nil {
 		return err
 	}
-	env, _, err := readOptionalFile(envPath)
+	env, err := readOptionalFile(envPath)
 	if err != nil {
 		return err
 	}
@@ -454,7 +427,7 @@ func replaceGeminiKey(data []byte, key string) []byte {
 
 func editGrokAccount(config SwitchConfig, edit SwitchEdit) error {
 	path := filepath.Join(config.Dir, "config.toml")
-	data, _, err := readOptionalFile(path)
+	data, err := readOptionalFile(path)
 	if err != nil {
 		return err
 	}
@@ -497,7 +470,7 @@ func editGrokAccount(config SwitchConfig, edit SwitchEdit) error {
 }
 
 func refreshCodexPatch(home, dir string) error {
-	data, _, err := readOptionalFile(filepath.Join(dir, "config.toml"))
+	data, err := readOptionalFile(filepath.Join(dir, "config.toml"))
 	if err != nil {
 		return err
 	}

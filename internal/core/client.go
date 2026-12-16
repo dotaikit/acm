@@ -31,16 +31,24 @@ type ClientRuntime struct {
 }
 
 type ManagedClient struct {
-	ID     string
-	Binary string
+	ID, Binary string
+	npmPackage string
+	liveDir    string
+	files      []string
+	order      []string
 }
 
+// The roster is in display order. Each call owns its file and config name slices.
 func managedClientSpecs() []ManagedClient {
 	return []ManagedClient{
-		{ID: "codex", Binary: "codex"},
-		{ID: "claude", Binary: "claude"},
-		{ID: "gemini", Binary: "gemini"},
-		{ID: "grok", Binary: "grok"},
+		{ID: "codex", Binary: "codex", npmPackage: "@openai/codex", liveDir: ".codex",
+			files: []string{"auth.json", "config.toml"}, order: []string{"apikey", "chatgpt"}},
+		{ID: "claude", Binary: "claude", npmPackage: "@anthropic-ai/claude-code", liveDir: ".claude",
+			files: []string{"settings.json"}},
+		{ID: "gemini", Binary: "gemini", npmPackage: "@google/gemini-cli", liveDir: ".gemini",
+			files: []string{"settings.json", ".env", "oauth_creds.json"}},
+		{ID: "grok", Binary: "grok", npmPackage: "@xai-official/grok", liveDir: ".grok",
+			files: []string{"auth.json", "config.toml"}},
 	}
 }
 
@@ -61,23 +69,12 @@ func ManagedClientInstalled(home, id string) (bool, error) {
 	return version != "", err
 }
 
-func InstallManagedClient(home, id, version string, runtime ClientRuntime) (string, error) {
-	return installClient(home, id, version, runtime, false)
+func InstallManagedClient(home, id, version string, runtime ClientRuntime) (ClientUpdate, error) {
+	return InstallManagedClientResult(home, id, version, runtime, false)
 }
 
-func ReinstallManagedClient(home, id, version string, runtime ClientRuntime) (string, error) {
-	return installClient(home, id, version, runtime, true)
-}
-
-func installClient(home, id, version string, runtime ClientRuntime, reinstall bool) (string, error) {
-	result, err := InstallManagedClientResult(home, id, version, runtime, reinstall)
-	if err != nil {
-		return "", err
-	}
-	if result.State == "current" {
-		return fmt.Sprintf("%s %s is already installed", id, result.Target), nil
-	}
-	return fmt.Sprintf("installed %s %s", id, result.Target), nil
+func ReinstallManagedClient(home, id, version string, runtime ClientRuntime) (ClientUpdate, error) {
+	return InstallManagedClientResult(home, id, version, runtime, true)
 }
 
 func InstallManagedClientResult(home, id, version string, runtime ClientRuntime, reinstall bool) (ClientUpdate, error) {
@@ -137,42 +134,6 @@ type ClientUpdate struct {
 	State   string
 	Current string
 	Target  string
-}
-
-// Line is the human form of an update result.
-func (u ClientUpdate) Line() string {
-	switch u.State {
-	case "not installed":
-		return u.Client + "\tnot installed"
-	case "latest unreadable":
-		return fmt.Sprintf("%s\t%s\t-\t%s", u.Client, u.Current, u.State)
-	case "update":
-		return fmt.Sprintf("%s\t%s\t%s\tupdate", u.Client, u.Current, u.Target)
-	case "updated":
-		return fmt.Sprintf("updated %s %s", u.Client, u.Target)
-	case "update failed":
-		return fmt.Sprintf("%s\t%s\t%s\t%s", u.Client, u.Current, u.Target, u.State)
-	default:
-		return fmt.Sprintf("%s\t%s\t%s", u.Client, u.Current, u.State)
-	}
-}
-
-func UpdateManagedClients(home string, checkOnly bool, runtime ClientRuntime) ([]string, error) {
-	updates, err := UpdateClients(home, "", checkOnly, runtime)
-	return updateLines(updates), err
-}
-
-func UpdateManagedClient(home, id string, checkOnly bool, runtime ClientRuntime) ([]string, error) {
-	updates, err := UpdateClients(home, id, checkOnly, runtime)
-	return updateLines(updates), err
-}
-
-func updateLines(updates []ClientUpdate) []string {
-	var lines []string
-	for _, update := range updates {
-		lines = append(lines, update.Line())
-	}
-	return lines
 }
 
 // UpdateClients checks or updates one client (id) or every client (id "").
@@ -269,38 +230,6 @@ type ClientInfo struct {
 	// Path is another binary of the same name found on PATH, if any.
 	Path    string
 	Problem string
-}
-
-func ListManagedClients(home string, runtime ClientRuntime) ([]string, error) {
-	infos, err := ManagedClientInfos(home, runtime)
-	if err != nil {
-		return nil, err
-	}
-	var lines []string
-	for _, info := range infos {
-		lines = append(lines, info.Lines()...)
-	}
-	return lines, nil
-}
-
-// Lines is the human form of a client row.
-func (info ClientInfo) Lines() []string {
-	version := info.Version
-	if !info.Installed {
-		version = "not installed"
-	}
-	lines := []string{fmt.Sprintf("%s\tmanaged\t%s", info.Client, version)}
-	if info.Path != "" {
-		lines = append(lines, fmt.Sprintf("%s\tpath\t%s", info.Client, info.Path))
-	}
-	if info.Problem != "" {
-		lines = append(lines, info.Client+"\terror\t"+info.Problem)
-	}
-	return lines
-}
-
-func ManagedClientInfos(home string, runtime ClientRuntime) ([]ClientInfo, error) {
-	return ManagedClientInfosFor(home, "", runtime)
 }
 
 func ManagedClientInfosFor(home, id string, runtime ClientRuntime) ([]ClientInfo, error) {

@@ -77,11 +77,7 @@ func npmChangesPackages(command string) bool {
 
 func managedPackageID(pkg string) (string, bool) {
 	for _, spec := range managedClientSpecs() {
-		name, ok := npmPackage(spec.ID)
-		if !ok {
-			continue
-		}
-		if pkg == name || pkg == name+"@latest" {
+		if pkg == spec.npmPackage || pkg == spec.npmPackage+"@latest" {
 			return spec.ID, true
 		}
 	}

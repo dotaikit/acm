@@ -63,7 +63,13 @@ func TestReleaseRedirectsStayOnAllowedOrigins(t *testing.T) {
 				if stage == "pre" {
 					options.Channel = "pre"
 				}
-				result, err := Upgrade(context.Background(), options)
+				result, err := CheckUpgrade(t.Context(), options)
+				if stage == "checksum" || stage == "archive" {
+					if err != nil {
+						t.Fatal(err)
+					}
+					result, err = InstallUpgrade(t.Context(), options, result)
+				}
 				if err == nil || result.Updated || visited.Load() != 0 {
 					t.Fatalf("redirect result = %#v, %v, forbidden requests = %d", result, err, visited.Load())
 				}

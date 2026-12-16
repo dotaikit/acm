@@ -12,6 +12,8 @@ import (
 	"testing"
 	"time"
 	"unsafe"
+
+	"acm/internal/ptytest"
 )
 
 func TestR21CredentialTOMLMode(t *testing.T) {
@@ -180,7 +182,7 @@ func TestR21CoreChild(t *testing.T) {
 func TestR21HiddenInputRestoresEchoOnSignals(t *testing.T) {
 	for _, signal := range []syscall.Signal{syscall.SIGINT, syscall.SIGTERM} {
 		t.Run(signal.String(), func(t *testing.T) {
-			_, slave := openPTY(t)
+			_, slave := ptytest.Open(t)
 			fd := int(slave.Fd())
 			snap := snapTTY(t, fd)
 			cmd := exec.Command(os.Args[0], "-test.run=^TestR21CoreChild$")
@@ -217,7 +219,7 @@ func TestR21HiddenInputRestoresEchoOnSignals(t *testing.T) {
 }
 
 func TestR21LaunchWithStoppedTerminalOutput(t *testing.T) {
-	master, slave := openPTY(t)
+	master, slave := ptytest.Open(t)
 	fd := int(slave.Fd())
 	snap := snapTTY(t, fd)
 	const tcxonc, tcooff = 0x540a, 0
@@ -240,7 +242,7 @@ func TestR21LaunchWithStoppedTerminalOutput(t *testing.T) {
 func TestR21QueryLeavesPendingInput(t *testing.T) {
 	for _, typed := range []string{"already typed\n", "already typed"} {
 		t.Run(fmt.Sprintf("complete=%t", strings.HasSuffix(typed, "\n")), func(t *testing.T) {
-			master, slave := openPTY(t)
+			master, slave := ptytest.Open(t)
 			fd := int(slave.Fd())
 			snap := snapTTY(t, fd)
 			output := readPTY(t, master, func([]byte) []byte { return nil })

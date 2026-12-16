@@ -113,31 +113,6 @@ func SchemaOf(home, id string) (ClientSchema, error) {
 	return ClientSchema{Client: id, Source: publicSchemaSource(source)}, nil
 }
 
-// SchemaShow is the human form of one client's schema source.
-func SchemaShow(home, id string) (string, error) {
-	schema, err := SchemaOf(home, id)
-	if err != nil {
-		return "", err
-	}
-	source := schema.Source
-	lines := []string{"client: " + id, "kind: " + source.Kind}
-	if source.Location != "" {
-		lines = append(lines, "location: "+source.Location)
-	}
-	version := source.Version
-	if version == "" {
-		version = "-"
-	}
-	lines = append(lines, "version: "+version)
-	if !source.FetchedAt.IsZero() {
-		lines = append(lines, "fetched: "+source.FetchedAt.UTC().Format(time.RFC3339))
-	}
-	if source.Error != "" {
-		lines = append(lines, "last error: "+source.Error)
-	}
-	return strings.Join(lines, "\n"), nil
-}
-
 // Schemas lists every client's schema source.
 func Schemas(home string) []ClientSchema {
 	var out []ClientSchema

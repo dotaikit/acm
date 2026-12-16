@@ -98,6 +98,20 @@ func TestSwitchBacksUpOnlyWhatTheRecordCannotRebuild(t *testing.T) {
 	}
 }
 
+func TestNamedConfigListLeavesOtherClientUntouched(t *testing.T) {
+	home := t.TempDir()
+	markInstalled(t, home, "codex", "claude")
+	for _, args := range [][]string{{"config", "list", "codex"}, {"config", "list", "codex", "--json"}} {
+		if code, _, stderr := run3(t, home, false, "", args...); code != 0 {
+			t.Fatalf("%v = %d %q", args, code, stderr)
+		}
+		// Reading an installed client's status creates its lock directory.
+		if _, err := os.Stat(filepath.Join(home, ".acm", "applied", "claude")); !os.IsNotExist(err) {
+			t.Fatalf("%v touched Claude state: %v", args, err)
+		}
+	}
+}
+
 func TestStatusSkipsBackupForRejectedGrokRefresh(t *testing.T) {
 	home := t.TempDir()
 	markInstalled(t, home, "grok")

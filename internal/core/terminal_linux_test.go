@@ -14,6 +14,8 @@ import (
 	"testing"
 	"time"
 	"unsafe"
+
+	"acm/internal/ptytest"
 )
 
 func TestMain(m *testing.M) {
@@ -81,7 +83,7 @@ func makeRawStdin() {
 }
 
 func TestRunAttachedRestoresEchoAndModes(t *testing.T) {
-	master, slave := openPTY(t)
+	master, slave := ptytest.Open(t)
 	cooked, err := getTermios(int(slave.Fd()))
 	if err != nil {
 		t.Fatal(err)
@@ -128,7 +130,7 @@ func TestRunAttachedKeepsOneLineOutput(t *testing.T) {
 		{name: "mode replies and DA1", kitty: "\x1b[?0u", alternate: "\x1b[?1049;2$y"},
 	} {
 		t.Run(fixture.name, func(t *testing.T) {
-			master, slave := openPTY(t)
+			master, slave := ptytest.Open(t)
 			snapshot := snapTTY(t, int(slave.Fd()))
 			requests := 0
 			output := readPTY(t, master, func(transcript []byte) []byte {
@@ -170,7 +172,7 @@ func TestRunAttachedKeepsOneLineOutput(t *testing.T) {
 }
 
 func TestRunAttachedRestoresObservedModesAfterKill(t *testing.T) {
-	master, slave := openPTY(t)
+	master, slave := ptytest.Open(t)
 	snapshot := snapTTY(t, int(slave.Fd()))
 	da := 0
 	output := readPTY(t, master, func(transcript []byte) []byte {
@@ -211,7 +213,7 @@ func TestTerminalQueryDA1AndDeadline(t *testing.T) {
 		{"silent", "", "", terminalQueryBudget + 75*time.Millisecond},
 	} {
 		t.Run(fixture.name, func(t *testing.T) {
-			master, slave := openPTY(t)
+			master, slave := ptytest.Open(t)
 			snapshot := snapTTY(t, int(slave.Fd()))
 			dup, err := syscall.Dup(int(slave.Fd()))
 			if err != nil {
@@ -239,7 +241,7 @@ func TestTerminalQueryDA1AndDeadline(t *testing.T) {
 }
 
 func TestTerminalReinsertsKeystrokesOnControllingPTY(t *testing.T) {
-	master, slave := openPTY(t)
+	master, slave := ptytest.Open(t)
 	answers := 0
 	const line = "before after\n"
 	output := readPTY(t, master, func(transcript []byte) []byte {
@@ -274,7 +276,7 @@ func TestTerminalReinsertsKeystrokesOnControllingPTY(t *testing.T) {
 }
 
 func TestTerminalQueryReplaysOnlyKeystrokes(t *testing.T) {
-	master, slave := openPTY(t)
+	master, slave := ptytest.Open(t)
 	fd := int(slave.Fd())
 	snapshot := snapTTY(t, fd)
 	answered := false
@@ -315,7 +317,7 @@ func TestTerminalQueryReplaysOnlyKeystrokes(t *testing.T) {
 }
 
 func TestRunAttachedRestoresTerminalWhileClientIsStopped(t *testing.T) {
-	_, slave := openPTY(t)
+	_, slave := ptytest.Open(t)
 	cooked, err := getTermios(int(slave.Fd()))
 	if err != nil {
 		t.Fatal(err)
@@ -350,35 +352,12 @@ func TestRunAttachedRestoresTerminalWhileClientIsStopped(t *testing.T) {
 }
 
 func TestRunAttachedKeepsExitCode(t *testing.T) {
-	_, slave := openPTY(t)
+	_, slave := ptytest.Open(t)
 	env := append(os.Environ(), "ACM_TTY_HELPER=exit", "ACM_TTY_CODE=7")
 	code, err := runAttached(os.Args[0], nil, env, slave, slave, slave, slave)
 	if err != nil || code != 7 {
 		t.Fatalf("run = %d %v", code, err)
 	}
-}
-
-func openPTY(t *testing.T) (*os.File, *os.File) {
-	t.Helper()
-	master, err := os.OpenFile("/dev/ptmx", os.O_RDWR, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { master.Close() })
-	var unlock int32
-	if _, _, errno := syscall.Syscall(syscall.SYS_IOCTL, uintptr(master.Fd()), syscall.TIOCSPTLCK, uintptr(unsafe.Pointer(&unlock))); errno != 0 {
-		t.Fatal(errno)
-	}
-	var number uint32
-	if _, _, errno := syscall.Syscall(syscall.SYS_IOCTL, uintptr(master.Fd()), syscall.TIOCGPTN, uintptr(unsafe.Pointer(&number))); errno != 0 {
-		t.Fatal(errno)
-	}
-	slave, err := os.OpenFile("/dev/pts/"+strconv.FormatUint(uint64(number), 10), os.O_RDWR|syscall.O_NOCTTY, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { slave.Close() })
-	return master, slave
 }
 
 func readPTY(t *testing.T, master *os.File, reply func([]byte) []byte) func() []byte {

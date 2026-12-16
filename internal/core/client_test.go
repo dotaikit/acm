@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -30,12 +31,12 @@ func TestManagedClientInstallStaysInsideAcmPrefix(t *testing.T) {
 			return os.WriteFile(filepath.Join(dest, id), []byte("#!/bin/sh\necho "+version+"\n"), 0o755)
 		},
 	}
-	text, err := InstallManagedClient(home, "codex", "", runtime)
+	installed, err := InstallManagedClientResult(home, "codex", "", runtime, false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if text != "installed codex 0.2.0" {
-		t.Fatalf("text = %q", text)
+	if installed != (ClientUpdate{Client: "codex", State: "installed", Target: "0.2.0"}) {
+		t.Fatalf("install = %+v", installed)
 	}
 	if _, err := os.Stat(filepath.Join(home, ".acm", "clients", "codex", "0.2.0", "codex")); err != nil {
 		t.Fatal(err)
@@ -48,16 +49,16 @@ func TestManagedClientInstallStaysInsideAcmPrefix(t *testing.T) {
 	if err != nil || string(systemBody) != "system\n" {
 		t.Fatal("system binary changed")
 	}
-	lines, err := ListManagedClients(home, runtime)
+	infos, err := ManagedClientInfosFor(home, "", runtime)
 	if err != nil {
 		t.Fatal(err)
 	}
-	joined := strings.Join(lines, "\n")
-	if !strings.Contains(joined, "codex\tmanaged\t0.2.0") || !strings.Contains(joined, "codex\tpath\t"+system) || strings.Contains(joined, "alias") {
-		t.Fatalf("list = %s", joined)
+	want := []ClientInfo{
+		{Client: "codex", Installed: true, Version: "0.2.0", Path: system},
+		{Client: "claude"}, {Client: "gemini"}, {Client: "grok"},
 	}
-	if strings.Contains(joined, "npm install -g") {
-		t.Fatal("list mentioned a global install")
+	if !slices.Equal(infos, want) {
+		t.Fatalf("clients = %+v, want %+v", infos, want)
 	}
 }
 
@@ -93,23 +94,22 @@ func TestManagedClientUpdateKeepsOldVersionAndRespectsPin(t *testing.T) {
 	if _, err := InstallManagedClient(home, "codex", "0.1.0", runtime); err != nil {
 		t.Fatal(err)
 	}
-	lines, err := UpdateManagedClients(home, true, runtime)
-	if err != nil {
-		t.Fatal(err)
+	checkUpdate := func(checkOnly bool, state, current, target string) {
+		t.Helper()
+		updates, err := UpdateClients(home, "", checkOnly, runtime)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := ClientUpdate{Client: "codex", State: state, Current: current, Target: target}
+		if len(updates) == 0 || updates[0] != want {
+			t.Fatalf("updates = %+v, want first %+v", updates, want)
+		}
 	}
-	if !strings.Contains(strings.Join(lines, "\n"), "codex\t0.1.0\t0.2.0\tupdate") {
-		t.Fatalf("check = %#v", lines)
-	}
+	checkUpdate(true, "update", "0.1.0", "0.2.0")
 	if _, err := os.Stat(filepath.Join(home, ".acm", "clients", "codex", "0.2.0")); !os.IsNotExist(err) {
 		t.Fatal("check downloaded a version")
 	}
-	lines, err = UpdateManagedClients(home, false, runtime)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(strings.Join(lines, "\n"), "updated codex 0.2.0") {
-		t.Fatalf("update = %#v", lines)
-	}
+	checkUpdate(false, "updated", "0.1.0", "0.2.0")
 	if _, err := os.Stat(filepath.Join(home, ".acm", "clients", "codex", "0.1.0", "codex")); err != nil {
 		t.Fatal("old version was removed")
 	}
@@ -120,13 +120,8 @@ func TestManagedClientUpdateKeepsOldVersionAndRespectsPin(t *testing.T) {
 	if err := PinManagedClient(home, "codex", "0.1.0"); err != nil {
 		t.Fatal(err)
 	}
-	lines, err = UpdateManagedClients(home, false, runtime)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(strings.Join(lines, "\n"), "updated codex 0.1.0") {
-		t.Fatalf("pin update = %#v", lines)
-	}
+	checkUpdate(false, "updated", "0.2.0", "0.1.0")
+	checkUpdate(true, "pinned", "0.1.0", "0.1.0")
 	current, err = os.Readlink(filepath.Join(home, ".acm", "clients", "codex", "current"))
 	if err != nil || current != "0.1.0" {
 		t.Fatalf("pinned current = %q %v", current, err)

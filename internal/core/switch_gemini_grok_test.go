@@ -116,3 +116,32 @@ func TestSwitchAddAcceptsPartialGeminiAccount(t *testing.T) {
 		t.Fatal("missing settings was created")
 	}
 }
+
+func TestSwitchAddKeepsEmptyGeminiEnv(t *testing.T) {
+	home := t.TempDir()
+	mustWrite(t, filepath.Join(home, ".gemini", ".env"), "")
+	if _, err := SwitchAdd(home, "gemini", "work", "", ""); err != nil {
+		t.Fatal(err)
+	}
+	if data := mustRead(t, filepath.Join(switchConfigDir(home, "gemini", "work"), ".env")); len(data) != 0 {
+		t.Fatalf("imported .env contains %d bytes", len(data))
+	}
+}
+
+func TestCancelledGeminiEditKeepsEmptyEnv(t *testing.T) {
+	home := t.TempDir()
+	dir := switchConfigDir(home, "gemini", "work")
+	mustWrite(t, filepath.Join(dir, ".env"), "")
+	mustWrite(t, filepath.Join(dir, "settings.json"), `{"model":{"name":"saved"}}`)
+	if _, err := ApplySwitch(home, "gemini", "work"); err != nil {
+		t.Fatal(err)
+	}
+	mustWrite(t, filepath.Join(home, ".gemini", "settings.json"), `{"model":{"name":"live"}}`)
+	_, err := ApplySwitchEdit(home, "gemini", "work", SwitchEdit{Model: ptr("draft")})
+	if prompt, ok := IsSwitchPrompt(err); !ok || prompt.Kind != "edit" {
+		t.Fatalf("edit = %v", err)
+	}
+	if data := mustRead(t, filepath.Join(dir, ".env")); len(data) != 0 {
+		t.Fatalf("cancelled edit left %d bytes in .env", len(data))
+	}
+}

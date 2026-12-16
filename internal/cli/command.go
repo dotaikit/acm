@@ -3,6 +3,7 @@ package cli
 import (
 	"fmt"
 	"io"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -16,12 +17,17 @@ type posSpec struct {
 }
 
 type flagSpec struct {
-	name      string
-	alias     string
-	value     string
-	help      string
-	oneOf     bool
-	conflicts []string
+	name  string
+	alias string
+	value string
+	help  string
+}
+
+// A group allows one flag. Names follow usage order, while diagnostics
+// follow the command's flag declaration order.
+type flagGroup struct {
+	names    []string
+	required bool
 }
 
 const helpDescription = "Show this help."
@@ -40,6 +46,8 @@ type cmdNode struct {
 	path        []string
 	positionals []posSpec
 	flags       []flagSpec
+	hiddenFlags []flagSpec
+	groups      []flagGroup
 	children    []*cmdNode
 	run         func(stdout, stderr io.Writer, options Options, call *parsed) int
 }
@@ -95,14 +103,31 @@ func (n *cmdNode) child(name string) *cmdNode {
 	return nil
 }
 
+func (n *cmdNode) allFlags() []flagSpec {
+	if len(n.hiddenFlags) == 0 {
+		return n.flags
+	}
+	return slices.Concat(n.flags, n.hiddenFlags)
+}
+
 func (n *cmdNode) flagSpec(name string) *flagSpec {
 	if n == nil {
 		return nil
 	}
-	for i := range n.flags {
-		flag := &n.flags[i]
+	flags := n.allFlags()
+	for i := range flags {
+		flag := &flags[i]
 		if flag.name == name || (flag.alias != "" && name == flag.alias) {
 			return flag
+		}
+	}
+	return nil
+}
+
+func (n *cmdNode) groupFor(name string) *flagGroup {
+	for i := range n.groups {
+		if slices.Contains(n.groups[i].names, name) {
+			return &n.groups[i]
 		}
 	}
 	return nil
@@ -145,18 +170,27 @@ func (n *cmdNode) usageLine() string {
 		parts = append(parts, "[-- args]")
 	}
 	for _, flag := range n.flags {
-		if flag.oneOf {
-			continue
+		text := flag.usage()
+		if group := n.groupFor(flag.name); group != nil {
+			if group.names[0] != flag.name {
+				continue
+			}
+			var choices []string
+			for _, name := range group.names {
+				choices = append(choices, n.flagSpec(name).usage())
+			}
+			text = strings.Join(choices, " | ")
+			if group.required {
+				parts = append(parts, text)
+				continue
+			}
 		}
-		parts = append(parts, flag.bracket())
-	}
-	if one := n.oneOfText(); one != "" {
-		parts = append(parts, one)
+		parts = append(parts, "["+text+"]")
 	}
 	return strings.Join(parts, " ")
 }
 
-func (f flagSpec) bracket() string {
+func (f flagSpec) usage() string {
 	text := "--" + f.name
 	if f.alias != "" {
 		text = "-" + f.alias + "|" + text
@@ -164,41 +198,7 @@ func (f flagSpec) bracket() string {
 	if f.value != "" {
 		text += " <" + f.value + ">"
 	}
-	return "[" + text + "]"
-}
-
-func (n *cmdNode) oneOfText() string {
-	var names []string
-	for _, flag := range n.flags {
-		if !flag.oneOf {
-			continue
-		}
-		text := "--" + flag.name
-		if flag.value != "" {
-			text += " <" + flag.value + ">"
-		}
-		names = append(names, text)
-	}
-	if len(names) == 0 {
-		return ""
-	}
-	return strings.Join(names, " | ")
-}
-
-func (n *cmdNode) conflicts() [][]string {
-	var groups [][]string
-	seen := map[string]bool{}
-	for _, flag := range n.flags {
-		if len(flag.conflicts) == 0 || seen[flag.name] {
-			continue
-		}
-		group := append([]string{flag.name}, flag.conflicts...)
-		for _, name := range group {
-			seen[name] = true
-		}
-		groups = append(groups, group)
-	}
-	return groups
+	return text
 }
 
 var commandTree *cmdNode
@@ -215,15 +215,18 @@ func buildCommands() *cmdNode {
 	yes := flagSpec{name: "yes", alias: "y", help: "Answer yes to the confirmation. Declining exits 0 without changing anything."}
 	jsonFlag := flagSpec{name: "json", alias: "j", help: "Print the result as JSON."}
 	description := flagSpec{name: "description", value: "text", help: "Set the config description."}
-	endpoint := flagSpec{name: "endpoint", value: "url", help: "Set the API endpoint.", conflicts: []string{"endpoint-stdin", "endpoint-file"}}
+	endpoint := flagSpec{name: "endpoint", value: "url", help: "Set the API endpoint."}
 	endpointStdin := flagSpec{name: "endpoint-stdin", help: "Read the API endpoint from one line of standard input."}
 	endpointFile := flagSpec{name: "endpoint-file", value: "path", help: "Read the API endpoint from a file containing one line."}
+	endpointSource := flagGroup{names: []string{endpoint.name, endpointStdin.name, endpointFile.name}}
 	model := flagSpec{name: "model", value: "name", help: "Set the model."}
 	apiKey := flagSpec{name: "api-key-stdin", help: "Read the API key from standard input."}
-	keep := flagSpec{name: "keep-live", help: "Keep live values that differ from the config.", conflicts: []string{"take-config"}}
-	take := flagSpec{name: "take-config", help: "Take the config values over differing live values.", conflicts: []string{"keep-live"}}
-	save := flagSpec{name: "save", help: "Save unsaved edits to the current config before switching.", conflicts: []string{"discard"}}
-	discard := flagSpec{name: "discard", help: "Discard unsaved edits before switching.", conflicts: []string{"save"}}
+	keep := flagSpec{name: "keep-live", help: "Keep live values that differ from the config."}
+	take := flagSpec{name: "take-config", help: "Take the config values over differing live values."}
+	editChoice := flagGroup{names: []string{keep.name, take.name}}
+	save := flagSpec{name: "save", help: "Save unsaved edits to the current config before switching."}
+	discard := flagSpec{name: "discard", help: "Discard unsaved edits before switching."}
+	switchChoice := flagGroup{names: []string{save.name, discard.name}}
 	clientPos := posSpec{name: "client", required: true}
 	optionalClient := posSpec{name: "client"}
 	namePos := posSpec{name: "name", required: true}
@@ -295,12 +298,12 @@ func buildCommands() *cmdNode {
 				children: []*cmdNode{
 					{name: "list", summary: "List saved configs.", positionals: []posSpec{optionalClient}, flags: []flagSpec{jsonFlag}, run: runConfigList, example: "acm config list codex"},
 					{name: "status", summary: "Show the current config.", note: "Finishes any pending recovery before reporting the state. A named client in the busy, missing config, or error state exits 1. Listing all clients includes those states and exits 0.", positionals: []posSpec{optionalClient}, flags: []flagSpec{jsonFlag}, run: runConfigStatus, example: "acm config status codex"},
-					{name: "use", summary: "Overlay a saved config on the live files.", usage: "acm config use <client> [name] [--save | --discard] [--keep-live | --take-config]", positionals: []posSpec{clientPos, {name: "name"}}, flags: []flagSpec{save, discard, keep, take}, run: runConfigUse, example: "acm config use codex work"},
+					{name: "use", summary: "Overlay a saved config on the live files.", positionals: []posSpec{clientPos, {name: "name"}}, flags: []flagSpec{save, discard}, hiddenFlags: []flagSpec{keep, take}, groups: []flagGroup{switchChoice, editChoice}, run: runConfigUse, example: "acm config use codex work"},
 					{name: "show", summary: "Show a saved config.", positionals: []posSpec{clientPos, namePos}, flags: []flagSpec{jsonFlag}, run: runConfigShow, example: "acm config show codex work"},
-					{name: "create", summary: "Create a config from an API key.", positionals: []posSpec{clientPos, {name: "name"}}, flags: []flagSpec{description, endpoint, endpointStdin, endpointFile, model, apiKey}, run: runConfigCreate, example: "acm config create codex work --model demo"},
+					{name: "create", summary: "Create a config from an API key.", positionals: []posSpec{clientPos, {name: "name"}}, flags: []flagSpec{description, endpoint, endpointStdin, endpointFile, model, apiKey}, groups: []flagGroup{endpointSource}, run: runConfigCreate, example: "acm config create codex work --model demo"},
 					{name: "import", summary: "Import a config from the live files or a directory.", positionals: []posSpec{clientPos, namePos}, flags: []flagSpec{description, {name: "from", value: "dir", help: "Import from this directory instead of the live files."}}, run: runConfigImport, example: "acm config import codex work"},
 					{name: "export", summary: "Write a saved config's files to a directory.", note: "Writes the client's own files for 'acm config import --from'. The files hold credentials. Choose a new or empty directory under an existing parent. On Unix, the directory has mode 0700 and the files have mode 0600. On Windows, access follows the parent directory's ACL.", usage: "acm config export <client> <name> --to <dir> [--json]", positionals: []posSpec{clientPos, namePos}, flags: []flagSpec{{name: "to", value: "dir", help: "Write the files into this new or empty directory (required)."}, jsonFlag}, run: runConfigExport, example: "acm config export codex work --to ./work-codex"},
-					{name: "edit", summary: "Change a saved config.", usage: "acm config edit <client> <name> [--description <text>] [--endpoint <url> | --endpoint-stdin | --endpoint-file <path>] [--model <name>] [--api-key-stdin] [--keep-live | --take-config]", positionals: []posSpec{clientPos, namePos}, flags: []flagSpec{description, endpoint, endpointStdin, endpointFile, model, apiKey, keep, take}, run: runConfigEdit, example: "acm config edit codex work --description desk"},
+					{name: "edit", summary: "Change a saved config.", positionals: []posSpec{clientPos, namePos}, flags: []flagSpec{description, endpoint, endpointStdin, endpointFile, model, apiKey, keep, take}, groups: []flagGroup{endpointSource, editChoice}, run: runConfigEdit, example: "acm config edit codex work --description desk"},
 					{name: "rename", summary: "Rename a saved config.", positionals: []posSpec{clientPos, {name: "old", required: true}, {name: "new", required: true}}, run: runConfigRename, example: "acm config rename codex work desk"},
 					{name: "remove", summary: "Remove a saved config.", positionals: []posSpec{clientPos, namePos}, flags: []flagSpec{yes}, run: runConfigRemove, example: "acm config remove codex work"},
 					{name: "diff", summary: "Show unsaved changes.", note: "--json writes one object to stdout, including an error field on failure. Exit 0 means the diff was read, even if there are changes. Exit 1 means a read failed or the named client is busy or has no current config. In a listing of all clients, busy clients are marked and clients with no current config are skipped. Invalid arguments exit 2.", positionals: []posSpec{optionalClient}, flags: []flagSpec{jsonFlag}, run: runConfigDiff, example: "acm config diff codex"},
@@ -328,12 +331,12 @@ func buildCommands() *cmdNode {
 						name: "source", summary: "Set where a schema is fetched from.",
 						positionals: []posSpec{clientPos},
 						flags: []flagSpec{
-							{name: "url", value: "url", help: "Fetch from this URL. For credentials, use HTTPS with --url-file or --url-stdin.", oneOf: true, conflicts: []string{"command", "url-file", "url-stdin"}},
-							{name: "command", value: "command", help: "Run this command; its output is the schema.", oneOf: true, conflicts: []string{"url", "url-file", "url-stdin"}},
-							{name: "url-file", value: "path", help: "Read a URL containing credentials from a file.", oneOf: true, conflicts: []string{"url", "command", "url-stdin"}},
-							{name: "url-stdin", help: "Read a URL containing credentials from standard input.", oneOf: true, conflicts: []string{"url", "command", "url-file"}},
+							{name: "url", value: "url", help: "Fetch from this URL. For credentials, use HTTPS with --url-file or --url-stdin."},
+							{name: "command", value: "command", help: "Run this command; its output is the schema."},
+							{name: "url-file", value: "path", help: "Read a URL containing credentials from a file."},
+							{name: "url-stdin", help: "Read a URL containing credentials from standard input."},
 						},
-						usage:   "acm schema source <client> --url <url> | --url-file <path> | --url-stdin | --command <command>",
+						groups:  []flagGroup{{names: []string{"url", "url-file", "url-stdin", "command"}, required: true}},
 						run:     runSchemaSource,
 						example: "acm schema source codex --url https://example.test/schema.json",
 					},
@@ -528,30 +531,25 @@ func validateParsed(call *parsed) error {
 	if node.run == nil && len(call.positionals) > 0 && node.child(call.positionals[0]) == nil {
 		return &parseError{node: node, what: fmt.Sprintf("unknown command %q", call.positionals[0])}
 	}
-	for _, group := range node.conflicts() {
-		var set []string
-		for _, name := range group {
-			if _, ok := call.flags[name]; ok {
-				set = append(set, "--"+name)
+	for _, group := range node.groups {
+		var set, choices []string
+		for _, flag := range node.allFlags() {
+			if !slices.Contains(group.names, flag.name) {
+				continue
+			}
+			if _, ok := call.flags[flag.name]; ok {
+				set = append(set, "--"+flag.name)
+			}
+			if group.required {
+				choices = append(choices, flag.usage())
 			}
 		}
 		if len(set) > 1 {
 			return &parseError{node: node, what: "conflicting flags " + strings.Join(set, " and ")}
 		}
-	}
-	oneOf := 0
-	oneCount := 0
-	for _, flag := range node.flags {
-		if !flag.oneOf {
-			continue
+		if group.required && len(set) == 0 {
+			return &parseError{node: node, what: "missing " + strings.Join(choices, " | ")}
 		}
-		oneOf++
-		if _, ok := call.flags[flag.name]; ok {
-			oneCount++
-		}
-	}
-	if oneOf > 0 && oneCount == 0 {
-		return &parseError{node: node, what: "missing " + node.oneOfText()}
 	}
 	if from, present := call.flag("from"); present && from == "" {
 		return &parseError{node: node, what: "flag --from needs a non-empty directory path"}

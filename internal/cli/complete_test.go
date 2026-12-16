@@ -44,6 +44,75 @@ func TestCompletionCommandTable(t *testing.T) {
 	walk(commands())
 }
 
+func TestCompletionExclusiveFlags(t *testing.T) {
+	options := Options{Home: t.TempDir()}
+	for _, group := range []struct{ command, flags string }{
+		{"config create codex work", "--endpoint=value --endpoint-stdin --endpoint-file=path"},
+		{"config edit codex work", "--endpoint=value --endpoint-stdin --endpoint-file=path"},
+		{"config edit codex work", "--keep-live --take-config"},
+		{"config use codex work", "--save --discard"},
+		{"schema source codex", "--url=value --command=value --url-file=path --url-stdin"},
+	} {
+		words := strings.Fields(group.command)
+		for _, used := range strings.Fields(group.flags) {
+			args := append(slices.Clone(words), used)
+			got, _ := completionNames(t, options, append(args, "-")...)
+			if !slices.Contains(got, "--help") {
+				t.Errorf("%q lost unrelated completions: %q", args, got)
+			}
+			for _, other := range strings.Fields(group.flags) {
+				name, value, _ := strings.Cut(other, "=")
+				if slices.Contains(got, name) {
+					t.Errorf("%q still suggests %s", args, name)
+				}
+				if value == "path" {
+					if _, files := completionNames(t, options, append(args, name+"=")...); files {
+						t.Errorf("%q still completes %s=", args, name)
+					}
+				}
+			}
+		}
+	}
+	for _, words := range [][]string{
+		{"config", "create", "codex", "work", "--endpoint-file", "path", "--endpoint-stdin"},
+		{"config", "edit", "codex", "work", "--endpoint-stdin", "--endpoint-file", ""},
+		{"config", "create", "codex", "work", "--", "--endpoint-file="},
+		{"config", "list", "codex", "-j", "--json"},
+		{"config", "list", "codex", "--json=true", "-j"},
+	} {
+		if got, files := completionNames(t, options, words...); len(got) != 0 || files {
+			t.Errorf("%q returned %q, files %v", words, got, files)
+		}
+	}
+}
+
+func TestUseHidesEditFlagsButStillParsesThem(t *testing.T) {
+	home := t.TempDir()
+	markInstalled(t, home, "codex")
+	seedSwitchConfigs(t, home)
+	if code, _, stderr := run3(t, home, false, "", "config", "use", "codex", "apikey"); code != 0 {
+		t.Fatal(stderr)
+	}
+	mustWriteFile(t, filepath.Join(home, ".codex", "config.toml"), "model = 'edited'\n", 0o600)
+	use := commands().child("config").child("use")
+	names, _ := completionNames(t, Options{Home: home}, "config", "use", "codex", "work", "-")
+	if use.usageLine() != "acm config use <client> [name] [--save | --discard]" {
+		t.Errorf("use usage = %q", use.usageLine())
+	}
+	for _, flag := range []string{"--keep-live", "--take-config"} {
+		if slices.Contains(names, flag) || strings.Contains(helpText(use), flag) {
+			t.Errorf("config use advertises %s", flag)
+		}
+		if _, err := parseCommand([]string{"config", "use", "codex", "work", "--save", flag}); err != nil {
+			t.Errorf("config use --save %s: %v", flag, err)
+		}
+		code, stdout, stderr := run3(t, home, false, "", "config", "use", "codex", "chatgpt", flag)
+		if code != 2 || stdout != "" || !strings.Contains(stderr, "--save or --discard") {
+			t.Errorf("config use %s with unsaved changes = %d %q %q", flag, code, stdout, stderr)
+		}
+	}
+}
+
 func TestCompletionCandidates(t *testing.T) {
 	home := completionFixture(t)
 	options := Options{Home: home}

@@ -43,12 +43,7 @@ func SwitchCreate(home, client, name, description, endpoint, model, apiKey strin
 	if err != nil {
 		return "", err
 	}
-	meta, err := json.MarshalIndent(switchMeta{Description: description}, "", "  ")
-	if err != nil {
-		return "", err
-	}
-	files[switchMetaFile] = append(meta, '\n')
-	if err := writeSwitchFiles(home, destDir, files); err != nil {
+	if err := writeSwitchFiles(home, destDir, ".create-", description, sortedKeys(files), files); err != nil {
 		return "", err
 	}
 	return fmt.Sprintf("created %s/%s\nRun 'acm config use %s %s' to use it.", spec.id, name, spec.id, name), nil
@@ -264,12 +259,12 @@ func tomlBareKey(value string) bool {
 	return true
 }
 
-func writeSwitchFiles(home, destDir string, files map[string][]byte) error {
+func writeSwitchFiles(home, destDir, prefix, description string, order []string, files map[string][]byte) error {
 	parent := filepath.Dir(destDir)
 	if err := makeAcmDir(home, parent); err != nil {
 		return err
 	}
-	tmp, err := os.MkdirTemp(parent, ".create-")
+	tmp, err := os.MkdirTemp(parent, prefix)
 	if err != nil {
 		return err
 	}
@@ -277,12 +272,20 @@ func writeSwitchFiles(home, destDir string, files map[string][]byte) error {
 	if err := os.Chmod(tmp, 0o700); err != nil {
 		return err
 	}
-	for name, data := range files {
+	for _, name := range order {
+		data, present := files[name]
+		if !present {
+			continue
+		}
 		if err := replaceFileAtomic(filepath.Join(tmp, name), data, 0o600); err != nil {
 			return err
 		}
 	}
-	if err := syncSwitchDirChain(home, tmp); err != nil {
+	// Writing metadata last syncs the temporary directory for all files.
+	if err := writeSwitchMeta(tmp, switchMeta{Description: description}); err != nil {
+		return err
+	}
+	if err := syncSwitchDirChain(home, parent); err != nil {
 		return err
 	}
 	if err := os.Rename(tmp, destDir); err != nil {

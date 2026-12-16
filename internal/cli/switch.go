@@ -324,41 +324,35 @@ func showConfigDiff(home, client string, stdout, stderr io.Writer) int {
 }
 
 func readConfigDiff(home, client string, stderr io.Writer) (string, error) {
-	text, config, base, err := core.ReadSwitchDiffCounts(home, client)
+	diff, err := core.ReadSwitchDiffPreview(home, client)
 	if err != nil {
 		return "", err
 	}
-	if config+base == 0 {
+	if diff.ConfigCount+diff.BaseCount == 0 {
 		return "No unsaved changes.", nil
 	}
-	body, notes, hasNotes := strings.Cut(text, "\nnote: ")
-	if hasNotes {
-		for _, note := range strings.Split(notes, "\nnote: ") {
-			fmt.Fprintln(stderr, "acm: warning: "+publicText(note))
-		}
+	for _, warning := range diff.Warnings {
+		fmt.Fprintln(stderr, "acm: warning: "+publicText(warning))
 	}
-	return body, nil
+	return diff.Text, nil
 }
 
 // saveConfig writes unsaved edits into the config, the base, or both. target
 // is "config", "base", "all", or "" to ask.
 func saveConfig(home, client, target string, assumeYes bool, stdout, stderr io.Writer, options Options) int {
-	text, trackedCount, untrackedCount, err := core.SwitchDiffCounts(home, client, "")
+	diff, err := core.PreviewSwitchDiff(home, client, "")
 	if err != nil {
 		return printCLIError(stderr, err)
 	}
+	trackedCount, untrackedCount := diff.ConfigCount, diff.BaseCount
 	if trackedCount+untrackedCount == 0 || target == "config" && trackedCount == 0 || target == "base" && untrackedCount == 0 {
 		fmt.Fprintln(stdout, core.NoSaveResult(trackedCount, untrackedCount))
 		return 0
 	}
-	status, err := core.SwitchStatusOf(home, client)
-	if err != nil {
-		return printCLIError(stderr, err)
-	}
 	where := map[string]string{
-		"config": client + "/" + status.Name,
+		"config": client + "/" + diff.Config,
 		"base":   "the base",
-		"all":    client + "/" + status.Name + " and the base",
+		"all":    client + "/" + diff.Config + " and the base",
 	}
 	interactive := canPrompt(options, stderr)
 	switch {
@@ -366,7 +360,7 @@ func saveConfig(home, client, target string, assumeYes bool, stdout, stderr io.W
 		if !interactive {
 			return needAnswer(stderr, "saving needs a target", "--to config, --to base, or --to all")
 		}
-		fmt.Fprintln(stderr, text)
+		fmt.Fprintln(stderr, diff.WithWarnings())
 		var code int
 		if target, code = chooseSaveTarget(trackedCount, untrackedCount, where, stderr, options); code != 0 {
 			return code
@@ -375,7 +369,7 @@ func saveConfig(home, client, target string, assumeYes bool, stdout, stderr io.W
 		if !interactive {
 			return needAnswer(stderr, "saving needs confirmation", "--yes")
 		}
-		fmt.Fprintln(stderr, text)
+		fmt.Fprintln(stderr, diff.WithWarnings())
 		if !confirm(options, stderr, "Save these changes into "+where[target]+"?") {
 			return cancelled(stderr)
 		}
@@ -421,7 +415,7 @@ func discardConfig(home, client string, assumeYes bool, stdout, stderr io.Writer
 	if err != nil {
 		return printCLIError(stderr, err)
 	}
-	if review.Preview == "Nothing to discard." {
+	if review.NoOp {
 		fmt.Fprintln(stdout, review.Preview)
 		return 0
 	}
@@ -482,9 +476,6 @@ func finishSwitchCommand(text string, err error, home string, stdout, stderr io.
 		printResult(stdout, stderr, text)
 		return 0
 	}
-	if prompt.Kind == "edit" {
-		return finishConflict(prompt, home, stdout, stderr, options, choice)
-	}
 	// The current config has unsaved edits: save or discard them first.
 	save, code := chooseSaveOrDiscard(prompt, home, stderr, options, choice)
 	if code != 0 {
@@ -508,28 +499,6 @@ func finishSwitchCommand(text string, err error, home string, stdout, stderr io.
 	return finishSwitchCommand(text, err, home, stdout, stderr, options, choice)
 }
 
-// finishConflict answers a conflict between live values and the config.
-func finishConflict(prompt *core.SwitchAction, home string, stdout, stderr io.Writer, options Options, choice useChoice) int {
-	take, code := chooseConflict(prompt, choice, stderr, options)
-	if code != 0 {
-		return code
-	}
-	if !take {
-		fmt.Fprintln(stderr, "Kept the live values. The switch did not apply.")
-		return 1
-	}
-	choices := map[string]bool{}
-	for _, id := range prompt.ChoiceIDs() {
-		choices[id] = true
-	}
-	text, err := core.FinishSwitch(home, prompt.Client, prompt.Name, choices)
-	if err != nil {
-		return printCLIError(stderr, err)
-	}
-	printResult(stdout, stderr, text)
-	return 0
-}
-
 // chooseSaveOrDiscard answers the unsaved-edits question from the flags or
 // on a terminal. It returns true to save, false to discard.
 func chooseSaveOrDiscard(prompt *core.SwitchAction, home string, stderr io.Writer, options Options, choice useChoice) (bool, int) {
@@ -544,9 +513,6 @@ func chooseSaveOrDiscard(prompt *core.SwitchAction, home string, stderr io.Write
 		return false, printCLIError(stderr, err)
 	}
 	fmt.Fprintf(stderr, "%s/%s has unsaved changes.\n%s\n", prompt.Client, prompt.Name, diff)
-	for _, warning := range prompt.SaveWarnings {
-		fmt.Fprintln(stderr, warning)
-	}
 	fmt.Fprintf(stderr, "Save writes them into %s/%s and the base. Discard puts the live files back.\n", prompt.Client, prompt.Name)
 	switch ask(options, stderr, "Save, discard, or cancel?", "s/d/C") {
 	case "s":

@@ -2,6 +2,8 @@
 
 `acm` is a small command-line tool for saved configs of Codex, Claude, Gemini, and Grok.
 
+[Install acm](#installation) · [Set up a new config](#set-up-an-empty-home) · [Keep existing settings](#keep-an-existing-clients-settings) · [Find a command](#command-surface)
+
 The intended workflow is closer to `nvm` or `uv` than to a desktop settings app. You should be able to list saved configs, see which one is active, switch a client to a config, and restore from backups without opening a GUI.
 
 This project is not affiliated with ACM, the Association for Computing Machinery, or AWS Certificate Manager. AWS exposes Certificate Manager under `aws acm ...`; this project intentionally uses a standalone lowercase `acm` binary for local client configuration.
@@ -1356,120 +1358,27 @@ acm has no separate backup command. Switches, discards, and recovery of interrup
 
 ## Command Surface
 
-Every command has the form `acm <noun> <verb> [client] [name] [flags]`. The nouns are `client`, `config`, and `schema`; `help`, `version`, `doctor`, and `upgrade` are about acm itself. `-h`, `--help`, and `acm help <noun> [verb]` print help at every level. A bare noun prints its help.
+Run `acm --help` to list commands and `acm <command> --help` for details. You can also use `-h` or `acm help <command>`.
 
-```text
-$ acm help
-acm
+| Task | Example | Local help |
+| --- | --- | --- |
+| Install or update a client | `acm client install codex` | `acm client --help` |
+| List saved configs | `acm config list` | `acm config --help` |
+| Save existing settings | `acm config import codex work` | `acm config import --help` |
+| Create a config with an API key | `acm config create codex work` | `acm config create --help` |
+| Switch configs | `acm config use codex work` | `acm config use --help` |
+| Edit a saved config | `acm config edit codex work --model demo` | `acm config edit --help` |
+| Review unsaved changes | `acm config diff codex` | `acm config diff --help` |
+| Track extra fields | `acm config field list claude` | `acm config field --help` |
+| Find backups | `acm config backups codex` | `acm config backups --help` |
+| List stored schemas | `acm schema list` | `acm schema --help` |
+| Check for an acm update | `acm upgrade --check` | `acm upgrade --help` |
 
-Usage:
-  acm <command> [args]
+When switching with unsaved changes, use `acm config use <client> [name] [--save | --discard]`. Choose `--save` to save changes to the current config and base or `--discard` to restore the last applied values.
 
-Commands:
-  help     Show help for a command.
-  version  Print the acm version.
-  doctor   Check acm paths, client config directories, and shell aliases.
-  upgrade  Check for or install an acm release.
-  client   Install and update the clients acm manages.
-  config   Save configs and overlay one on the live files.
-  schema   Fetch and store client config schemas.
+For conflicts during `acm config edit`, choose `--keep-live` or `--take-config`.
 
-Examples:
-  acm config list
-  acm client install codex
-  acm config use codex work
-  acm config diff
-  acm upgrade --check
-
-Run 'acm <command> -h' for details.
-```
-
-```text
-$ acm client -h
-Install and update the clients acm manages.
-
-Usage:
-  acm client list [client] [--json]              List installed clients.
-  acm client remove <client> <version>          Remove an inactive package directory.
-  acm client install <client> [--version <version>] [--reinstall]
-  acm client update [client] [--check] [--json]  Update an installed client, or every installed client.
-  acm client pin <client> <version>              Pin a client to a version.
-  acm client unpin <client>                      Remove a client's pin.
-  acm client run <client> [-- args]              Run the managed client binary.
-  acm client shell                               Print a PATH line for the shell.
-  acm client migrate [-y|--yes]                  Save live files as configs.
-
-Clients:
-  codex, claude, gemini, grok
-
-Run 'acm client <verb> -h' for details.
-```
-
-```text
-$ acm config -h
-Save configs and overlay one on the live files.
-
-Usage:
-  acm config list [client] [--json]
-      List saved configs.
-  acm config status [client] [--json]
-      Show the current config.
-  acm config use <client> [name] [--save | --discard] [--keep-live | --take-config]
-      Overlay a saved config on the live files.
-  acm config show <client> <name> [--json]
-      Show a saved config.
-  acm config create <client> [name] [--description <text>] [--endpoint <url> | --endpoint-stdin | --endpoint-file <path>] [--model <name>] [--api-key-stdin]
-      Create a config from an API key.
-  acm config import <client> <name> [--description <text>] [--from <dir>]
-      Import a config from the live files or a directory.
-  acm config export <client> <name> --to <dir> [--json]
-      Write a saved config's files to a directory.
-  acm config edit <client> <name> [--description <text>] [--endpoint <url> | --endpoint-stdin | --endpoint-file <path>] [--model <name>] [--api-key-stdin] [--keep-live | --take-config]
-      Change a saved config.
-  acm config rename <client> <old> <new>
-      Rename a saved config.
-  acm config remove <client> <name> [-y|--yes]
-      Remove a saved config.
-  acm config diff [client] [--json]
-      Show unsaved changes.
-  acm config save <client> [--to <config|base|all>] [-y|--yes]
-      Write unsaved changes into the config or the base.
-  acm config discard <client> [-y|--yes]
-      Put the live files back to the last written values.
-  acm config backups [client] [--json]
-      List switch backups and removed configs.
-  acm config field
-      Track extra fields.
-
-Clients:
-  codex, claude, gemini, grok
-
-Run 'acm config <verb> -h' for details.
-```
-
-```text
-$ acm schema -h
-Fetch and store client config schemas.
-
-Usage:
-  acm schema list [--json]
-      List stored schemas.
-  acm schema show <client> [--json]
-      Show one client's schema.
-  acm schema update [client]
-      Fetch schemas.
-  acm schema source <client> --url <url> | --url-file <path> | --url-stdin | --command <command>
-      Set where a schema is fetched from.
-  acm schema import <client> --file <path> [--version <version>]
-      Import a schema from a file.
-
-Clients:
-  codex, claude, gemini, grok
-
-Run 'acm schema <verb> -h' for details.
-```
-
-`acm config field -h` lists `acm config field list <client> [--json]`, `acm config field add <client> <file> <key>`, and `acm config field remove <client> <file> <key>`. `acm upgrade -h` lists `acm upgrade [--check] [--pre] [--timing] [-y|--yes] [--json]` and `acm upgrade channel [pre|stable]`.
+For scripts, see [JSON fields](docs/cli.md#cli-output), [confirmations](docs/cli.md#confirmations), and [exit status](docs/cli.md#exit-status).
 
 The commands of earlier versions (`acm list`, `acm switch ...`, `apply`, `restore`, `mv`, `rm`, `add`, `client env`) exit 2 with one `acm: error:` line that names the new form. Commands named `acm __<name>` are internal: shims and acm itself call them, and they are not a stable interface.
 

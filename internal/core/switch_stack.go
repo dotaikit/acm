@@ -7,9 +7,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -208,8 +210,12 @@ func builtinFieldOverlaps(client, file, key string) bool {
 }
 
 func clientStateKey(client, file, key string) bool {
-	_, ok := clientStateGroupOf(client, file, key)
-	return ok
+	if client != "codex" || file != "config.toml" {
+		return false
+	}
+	// Match a whole table or a nested key, including projects."/path".
+	table, _, _ := strings.Cut(key, ".")
+	return table == "projects" || table == "tui" || table == "notice"
 }
 
 func loadStackState(home, client string) (stackState, error) {
@@ -449,13 +455,8 @@ func stackChanges(before, after map[string]string) []accountChange {
 	for key := range after {
 		keys[key] = true
 	}
-	var ids []string
-	for key := range keys {
-		ids = append(ids, key)
-	}
-	sort.Strings(ids)
 	var changes []accountChange
-	for _, id := range ids {
+	for _, id := range sortedKeys(keys) {
 		from, had := before[id]
 		to, has := after[id]
 		if !had {
@@ -487,10 +488,10 @@ func stackPending(home string, spec switchClientSpec, state stackState, config S
 		return nil, nil, err
 	}
 	for _, change := range stackChanges(state.Seen, live) {
-		if containsString(state.Released, change.id()) {
+		if slices.Contains(state.Released, change.id()) {
 			continue
 		}
-		if _, ok := set[change.id()]; ok || containsString(state.Extra, change.id()) {
+		if _, ok := set[change.id()]; ok || slices.Contains(state.Extra, change.id()) {
 			configChanges = append(configChanges, change)
 			continue
 		}
@@ -584,11 +585,7 @@ func stackSwitch(home string, spec switchClientSpec, config SwitchConfig) (strin
 			if !ok {
 				return "", fail(1, "config "+state.Name+" is gone, and the live directory has unsaved changes", nothingChanged, "Run 'acm config discard "+spec.id+"' to drop those changes (the live files are backed up first), then switch")
 			}
-			warnings, err := stackSaveWarnings(spec, current, configChanges)
-			if err != nil {
-				return "", err
-			}
-			return "", &SwitchAction{Kind: "review", Client: spec.id, Name: state.Name, Target: config.Name, SaveWarnings: warnings}
+			return "", &SwitchAction{Kind: "review", Client: spec.id, Name: state.Name, Target: config.Name}
 		}
 	}
 	return stackPush(home, spec, config, state)
@@ -1162,7 +1159,7 @@ func checkLegacyJSONPaths(home string, spec switchClientSpec, state stackState) 
 			id := accountKeyID(file, old)
 			_, seen := state.Seen[id]
 			_, covered := state.Covered[id]
-			if seen || covered || containsString(state.Custom, id) || containsString(state.Released, id) {
+			if seen || covered || slices.Contains(state.Custom, id) || slices.Contains(state.Released, id) {
 				return ambiguous(old)
 			}
 		}
@@ -1238,11 +1235,7 @@ func adoptedStackState(home string, spec switchClientSpec, config SwitchConfig, 
 	if err != nil {
 		return stackState{}, err
 	}
-	seen := make(map[string]string, len(live))
-	for id, value := range live {
-		seen[id] = value
-	}
-	state := stackState{Name: config.Name, Covered: map[string]string{}, Seen: seen, Custom: custom, Adopted: true}
+	state := stackState{Name: config.Name, Covered: map[string]string{}, Seen: maps.Clone(live), Custom: custom, Adopted: true}
 	for id, saved := range fields {
 		state.Covered[id] = deletedAccountKey
 		liveValue, ok := live[id]
@@ -1268,7 +1261,7 @@ func adoptedStackState(home string, spec switchClientSpec, config SwitchConfig, 
 // adoptedAccountField reports an account field or a whole tracked file.
 func adoptedAccountField(spec switchClientSpec, id string) bool {
 	file, key := fileOf(id), keyOf(id)
-	if !containsString(spec.files, file) {
+	if !slices.Contains(spec.files, file) {
 		return false
 	}
 	if key == stackWholeKey {
@@ -1380,39 +1373,40 @@ func settleStackJournal(home string, spec switchClientSpec) error {
 	}
 }
 
-// brokenStackJournal returns the switch journal that settle refuses.
-func brokenStackJournal(home string, spec switchClientSpec) (stackJournal, bool, error) {
+// brokenStackJournal returns the journal that settle refuses and any
+// conflicting removal files that need to be backed up first.
+func brokenStackJournal(home string, spec switchClientSpec) (*stackJournal, map[string]string, error) {
 	journal, err := readStackJournal(home, spec.id)
 	if errors.Is(err, os.ErrNotExist) {
-		return stackJournal{}, false, nil
+		return nil, nil, nil
 	}
 	if err != nil {
-		return stackJournal{}, false, err
+		return nil, nil, err
 	}
 	if err := validateJournalFiles(home, spec, journal); err != nil {
-		return stackJournal{}, false, err
+		return nil, nil, err
 	}
 	if journal.Remove != "" {
 		if journal.Inactive {
-			return stackJournal{}, false, nil
+			return nil, nil, nil
 		}
 		_, conflicts, err := stackRemovalChanges(home, spec, journal)
-		return journal, len(conflicts) != 0, err
+		if err != nil || len(conflicts) == 0 {
+			return nil, nil, err
+		}
+		return &journal, conflicts, nil
 	}
 	if journal.Rollback || journal.RenameTo != "" {
-		return stackJournal{}, false, nil
+		return nil, nil, nil
 	}
 	kind, err := classifyStackJournal(journal)
 	if err != nil {
-		return stackJournal{}, false, err
+		return nil, nil, err
 	}
-	if kind == journalSame {
-		return stackJournal{}, false, nil
+	if kind == journalSame || kind == journalReached && (journal.Next.Name == "" || stackConfigExists(home, spec, journal.Next.Name)) {
+		return nil, nil, nil
 	}
-	if kind == journalReached && (journal.Next.Name == "" || stackConfigExists(home, spec, journal.Next.Name)) {
-		return stackJournal{}, false, nil
-	}
-	return journal, true, nil
+	return &journal, nil, nil
 }
 
 func validateJournalFiles(home string, spec switchClientSpec, journal stackJournal) error {
@@ -1581,7 +1575,7 @@ func stackWriteSeen(home string, spec switchClientSpec, state stackState) (strin
 	}
 	var changes []accountChange
 	for _, change := range stackChanges(state.Seen, live) {
-		if !containsString(state.Released, change.id()) {
+		if !slices.Contains(state.Released, change.id()) {
 			changes = append(changes, change)
 		}
 	}
@@ -1606,7 +1600,7 @@ func stackWriteChanges(home string, spec switchClientSpec, changes []accountChan
 				return "", err
 			}
 		}
-		if !containsString(paths, path) {
+		if !slices.Contains(paths, path) {
 			paths = append(paths, path)
 		}
 	}
@@ -1660,7 +1654,7 @@ func stackRemove(home string, spec switchClientSpec, config SwitchConfig, state 
 	if !state.Adopted {
 		for id, value := range state.Covered {
 			file, key := fileOf(id), keyOf(id)
-			if key == "" || !containsString(spec.files, file) {
+			if key == "" || !slices.Contains(spec.files, file) {
 				return noStackRecord()
 			}
 			if writes[file] == nil {
@@ -1981,7 +1975,7 @@ func finishInactiveRemoval(home string, spec switchClientSpec, journal stackJour
 func stackRemovalChanges(home string, spec switchClientSpec, journal stackJournal) (remaining, conflicts map[string]string, err error) {
 	remaining, conflicts = map[string]string{}, map[string]string{}
 	for _, path := range sortedKeys(journal.Files) {
-		if filepath.Dir(path) != filepath.Join(home, spec.liveDir) || !containsString(spec.files, filepath.Base(path)) {
+		if filepath.Dir(path) != filepath.Join(home, spec.liveDir) || !slices.Contains(spec.files, filepath.Base(path)) {
 			return nil, nil, invalidJournal(home, spec.id, "removal")
 		}
 		got, err := stackFileHash(path)
@@ -2209,7 +2203,7 @@ func stackSaveWarnings(spec switchClientSpec, config SwitchConfig, changes []acc
 		saved, savedOK := jsonObject(data)
 		live, liveOK := jsonObject([]byte(change.To))
 		if len(data) > 0 && (!savedOK || !liveOK || missingJSONKeys(saved, live)) {
-			warnings = append(warnings, "note: "+change.File+" is replaced as a whole file. Fields the live copy is missing will be dropped from the current config.")
+			warnings = append(warnings, change.File+" is replaced as a whole file. Fields the live copy is missing will be dropped from the current config.")
 		}
 	}
 	return warnings, nil
@@ -2257,22 +2251,14 @@ func stackCommitConfig(home string, spec switchClientSpec, config SwitchConfig, 
 	return stackWriteValues(items)
 }
 
-func stackRestore(home string, spec switchClientSpec, config SwitchConfig) (string, error) {
-	state, err := requireAppliedStack(home, spec.id, config.Name)
-	if err != nil {
-		return "", err
-	}
-	configChanges, baseChanges, err := stackPending(home, spec, state, config)
-	if err != nil {
-		return "", err
-	}
-	backup, err := stackWriteChanges(home, spec, append(configChanges, baseChanges...))
+func stackRestore(home string, spec switchClientSpec, state stackState, changes []accountChange) (string, error) {
+	backup, err := stackWriteChanges(home, spec, changes)
 	if err != nil {
 		return "", err
 	}
 	cleared := false
-	for _, change := range append(append([]accountChange{}, configChanges...), baseChanges...) {
-		if containsString(state.Extra, change.id()) {
+	for _, change := range changes {
+		if slices.Contains(state.Extra, change.id()) {
 			state.Extra = removeStackFieldID(state.Extra, change.id())
 			cleared = true
 		}
@@ -2462,7 +2448,7 @@ func AddSwitchField(home, client, file, key string) (string, error) {
 	if clientStateKey(client, file, key) {
 		return "", fail(1, key+" is maintained by "+client+" itself", nothingChanged, "Choose another field")
 	}
-	if !containsString(spec.files, file) {
+	if !slices.Contains(spec.files, file) {
 		return "", fail(1, file+" is not a tracked file for "+client+" ("+strings.Join(spec.files, ", ")+")", nothingChanged, "Use one of those files")
 	}
 	if stackWholeFile(client, file) {
@@ -2638,7 +2624,7 @@ func RemoveSwitchField(home, client, file, key string) error {
 		return err
 	}
 	id := accountKeyID(file, key)
-	if !containsString(state.Custom, id) {
+	if !slices.Contains(state.Custom, id) {
 		return fail(1, file+" "+key+" is not a custom tracked field of "+client, nothingChanged, "Run 'acm config field list "+client+"' to see the fields")
 	}
 	if state.Name != "" {
@@ -2702,7 +2688,7 @@ func removeStackFieldID(ids []string, id string) []string {
 
 func stackFieldDirty(state stackState, live map[string]string, file, key string) bool {
 	for _, change := range stackChanges(state.Seen, live) {
-		if fieldsOverlap(file, key, change.File, change.Key) && !containsString(state.Released, change.id()) {
+		if fieldsOverlap(file, key, change.File, change.Key) && !slices.Contains(state.Released, change.id()) {
 			return true
 		}
 	}

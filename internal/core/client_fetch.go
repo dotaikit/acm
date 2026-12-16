@@ -31,10 +31,6 @@ type NPMRegistryError struct {
 func (e *NPMRegistryError) Error() string { return e.cause.Error() }
 func (e *NPMRegistryError) Unwrap() error { return e.cause }
 
-func ManagedClientLatest(id string) (string, error) {
-	return ManagedClientLatestContext(context.Background(), id)
-}
-
 func ManagedClientLatestContext(ctx context.Context, id string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, MetadataTimeout)
 	defer cancel()
@@ -71,18 +67,8 @@ func NPMPrefixArgs(id, version, dest string) ([]string, error) {
 }
 
 func npmPackage(id string) (string, bool) {
-	switch id {
-	case "codex":
-		return "@openai/codex", true
-	case "claude":
-		return "@anthropic-ai/claude-code", true
-	case "gemini":
-		return "@google/gemini-cli", true
-	case "grok":
-		return "@xai-official/grok", true
-	default:
-		return "", false
-	}
+	spec, ok := knownManagedClient(id)
+	return spec.npmPackage, ok
 }
 
 func fetchManagedArchiveWithContext(ctx context.Context, id, version, dest string) error {

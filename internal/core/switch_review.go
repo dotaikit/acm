@@ -3,6 +3,7 @@ package core
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -16,12 +17,11 @@ const (
 )
 
 type SwitchAction struct {
-	Kind         string
-	Client       string
-	Name         string
-	Groups       []accountChange
-	Target       string
-	SaveWarnings []string
+	Kind   string
+	Client string
+	Name   string
+	Groups []accountChange
+	Target string
 }
 
 var errNoSelectedSwitchConfig = fail(1, "no current config is recorded for this client", nothingChanged, "Run 'acm config use <client> <name>' first")
@@ -62,106 +62,87 @@ func (e *SwitchAction) ConflictText() string {
 	return strings.TrimRight(b.String(), "\n")
 }
 
-func (e *SwitchAction) ChoiceIDs() []string {
-	if e == nil {
-		return nil
-	}
-	ids := make([]string, 0, len(e.Groups))
-	for _, group := range e.Groups {
-		ids = append(ids, group.id())
-	}
-	return ids
-}
-
-// clientStateGroup names a family of keys a client maintains on its own.
-type clientStateGroup struct {
-	file   string
-	prefix string
-	label  string
-}
-
-// clientStateGroups lists, per client, the keys the client writes for itself
-// (project trust, UI notices). They are not account settings: diff folds them
-// into one line and apply never offers to adopt them. Only prefixes confirmed
-// from code or fixtures belong here.
-var clientStateGroups = map[string][]clientStateGroup{
-	"codex": {
-		{file: "config.toml", prefix: "projects.", label: "project trust"},
-		{file: "config.toml", prefix: "tui.", label: "UI notice"},
-		{file: "config.toml", prefix: "notice.", label: "UI notice"},
-	},
-}
-
-// clientStateGroupOf matches both table headers ([tui]) and nested keys
-// ([projects."/path"], tui.foo).
-func clientStateGroupOf(client, file, key string) (clientStateGroup, bool) {
-	for _, group := range clientStateGroups[client] {
-		if group.file != file {
-			continue
-		}
-		if key == strings.TrimSuffix(group.prefix, ".") || strings.HasPrefix(key, group.prefix) {
-			return group, true
-		}
-	}
-	return clientStateGroup{}, false
-}
-
 func SwitchDiff(home, client, name string) (string, error) {
 	text, _, _, err := SwitchDiffCounts(home, client, name)
 	return text, err
 }
 
-// SwitchDiffCounts returns the diff text and how many changes each section
-// holds, so callers can offer only the actions that have something to save.
-func SwitchDiffCounts(home, client, name string) (text string, tracked, untracked int, err error) {
-	unlock, lockErr := lockSwitchTarget(home, client)
-	if lockErr != nil {
-		return "", 0, 0, lockErr
+// SwitchDiffCounts includes the save warnings in the review text.
+func SwitchDiffCounts(home, client, name string) (string, int, int, error) {
+	diff, err := PreviewSwitchDiff(home, client, name)
+	return diff.WithWarnings(), diff.ConfigCount, diff.BaseCount, err
+}
+
+// DiffPreview keeps the redacted text separate from warnings for stderr.
+type DiffPreview struct {
+	Config                 string
+	Text                   string
+	ConfigCount, BaseCount int
+	Warnings               []string
+}
+
+func (d DiffPreview) WithWarnings() string {
+	if len(d.Warnings) == 0 {
+		return d.Text
+	}
+	return d.Text + "\nnote: " + strings.Join(d.Warnings, "\nnote: ")
+}
+
+// PreviewSwitchDiff waits for the client lock before a save or switch.
+func PreviewSwitchDiff(home, client, name string) (DiffPreview, error) {
+	diff, err := switchDiff(home, client, name, lockSwitchTarget)
+	if err != nil {
+		return DiffPreview{}, err
+	}
+	return diff.preview(), nil
+}
+
+// ReadSwitchDiffPreview reports a busy client without waiting.
+func ReadSwitchDiffPreview(home, client string) (DiffPreview, error) {
+	diff, err := switchDiff(home, client, "", lockSwitchClientNow)
+	if err != nil {
+		return DiffPreview{}, err
+	}
+	return diff.preview(), nil
+}
+
+// Keep raw account values inside core. Only render the requested format.
+type pendingDiff struct {
+	config        string
+	tracked, base []accountChange
+	warnings      []string
+}
+
+func (d pendingDiff) preview() DiffPreview {
+	return DiffPreview{
+		Config: d.config, Text: formatAccountSections(d.tracked, d.base),
+		ConfigCount: len(d.tracked), BaseCount: len(d.base), Warnings: d.warnings,
+	}
+}
+
+func switchDiff(home, client, name string, lock func(string, string) (func(), error)) (pendingDiff, error) {
+	unlock, err := lock(home, client)
+	if err != nil {
+		return pendingDiff{}, err
 	}
 	defer unlock()
-	return switchDiffCounts(home, client, name)
-}
-
-// ReadSwitchDiff is the diff text for 'acm config diff'. It does not wait
-// for another acm process: a held lock is a busy failure (IsBusy).
-func ReadSwitchDiff(home, client string) (string, error) {
-	text, _, _, err := ReadSwitchDiffCounts(home, client)
-	return text, err
-}
-
-func ReadSwitchDiffCounts(home, client string) (text string, config, base int, err error) {
-	unlock, lockErr := lockSwitchClientNow(home, client)
-	if lockErr != nil {
-		return "", 0, 0, lockErr
-	}
-	defer unlock()
-	return switchDiffCounts(home, client, "")
-}
-
-func switchDiffCounts(home, client, name string) (text string, tracked, untracked int, err error) {
-	{
-	}
 	spec, config, err := resolveSwitchTarget(home, client, name)
 	if err != nil {
-		return "", 0, 0, err
+		return pendingDiff{}, err
 	}
 	state, err := requireAppliedStack(home, spec.id, config.Name)
 	if err != nil {
-		return "", 0, 0, err
+		return pendingDiff{}, err
 	}
-	trackedChanges, untrackedChanges, err := stackPending(home, spec, state, config)
+	tracked, base, err := stackPending(home, spec, state, config)
 	if err != nil {
-		return "", 0, 0, err
+		return pendingDiff{}, err
 	}
-	warnings, err := stackSaveWarnings(spec, config, trackedChanges)
+	warnings, err := stackSaveWarnings(spec, config, tracked)
 	if err != nil {
-		return "", 0, 0, err
+		return pendingDiff{}, err
 	}
-	text = formatAccountSections(trackedChanges, untrackedChanges, "")
-	if len(warnings) > 0 {
-		text += "\n" + strings.Join(warnings, "\n")
-	}
-	return text, len(trackedChanges), len(untrackedChanges), nil
+	return pendingDiff{config.Name, tracked, base, warnings}, nil
 }
 
 // FieldChange is one unsaved change. From and To are display values:
@@ -187,33 +168,16 @@ type ConfigDiff struct {
 // SwitchDiffDetail reads the unsaved changes of a client's current config.
 // It does not wait for another acm process (IsBusy).
 func SwitchDiffDetail(home, client string) (ConfigDiff, error) {
-	unlock, lockErr := lockSwitchClientNow(home, client)
-	if lockErr != nil {
-		return ConfigDiff{}, lockErr
-	}
-	defer unlock()
-	spec, config, err := resolveSwitchTarget(home, client, "")
-	if err != nil {
-		return ConfigDiff{}, err
-	}
-	state, err := requireAppliedStack(home, spec.id, config.Name)
-	if err != nil {
-		return ConfigDiff{}, err
-	}
-	trackedChanges, untrackedChanges, err := stackPending(home, spec, state, config)
-	if err != nil {
-		return ConfigDiff{}, err
-	}
-	warnings, err := stackSaveWarnings(spec, config, trackedChanges)
+	diff, err := switchDiff(home, client, "", lockSwitchClientNow)
 	if err != nil {
 		return ConfigDiff{}, err
 	}
 	return ConfigDiff{
-		Client:        spec.id,
-		Config:        config.Name,
-		ConfigChanges: fieldChanges(trackedChanges),
-		BaseChanges:   fieldChanges(untrackedChanges),
-		Warnings:      warnings,
+		Client:        client,
+		Config:        diff.config,
+		ConfigChanges: fieldChanges(diff.tracked),
+		BaseChanges:   fieldChanges(diff.base),
+		Warnings:      diff.warnings,
 	}, nil
 }
 
@@ -226,15 +190,11 @@ func NoSelectedConfig(err error) bool {
 func fieldChanges(changes []accountChange) []FieldChange {
 	out := make([]FieldChange, 0, len(changes))
 	for _, change := range changes {
-		from := change.displayValue(change.From)
-		if change.Untracked && change.Key != opaqueKey {
-			from = ""
-		}
 		out = append(out, FieldChange{
 			File:   change.File,
 			Key:    change.Key,
 			Label:  change.label(),
-			From:   from,
+			From:   change.displayValue(change.From),
 			To:     change.displayValue(change.To),
 			Secret: change.Secret,
 		})
@@ -342,6 +302,7 @@ func changedAfterReview(path string) error {
 // under the client lock. Apply takes the same lock and checks them again.
 type SwitchReview struct {
 	Preview string
+	NoOp    bool
 	Apply   func() (string, error)
 }
 
@@ -407,111 +368,146 @@ func switchReviewSnapshot(paths []string) ([]string, error) {
 
 const nothingToRestore = "Nothing to discard."
 
+type restoreTarget struct {
+	spec      switchClientSpec
+	name      string
+	journal   *stackJournal
+	conflicts map[string]string
+}
+
+func resolveRestoreLocked(home, client, name string) (restoreTarget, error) {
+	spec, err := resolveSwitchClient(home, client)
+	if errors.Is(err, errNoSelectedSwitchConfig) {
+		return restoreTarget{}, noStackRecord()
+	}
+	if err != nil {
+		return restoreTarget{}, err
+	}
+	journal, conflicts, err := brokenStackJournal(home, spec)
+	if err != nil {
+		return restoreTarget{}, err
+	}
+	if journal != nil {
+		current := journal.Remove
+		if current == "" {
+			current = stackCurrentName(home, client)
+		}
+		if name != "" && name != current {
+			return restoreTarget{}, notCurrentConfig(client, name)
+		}
+		return restoreTarget{spec: spec, name: current, journal: journal, conflicts: conflicts}, nil
+	}
+	if err := stackEnter(home, spec); err != nil {
+		return restoreTarget{}, err
+	}
+	current := stackCurrentName(home, client)
+	if name == "" {
+		name = current
+	}
+	if name == "" {
+		return restoreTarget{}, noStackRecord()
+	}
+	// The current config can be restored from the record even if its
+	// directory is gone. Keep the normal diagnostics for other names.
+	if name != current {
+		if _, _, err := resolveSwitchName(home, spec, name); err != nil {
+			return restoreTarget{}, err
+		}
+	} else if ValidateScopedName("config", name) != nil {
+		return restoreTarget{}, invalidConfigName(name)
+	}
+	return restoreTarget{spec: spec, name: name}, nil
+}
+
+func (r restoreTarget) pending(home string) (stackState, []accountChange, error) {
+	state, err := requireAppliedStack(home, r.spec.id, r.name)
+	if err != nil {
+		return stackState{}, nil, err
+	}
+	config := SwitchConfig{Name: r.name, Dir: switchConfigDir(home, r.spec.id, r.name)}
+	tracked, base, err := stackPending(home, r.spec, state, config)
+	return state, append(tracked, base...), err
+}
+
 func PrepareRestore(home, client string) (SwitchReview, error) {
+	return prepareRestore(home, client, "", true)
+}
+
+func RestorePreview(home, client, name string) (string, error) {
+	review, err := prepareRestore(home, client, name, false)
+	return review.Preview, err
+}
+
+func prepareRestore(home, client, name string, bind bool) (SwitchReview, error) {
 	unlock, err := lockSwitchTarget(home, client)
 	if err != nil {
 		return SwitchReview{}, err
 	}
 	defer unlock()
-	spec, err := resolveRestoreClient(home, client)
+	target, err := resolveRestoreLocked(home, client, name)
 	if err != nil {
 		return SwitchReview{}, err
 	}
-	journal, broken, err := brokenStackJournal(home, spec)
-	if err != nil {
-		return SwitchReview{}, err
-	}
-	name := journal.Remove
-	if !broken {
-		_, config, err := resolveRestoreTarget(home, spec, "")
+	var review SwitchReview
+	if bind {
+		// Snapshot before reading edits. Only the name crosses the prompt.
+		name = target.name
+		if target.journal != nil {
+			name = target.journal.Remove
+		}
+		review.Apply, err = bindSwitchReview(home, target.spec, name, func() (string, error) {
+			return restoreSwitchLocked(home, client, name)
+		})
 		if err != nil {
 			return SwitchReview{}, err
 		}
-		name = config.Name
 	}
-	apply, err := bindSwitchReview(home, spec, name, func() (string, error) {
-		return RestoreSwitch(home, spec.id, name)
-	})
+	if target.journal != nil {
+		review.Preview, err = target.unfinishedPreview()
+		return review, err
+	}
+	_, lost, err := target.pending(home)
 	if err != nil {
 		return SwitchReview{}, err
 	}
-	preview, err := RestorePreview(home, spec.id, name)
-	return SwitchReview{Preview: preview, Apply: apply}, err
-}
-
-func RestorePreview(home, client, name string) (string, error) {
-	unlock, lockErr := lockSwitchTarget(home, client)
-	if lockErr != nil {
-		return "", lockErr
+	if len(lost) == 0 {
+		review.NoOp = true
+		review.Preview = nothingToRestore
+		return review, nil
 	}
-	defer unlock()
-	spec, err := resolveRestoreClient(home, client)
-	if err != nil {
-		return "", err
-	}
-	if journal, broken, err := brokenStackJournal(home, spec); err != nil {
-		return "", err
-	} else if broken {
-		return unfinishedRestorePreview(home, spec, name, journal)
-	}
-	spec, config, err := resolveRestoreTarget(home, spec, name)
-	if err != nil {
-		return "", err
-	}
-	state, err := requireAppliedStack(home, spec.id, config.Name)
-	if err != nil {
-		return "", err
-	}
-	configChanges, baseChanges, err := stackPending(home, spec, state, config)
-	if err != nil {
-		return "", err
-	}
-	lost := append(append([]accountChange{}, configChanges...), baseChanges...)
 	for i := range lost {
 		lost[i].From, lost[i].To = lost[i].To, lost[i].From
 	}
-	if len(lost) == 0 {
-		return nothingToRestore, nil
-	}
 	var b strings.Builder
-	fmt.Fprintf(&b, "Restore %s/%s. These live changes will be discarded (current value -> restored):\n", spec.id, config.Name)
+	fmt.Fprintf(&b, "Restore %s/%s. These live changes will be discarded (current value -> restored):\n", client, target.name)
 	for _, line := range changeLines(lost) {
 		b.WriteString("  " + line + "\n")
 	}
 	b.WriteString("The live files are backed up first.")
-	return b.String(), nil
+	review.Preview = b.String()
+	return review, nil
 }
 
-func unfinishedRestorePreview(home string, spec switchClientSpec, name string, journal stackJournal) (string, error) {
+func (r restoreTarget) unfinishedPreview() (string, error) {
+	journal := r.journal
 	if journal.Remove != "" {
-		if name != "" && name != journal.Remove {
-			return "", notCurrentConfig(spec.id, name)
-		}
-		_, conflicts, err := stackRemovalChanges(home, spec, journal)
-		if err != nil {
-			return "", err
-		}
-		paths := sortedKeys(conflicts)
+		paths := sortedKeys(r.conflicts)
 		for i, path := range paths {
 			paths[i] = restorePreviewPath(path)
 		}
-		return "Finish the interrupted removal of " + spec.id + "/" + journal.Remove +
+		return "Finish the interrupted removal of " + r.spec.id + "/" + journal.Remove +
 			". These live files will be backed up and replaced:\n  " + strings.Join(paths, "\n  "), nil
 	}
-	current := stackCurrentName(home, spec.id)
-	if name != "" && name != current {
-		return "", notCurrentConfig(spec.id, name)
-	}
-	target := spec.id
-	if current != "" {
-		target += "/" + current
+	target := r.spec.id
+	if r.name != "" {
+		target += "/" + r.name
 	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "The last switch did not finish. Restoring the previous %s rewrites these files:\n", target)
 	if journal.Before == nil {
 		b.WriteString("  (restore each value from the record)\n")
 	} else {
-		writes, err := stackJournalRollback(journal)
+		writes, err := stackJournalRollback(*journal)
 		if err != nil {
 			return "", err
 		}
@@ -536,21 +532,19 @@ func RestoreSwitch(home, client, name string) (string, error) {
 		return "", lockErr
 	}
 	defer unlock()
-	spec, err := resolveRestoreClient(home, client)
+	return restoreSwitchLocked(home, client, name)
+}
+
+func restoreSwitchLocked(home, client, name string) (string, error) {
+	target, err := resolveRestoreLocked(home, client, name)
 	if err != nil {
 		return "", err
 	}
-	if journal, broken, err := brokenStackJournal(home, spec); err != nil {
-		return "", err
-	} else if broken {
-		if _, err := unfinishedRestorePreview(home, spec, name, journal); err != nil {
-			return "", err
-		}
+	spec := target.spec
+	if target.journal != nil {
+		journal := *target.journal
 		if journal.Remove != "" {
-			_, conflicts, err := stackRemovalChanges(home, spec, journal)
-			if err != nil {
-				return "", err
-			}
+			conflicts := target.conflicts
 			backup, err := backupLiveSwitchFiles(home, spec.id, sortedKeys(conflicts))
 			if err != nil {
 				return "", err
@@ -558,9 +552,7 @@ func RestoreSwitch(home, client, name string) (string, error) {
 			if journal.RemovalAccepted == nil {
 				journal.RemovalAccepted = conflicts
 			} else {
-				for path, hash := range conflicts {
-					journal.RemovalAccepted[path] = hash
-				}
+				maps.Copy(journal.RemovalAccepted, conflicts)
 			}
 			if err := writeStackJournal(home, spec.id, journal); err != nil {
 				return "", pendingStackRecovery(spec.id, err)
@@ -576,50 +568,18 @@ func RestoreSwitch(home, client, name string) (string, error) {
 		}
 		return noteBackup("discarded the unfinished switch of "+spec.id+"; the live files are back to the state before it", backup), nil
 	}
-	preview, err := RestorePreview(home, spec.id, name)
+	state, changes, err := target.pending(home)
 	if err != nil {
 		return "", err
 	}
-	if preview == nothingToRestore {
-		return preview, nil
+	if len(changes) == 0 {
+		return nothingToRestore, nil
 	}
-	spec, config, err := resolveRestoreTarget(home, spec, name)
+	backup, err := stackRestore(home, spec, state, changes)
 	if err != nil {
 		return "", err
 	}
-	backup, err := stackRestore(home, spec, config)
-	if err != nil {
-		return "", err
-	}
-	return noteBackup("discarded changes to "+spec.id+"/"+config.Name, backup), nil
-}
-
-func resolveRestoreClient(home, client string) (switchClientSpec, error) {
-	spec, err := resolveSwitchClient(home, client)
-	if errors.Is(err, errNoSelectedSwitchConfig) {
-		err = noStackRecord()
-	}
-	return spec, err
-}
-
-// resolveRestoreTarget also accepts a current config whose directory was
-// deleted: restore only needs the recorded values.
-func resolveRestoreTarget(home string, spec switchClientSpec, name string) (switchClientSpec, SwitchConfig, error) {
-	if err := stackEnter(home, spec); err != nil {
-		return switchClientSpec{}, SwitchConfig{}, err
-	}
-	current := stackCurrentName(home, spec.id)
-	if name == "" {
-		name = current
-	}
-	if name != "" && name == current && !stackConfigExists(home, spec, name) {
-		return spec, SwitchConfig{Name: name, Dir: switchConfigDir(home, spec.id, name)}, nil
-	}
-	spec, config, err := resolveSwitchName(home, spec, name)
-	if errors.Is(err, errNoSelectedSwitchConfig) {
-		err = noStackRecord()
-	}
-	return spec, config, err
+	return noteBackup("discarded changes to "+spec.id+"/"+target.name, backup), nil
 }
 
 func readBaselineName(home, client string) string {
@@ -634,30 +594,6 @@ func switchAppliedDir(home, client string) string {
 	return filepath.Join(home, ".acm", switchAppliedRoot, client)
 }
 
-func FinishSwitch(home, client, name string, choices map[string]bool) (string, error) {
-	unlock, lockErr := lockSwitchClient(home, client)
-	if lockErr != nil {
-		return "", lockErr
-	}
-	defer unlock()
-	spec, ok := switchSpec(client)
-	if !ok {
-		return "", unknownClient(client)
-	}
-	config, ok := findSwitchConfig(home, spec, name)
-	if !ok {
-		return "", missingConfig(spec.id, name)
-	}
-	return applyResolvedSwitch(home, spec, config, choices, true)
-}
-
-func applyResolvedSwitch(home string, spec switchClientSpec, config SwitchConfig, choices map[string]bool, allowReview bool) (string, error) {
-	if spec.id == "codex" {
-		return applyCodexResolved(home, spec, config, choices, allowReview)
-	}
-	return stackSwitch(home, spec, config)
-}
-
 func switchedLine(spec switchClientSpec, config SwitchConfig) string {
 	names := map[string]string{"claude": "Claude Code", "gemini": "Gemini", "grok": "Grok"}
 	client, ok := names[spec.id]
@@ -667,7 +603,7 @@ func switchedLine(spec switchClientSpec, config SwitchConfig) string {
 	return switchSuccessLine(config.Name, config.Description) + "\nRestart " + client + " if it is running."
 }
 
-func applyCodexResolved(home string, spec switchClientSpec, config SwitchConfig, choices map[string]bool, allowReview bool) (string, error) {
+func applyCodexResolved(home string, spec switchClientSpec, config SwitchConfig) (string, error) {
 	for _, file := range spec.files {
 		source := filepath.Join(config.Dir, file)
 		if _, err := os.Stat(source); err != nil {

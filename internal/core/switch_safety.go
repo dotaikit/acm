@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -239,7 +240,7 @@ func stackAbsorbRefresh(home string, spec switchClientSpec) error {
 		}
 		id := accountKeyID(file, stackWholeKey)
 		seen, had := state.Seen[id]
-		if !had || containsString(state.Released, id) {
+		if !had || slices.Contains(state.Released, id) {
 			continue
 		}
 		live, err := readAccountFile(filepath.Join(home, spec.liveDir, file), false)

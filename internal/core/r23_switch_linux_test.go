@@ -59,8 +59,11 @@ func TestR23UnfinishedDiscardPreviewEscapesLivePaths(t *testing.T) {
 	spec := switchSpecsForTest(t, "codex")
 	path := filepath.Join(home, spec.liveDir, "config.toml")
 	mustWrite(t, path, "model = 'new'\n")
-	journal := stackJournal{Before: map[string]string{path: "model = 'prior'\n"}}
-	preview, err := unfinishedRestorePreview(home, spec, "", journal)
+	journal := stackJournal{Before: map[string]string{path: "model = 'prior'\n"}, Preimage: map[string]string{path: "other"}}
+	if err := writeStackJournal(home, spec.id, journal); err != nil {
+		t.Fatal(err)
+	}
+	preview, err := RestorePreview(home, spec.id, "")
 	if err != nil || strings.ContainsRune(preview, '\x1b') || !strings.Contains(preview, `fixture\x1b\npath`) {
 		t.Fatalf("unsafe discard preview = %q, %v", preview, err)
 	}

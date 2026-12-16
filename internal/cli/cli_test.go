@@ -2,9 +2,7 @@ package cli
 
 import (
 	"acm/internal/releasetest"
-	"archive/tar"
 	"bytes"
-	"compress/gzip"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
@@ -473,52 +471,10 @@ func mustWriteFile(t *testing.T, path, content string, perm os.FileMode) {
 
 func newCLIUpgradeServer(t *testing.T, version string, binary []byte) *httptest.Server {
 	t.Helper()
-	archive := makeCLITarGzip(t, binary)
-	sum := sha256.Sum256(archive)
-	checksum := hex.EncodeToString(sum[:])
-	assetName := fmt.Sprintf("acm_%s_linux_amd64.tar.gz", version)
-
-	var server *httptest.Server
-	server = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/repos/dotaikit/acm/releases/latest":
-			fmt.Fprintf(w, `{"draft":false,"tag_name":"v%s","prerelease":false,"assets":[{"name":"%s","browser_download_url":"%s/%s"},{"name":"checksums.txt","browser_download_url":"%s/checksums.txt"},{"name":"checksums.txt.sig","browser_download_url":"%s/checksums.txt.sig"},{"name":"checksums.txt.sshsig","browser_download_url":"https://github.com/checksums.txt.sshsig"}]}`,
-				version, assetName, server.URL, assetName, server.URL, server.URL)
-		case "/repos/dotaikit/acm/releases":
-			fmt.Fprintf(w, `[{"draft":false,"tag_name":"v%s","prerelease":false}]`, version)
-		case "/" + assetName:
-			_, _ = w.Write(archive)
-		case "/checksums.txt":
-			_, _ = w.Write(releasetest.Manifest(version, checksum, assetName))
-		case "/checksums.txt.sig":
-			_, _ = w.Write(releasetest.Sign(releasetest.Manifest(version, checksum, assetName)))
-		default:
-			http.NotFound(w, r)
-		}
-	}))
-	return server
+	return releasetest.NewServer(version, makeCLITarGzip(t, binary), "")
 }
 
 func makeCLITarGzip(t *testing.T, binary []byte) []byte {
 	t.Helper()
-	var buffer bytes.Buffer
-	gzipWriter := gzip.NewWriter(&buffer)
-	tarWriter := tar.NewWriter(gzipWriter)
-	if err := tarWriter.WriteHeader(&tar.Header{
-		Name: "acm/acm",
-		Mode: 0o755,
-		Size: int64(len(binary)),
-	}); err != nil {
-		t.Fatalf("write tar header: %v", err)
-	}
-	if _, err := tarWriter.Write(binary); err != nil {
-		t.Fatalf("write tar body: %v", err)
-	}
-	if err := tarWriter.Close(); err != nil {
-		t.Fatalf("close tar: %v", err)
-	}
-	if err := gzipWriter.Close(); err != nil {
-		t.Fatalf("close gzip: %v", err)
-	}
-	return buffer.Bytes()
+	return releasetest.TarGzip(t, "acm/acm", binary)
 }

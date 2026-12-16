@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 )
 
@@ -38,7 +39,7 @@ func LoadOverlay(home string) SchemaOverlay {
 }
 
 func (o SchemaOverlay) claudeAccount(key string) bool {
-	return containsString(o.ClaudeAccount, key)
+	return slices.Contains(o.ClaudeAccount, key)
 }
 
 func (o SchemaOverlay) accountEnv(key string) bool {
@@ -53,15 +54,6 @@ func (o SchemaOverlay) accountEnv(key string) bool {
 func (o SchemaOverlay) codexFrameworkName(name string) bool {
 	for _, key := range o.CodexFramework {
 		if name == key || strings.HasPrefix(name, key+".") {
-			return true
-		}
-	}
-	return false
-}
-
-func containsString(values []string, want string) bool {
-	for _, value := range values {
-		if value == want {
 			return true
 		}
 	}

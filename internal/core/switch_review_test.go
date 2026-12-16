@@ -37,7 +37,7 @@ func TestBaselineStaysWhenSnapshotChanges(t *testing.T) {
 	}
 }
 
-func TestSwitchDiffListsTrackedAndUntrackedWithoutSecrets(t *testing.T) {
+func TestSwitchDiffListsConfigAndBaseChangesWithoutSecrets(t *testing.T) {
 	home := t.TempDir()
 	mustWrite(t, filepath.Join(home, ".codex", "config.toml"), "model = \"old\"\nsandbox_mode = \"read-only\"\n")
 	mustWrite(t, filepath.Join(home, ".codex", "auth.json"), "{\"OPENAI_API_KEY\":\"sk-old\"}\n")
@@ -49,7 +49,7 @@ func TestSwitchDiffListsTrackedAndUntrackedWithoutSecrets(t *testing.T) {
 	if _, err := ApplySwitch(home, "codex", "apikey"); err != nil {
 		t.Fatal(err)
 	}
-	mustWrite(t, filepath.Join(home, ".codex", "config.toml"), "model = \"new\"\nsandbox_mode = \"workspace-write\"\n")
+	mustWrite(t, filepath.Join(home, ".codex", "config.toml"), "model = \"new\"\nsandbox_mode = \"workspace-write\"\nnotify = [\"say\", \"done\"]\n")
 	mustWrite(t, filepath.Join(home, ".codex", "auth.json"), "{\"OPENAI_API_KEY\":\"sk-new\"}\n")
 	text, err := SwitchDiff(home, "codex", "apikey")
 	if err != nil {
@@ -62,9 +62,15 @@ func TestSwitchDiffListsTrackedAndUntrackedWithoutSecrets(t *testing.T) {
 		"  auth.json  changed\n" +
 		"  model      saved -> new\n" +
 		"Base changes:\n" +
+		"  notify   (none) -> [redacted]\n" +
 		"  sandbox  read-only -> workspace-write"
 	if text != want {
 		t.Fatalf("diff =\n%s\nwant\n%s", text, want)
+	}
+	diff, err := SwitchDiffDetail(home, "codex")
+	if err != nil || len(diff.BaseChanges) != 2 || diff.BaseChanges[0].From != "(none)" || diff.BaseChanges[0].To != "[redacted]" ||
+		diff.BaseChanges[1].From != "read-only" || diff.BaseChanges[1].To != "workspace-write" {
+		t.Fatalf("base changes = %+v, %v", diff.BaseChanges, err)
 	}
 	status, err := statusLine(home, "codex")
 	if err != nil || !strings.Contains(status, "edited") {
@@ -81,7 +87,6 @@ func TestChangeRowsReadLikeValues(t *testing.T) {
 		{File: "settings.json", Key: "env.ANTHROPIC_BASE_URL", From: `"https://old"`, To: `"https://new"`},
 		{File: "settings.json", Key: "includeCoAuthoredBy", From: "true", To: "false"},
 		{File: "auth.json", Key: opaqueKey, From: "auth-a", To: "auth-b"},
-		{File: "config.toml", Key: "notify", To: `notify = ["say", "done"]`, Untracked: true},
 	}
 	got := strings.Join(changeLines(changes), "\n")
 	want := "model (settings)     gpt-test-a -> gpt-test-b\n" +
@@ -90,8 +95,7 @@ func TestChangeRowsReadLikeValues(t *testing.T) {
 		"model (env)          pro -> flash\n" +
 		"endpoint (env)       https://old -> https://new\n" +
 		"includeCoAuthoredBy  true -> false\n" +
-		"auth.json            changed\n" +
-		"notify               [redacted]"
+		"auth.json            changed"
 	if got != want {
 		t.Fatalf("rows =\n%s\nwant\n%s", got, want)
 	}
@@ -409,19 +413,19 @@ func TestSwitchDiffFoldsCodexClientState(t *testing.T) {
 
 func TestClientStateGroupsMatchOnlyClientKeys(t *testing.T) {
 	for _, key := range []string{"tui", "tui.model_availability_nux", "notice", `projects."/x"`} {
-		if _, ok := clientStateGroupOf("codex", "config.toml", key); !ok {
+		if !clientStateKey("codex", "config.toml", key) {
 			t.Fatalf("%s is not client state", key)
 		}
 	}
 	for _, key := range []string{"model", "tuix", "projectsx", "sandbox_mode"} {
-		if _, ok := clientStateGroupOf("codex", "config.toml", key); ok {
+		if clientStateKey("codex", "config.toml", key) {
 			t.Fatalf("%s treated as client state", key)
 		}
 	}
-	if _, ok := clientStateGroupOf("codex", "auth.json", "tui"); ok {
+	if clientStateKey("codex", "auth.json", "tui") {
 		t.Fatal("client state matched outside config.toml")
 	}
-	if _, ok := clientStateGroupOf("claude", "settings.json", "projects.x"); ok {
+	if clientStateKey("claude", "settings.json", "projects.x") {
 		t.Fatal("client state guessed for claude")
 	}
 }

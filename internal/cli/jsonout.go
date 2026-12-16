@@ -245,9 +245,9 @@ func diffToJSON(diff core.ConfigDiff) diffJSON {
 		}
 		return out
 	}
-	warnings := diff.Warnings
-	if warnings == nil {
-		warnings = []string{}
+	warnings := make([]string, len(diff.Warnings))
+	for i, warning := range diff.Warnings {
+		warnings[i] = "note: " + warning
 	}
 	return diffJSON{
 		Client:        diff.Client,

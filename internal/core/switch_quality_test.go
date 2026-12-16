@@ -371,12 +371,3 @@ func mustRead(t *testing.T, path string) []byte {
 	}
 	return data
 }
-
-func mustConfigs(t *testing.T, home, client string) []SwitchConfig {
-	t.Helper()
-	configs, err := SwitchConfigs(home, client)
-	if err != nil {
-		t.Fatal("list failed")
-	}
-	return configs
-}

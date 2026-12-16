@@ -2,7 +2,6 @@ package core
 
 import (
 	"archive/tar"
-	"archive/zip"
 	"bytes"
 	"compress/gzip"
 	"context"
@@ -75,8 +74,6 @@ type UpgradeOptions struct {
 	Executable      string
 	TempDir         string
 	Client          *http.Client
-	SkipInstall     bool
-	AllowDowngrade  bool
 	Progress        func(UpgradeProgress)
 	DownloadTimeout time.Duration
 	DownloadIdle    time.Duration
@@ -110,7 +107,6 @@ type UpgradeResult struct {
 	AssetSize                int64
 	ChecksumURL              string
 	signatureURL             string
-	Checksum                 string
 	Executable               string
 	PackageManager           string
 	UpgradeCommand           string
@@ -120,7 +116,6 @@ type UpgradeResult struct {
 	AlreadyLatest            bool
 	ReinstallForArchitecture bool
 	CurrentIsNewer           bool
-	CheckOnly                bool
 	Rollback                 string
 	Recovery                 string
 	original                 os.FileInfo
@@ -145,19 +140,7 @@ type releaseAsset struct {
 }
 
 func CheckUpgrade(ctx context.Context, options UpgradeOptions) (UpgradeResult, error) {
-	return queryUpgrade(ctx, options.withDefaults(), true)
-}
-
-func Upgrade(ctx context.Context, options UpgradeOptions) (UpgradeResult, error) {
 	options = options.withDefaults()
-	result, err := queryUpgrade(ctx, options, false)
-	if err != nil {
-		return result, err
-	}
-	return InstallUpgrade(ctx, options, result)
-}
-
-func queryUpgrade(ctx context.Context, options UpgradeOptions, checkOnly bool) (UpgradeResult, error) {
 	verifyRunning := options.Executable == ""
 	options.Executable = resolveExecutablePath(options.Executable)
 	original, _ := os.Stat(options.Executable)
@@ -181,38 +164,34 @@ func queryUpgrade(ctx context.Context, options UpgradeOptions, checkOnly bool) (
 	current := normalizeVersion(options.Current)
 	release, comparison, err := resolveUpgradeRelease(ctx, options)
 	noStable := errors.Is(err, ErrNoStableRelease)
+	reinstall := managed.Manager == "" && comparison == 0 && options.GOOS == "darwin" && options.runningGOARCH != options.GOARCH
 	result := UpgradeResult{
-		CurrentVersion:   current,
-		LatestVersion:    normalizeVersion(release.TagName),
-		Channel:          channelName(options),
-		RequestedChannel: requested,
-		Executable:       options.Executable,
-		PackageManager:   managed.Manager,
-		UpgradeCommand:   managed.UpgradeCommand,
-		NoStableRelease:  noStable,
-		AlreadyLatest:    err == nil && comparison <= 0,
-		CurrentIsNewer:   err == nil && comparison < 0,
-		CheckOnly:        checkOnly,
+		CurrentVersion:           current,
+		LatestVersion:            normalizeVersion(release.TagName),
+		Channel:                  channelName(options),
+		RequestedChannel:         requested,
+		Executable:               options.Executable,
+		PackageManager:           managed.Manager,
+		UpgradeCommand:           managed.UpgradeCommand,
+		NoStableRelease:          noStable,
+		AlreadyLatest:            err == nil && comparison <= 0 && !reinstall,
+		ReinstallForArchitecture: reinstall,
+		CurrentIsNewer:           err == nil && comparison < 0,
 	}
 	if err != nil && !(managed.Manager != "" && noStable) {
 		return UpgradeResult{}, upgradeQueryError(ctx, err)
 	}
-	reinstall := comparison == 0 && options.GOOS == "darwin" && options.runningGOARCH != options.GOARCH
-	if managed.Manager != "" ||
-		(result.AlreadyLatest && !reinstall && (checkOnly || !options.AllowDowngrade)) {
+	if managed.Manager != "" || result.AlreadyLatest {
 		return result, nil
 	}
-	installable, err := buildUpgradeResult(options, release, result)
+	result, err = buildUpgradeResult(options, release, result)
 	if err != nil {
 		return UpgradeResult{}, upgradeQueryError(ctx, err)
 	}
-	result = installable
 	if verifyRunning {
 		original = processExecutable.info
 	}
 	result.original = original
-	result.ReinstallForArchitecture = reinstall
-	result.AlreadyLatest = comparison == 0 && !reinstall
 	return result, nil
 }
 
@@ -226,8 +205,7 @@ func upgradeQueryError(ctx context.Context, err error) error {
 // InstallUpgrade downloads and installs the exact release selected by CheckUpgrade.
 func InstallUpgrade(ctx context.Context, options UpgradeOptions, result UpgradeResult) (UpgradeResult, error) {
 	options = options.withDefaults()
-	result.CheckOnly = false
-	if (result.AlreadyLatest && !options.AllowDowngrade) || result.NoStableRelease {
+	if result.AlreadyLatest || result.NoStableRelease {
 		return result, nil
 	}
 	if result.PackageManager != "" {
@@ -235,9 +213,6 @@ func InstallUpgrade(ctx context.Context, options UpgradeOptions, result UpgradeR
 	}
 	if options.GOOS == "windows" {
 		return result, ErrSelfUpdateUnsupported
-	}
-	if options.SkipInstall {
-		return result, nil
 	}
 	// Check again after confirmation, before requesting the release files.
 	if err := checkUpgradeRecovery(result.Executable); err != nil {
@@ -337,7 +312,6 @@ func InstallUpgrade(ctx context.Context, options UpgradeOptions, result UpgradeR
 		verificationElapsed += time.Since(start)
 		return UpgradeResult{}, fmt.Errorf("%w: checksum mismatch", ErrUpgradeVerification)
 	}
-	result.Checksum = expected
 
 	binary, err := extractBinary(archive, result.AssetName)
 	verificationElapsed += time.Since(start)
@@ -1258,20 +1232,12 @@ func checksumFor(content []byte, assetName string) (string, error) {
 }
 
 func extractBinary(archive *os.File, assetName string) ([]byte, error) {
-	if strings.HasSuffix(assetName, ".zip") {
-		info, err := archive.Stat()
-		if err != nil {
-			return nil, err
-		}
-		return extractZipBinary(archive, info.Size())
+	if !strings.HasSuffix(assetName, ".tar.gz") {
+		return nil, errors.New("unsupported release archive format")
 	}
 	if _, err := archive.Seek(0, io.SeekStart); err != nil {
 		return nil, err
 	}
-	return extractTarGzipBinary(archive)
-}
-
-func extractTarGzipBinary(archive io.Reader) ([]byte, error) {
 	gzipReader, err := gzip.NewReader(archive)
 	if err != nil {
 		return nil, err
@@ -1294,28 +1260,6 @@ func extractTarGzipBinary(archive io.Reader) ([]byte, error) {
 		}
 	}
 	return nil, errors.New("acm binary not found in tar.gz")
-}
-
-func extractZipBinary(archive io.ReaderAt, size int64) ([]byte, error) {
-	reader, err := zip.NewReader(archive, size)
-	if err != nil {
-		return nil, err
-	}
-	for _, file := range reader.File {
-		if filepath.Base(file.Name) != "acm.exe" || !file.Mode().IsRegular() {
-			continue
-		}
-		if file.UncompressedSize64 > upgradeBinaryLimit {
-			return nil, errUpgradeBinarySize
-		}
-		handle, err := file.Open()
-		if err != nil {
-			return nil, err
-		}
-		defer handle.Close()
-		return readUpgradeBinary(handle)
-	}
-	return nil, errors.New("acm.exe binary not found in zip")
 }
 
 func readUpgradeBinary(reader io.Reader) ([]byte, error) {

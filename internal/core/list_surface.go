@@ -1,7 +1,6 @@
 package core
 
 import (
-	"fmt"
 	"os"
 	"path/filepath"
 	"sort"
@@ -16,26 +15,6 @@ type TrackedField struct {
 	// Scope is "field", "whole file", or "every key".
 	Scope  string
 	Custom bool
-}
-
-// ListSwitchFields reports the tracked fields for one client.
-func ListSwitchFields(home, client string) (string, error) {
-	fields, err := SwitchFields(home, client)
-	if err != nil {
-		return "", err
-	}
-	var lines []string
-	for _, field := range fields {
-		switch {
-		case field.Scope != "field":
-			lines = append(lines, field.File+"\t"+field.Scope)
-		case field.Custom:
-			lines = append(lines, field.File+"\t"+field.Key+"\tcustom")
-		default:
-			lines = append(lines, field.File+"\t"+field.Key)
-		}
-	}
-	return strings.Join(lines, "\n"), nil
 }
 
 // SwitchFields lists the tracked fields for one client. Custom fields come
@@ -70,20 +49,6 @@ func SwitchFields(home, client string) ([]TrackedField, error) {
 		}
 	}
 	return out, nil
-}
-
-// ListConfigBackups lists switch backups and removed configs, newest first.
-// Restoring a backup is a manual copy.
-func ListConfigBackups(home, client string) (string, error) {
-	rows, err := ConfigBackups(home, client)
-	if err != nil {
-		return "", err
-	}
-	var b strings.Builder
-	for _, row := range rows {
-		fmt.Fprintf(&b, "%s  %s  %s  %s\n", row.Client, row.Time, row.Reason, row.Path)
-	}
-	return strings.TrimRight(b.String(), "\n"), nil
 }
 
 // ConfigBackup is one switch backup or removed config.

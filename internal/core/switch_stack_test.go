@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -328,7 +329,7 @@ func TestStackCustomFieldRemoval(t *testing.T) {
 			// The field the current config covered goes back to its base value.
 			state := readTestStack(t, stackPath)
 			id := accountKeyID("settings.json", "ui.theme")
-			if _, ok := state.Covered[id]; ok || containsString(state.Custom, id) || state.Seen[id] != `"base"` {
+			if _, ok := state.Covered[id]; ok || slices.Contains(state.Custom, id) || state.Seen[id] != `"base"` {
 				t.Errorf("record after removal: covered=%v custom=%v seen=%q", state.Covered, state.Custom, state.Seen[id])
 			}
 			if got := parseJSONDoc(mustRead(t, live))["ui.theme"]; got != `"base"` {
@@ -743,11 +744,11 @@ func TestStackInterruptedSwitchHasOneWayOut(t *testing.T) {
 	if _, err := os.Stat(journalPath); err != nil {
 		t.Fatalf("journal dropped: %v", err)
 	}
-	preview, err := RestorePreview(home, "claude", "")
-	if err != nil || !strings.Contains(preview, "last switch did not finish") || !strings.Contains(preview, live) {
-		t.Fatalf("preview = %q %v", preview, err)
+	review, err := PrepareRestore(home, "claude")
+	if err != nil || review.NoOp || !strings.Contains(review.Preview, "last switch did not finish") || !strings.Contains(review.Preview, live) {
+		t.Fatalf("preview = %q %v", review.Preview, err)
 	}
-	text, err := RestoreSwitch(home, "claude", "")
+	text, err := review.Apply()
 	if err != nil || !strings.Contains(text, "backed up: ") {
 		t.Fatalf("restore = %q %v", text, err)
 	}
@@ -844,7 +845,11 @@ func TestStackRestoreBacksUpLive(t *testing.T) {
 	home, live, _ := claudeStackAB(t)
 	edited := strings.Replace(string(mustRead(t, live)), `"ma"`, `"mx"`, 1)
 	mustWrite(t, live, edited)
-	text, err := RestoreSwitch(home, "claude", "a")
+	review, err := PrepareRestore(home, "claude")
+	if err != nil || review.NoOp || !strings.Contains(review.Preview, "mx -> ma") {
+		t.Fatalf("preview = %q %v", review.Preview, err)
+	}
+	text, err := review.Apply()
 	if err != nil || !strings.HasPrefix(text, "backed up: ") {
 		t.Fatalf("restore = %q %v", text, err)
 	}
@@ -2218,7 +2223,7 @@ func TestRenameLeavesStoredSuccess(t *testing.T) {
 	if meta.Description != "work log" || meta.Success != "-> 已切换到 work 模式（work log）" {
 		t.Fatalf("meta rewritten: %#v", meta)
 	}
-	spec := codexSwitchSpec()
+	spec, _ := switchSpec("codex")
 	line := switchedLine(spec, SwitchConfig{Name: "desk", Description: meta.Description})
 	if line != "Switched to desk (work log)\nRestart Codex if it is running." {
 		t.Fatalf("line = %q", line)
@@ -2345,7 +2350,8 @@ func TestSwitchMoveRenamesConfig(t *testing.T) {
 		if err != nil || meta.Success != "" {
 			t.Fatalf("success = %#v %v", meta, err)
 		}
-		if line := switchedLine(claudeSwitchSpec(), SwitchConfig{Name: "desk"}); line != "Switched to desk\nRestart Claude Code if it is running." {
+		spec, _ := switchSpec("claude")
+		if line := switchedLine(spec, SwitchConfig{Name: "desk"}); line != "Switched to desk\nRestart Claude Code if it is running." {
 			t.Fatalf("line = %q", line)
 		}
 		if _, err := os.Stat(filepath.Join(home, ".claude", ".mode")); !os.IsNotExist(err) {

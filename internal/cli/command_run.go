@@ -382,8 +382,12 @@ func runConfigList(stdout, stderr io.Writer, options Options, call *parsed) int 
 	if code != 0 {
 		return code
 	}
-	statuses := selectStatuses(home, call.arg(0))
-	code = busyCode(call.arg(0), statuses)
+	client := call.arg(0)
+	statuses, err := selectStatuses(home, client)
+	if err != nil {
+		return printCLIError(stderr, err)
+	}
+	code = busyCode(client, statuses)
 	if call.boolFlag("json") {
 		out := configListJSON{Clients: []configClientJSON{}}
 		for _, status := range statuses {
@@ -414,17 +418,15 @@ func busyCode(client string, statuses []core.SwitchStatus) int {
 }
 
 // selectStatuses reads every client's status, or one client's.
-func selectStatuses(home, client string) []core.SwitchStatus {
-	statuses := core.SwitchStatuses(home)
+func selectStatuses(home, client string) ([]core.SwitchStatus, error) {
 	if client == "" {
-		return statuses
+		return core.SwitchStatuses(home), nil
 	}
-	for _, status := range statuses {
-		if status.Client == client {
-			return []core.SwitchStatus{status}
-		}
+	status, err := core.ReadSwitchStatus(home, client)
+	if err != nil {
+		return nil, err
 	}
-	return nil
+	return []core.SwitchStatus{status}, nil
 }
 
 func runConfigStatus(stdout, stderr io.Writer, options Options, call *parsed) int {
@@ -433,15 +435,9 @@ func runConfigStatus(stdout, stderr io.Writer, options Options, call *parsed) in
 		return code
 	}
 	client := call.arg(0)
-	var statuses []core.SwitchStatus
-	if client == "" {
-		statuses = core.SwitchStatuses(home)
-	} else {
-		status, err := core.ReadSwitchStatus(home, client)
-		if err != nil {
-			return printCLIError(stderr, err)
-		}
-		statuses = []core.SwitchStatus{status}
+	statuses, err := selectStatuses(home, client)
+	if err != nil {
+		return printCLIError(stderr, err)
 	}
 	code = busyCode(client, statuses)
 	if client != "" && (statuses[0].State == core.StateProblem || statuses[0].State == core.StateMissingConfig) {

@@ -51,24 +51,13 @@ type switchMeta struct {
 	Success     string `json:"success,omitempty"`
 }
 
-func switchClients() []switchClientSpec {
-	return []switchClientSpec{codexSwitchSpec(), claudeSwitchSpec(), geminiSwitchSpec(), grokSwitchSpec()}
+func (c ManagedClient) switchSpec() switchClientSpec {
+	return switchClientSpec{id: c.ID, liveDir: c.liveDir, files: c.files, order: c.order}
 }
 
-func geminiSwitchSpec() switchClientSpec {
-	return switchClientSpec{
-		id:      "gemini",
-		liveDir: ".gemini",
-		files:   []string{"settings.json", ".env", "oauth_creds.json"},
-	}
-}
-
-func grokSwitchSpec() switchClientSpec {
-	return switchClientSpec{
-		id:      "grok",
-		liveDir: ".grok",
-		files:   []string{"auth.json", "config.toml"},
-	}
+func switchSpec(client string) (switchClientSpec, bool) {
+	spec, ok := knownManagedClient(client)
+	return spec.switchSpec(), ok
 }
 
 func optionalAccountFiles(id string) bool {
@@ -79,33 +68,16 @@ func jsonAccountFile(id, file string) bool {
 	return (id == "claude" || id == "gemini") && file == "settings.json" || id == "grok" && file == "auth.json"
 }
 
-func codexSwitchSpec() switchClientSpec {
-	return switchClientSpec{
-		id:      "codex",
-		liveDir: ".codex",
-		files:   []string{"auth.json", "config.toml"},
-		order:   []string{"apikey", "chatgpt"},
-	}
-}
-
-func claudeSwitchSpec() switchClientSpec {
-	return switchClientSpec{
-		id:      "claude",
-		liveDir: ".claude",
-		files:   []string{"settings.json"},
-	}
-}
-
 func KnownSwitchClient(client string) bool {
 	_, ok := switchSpec(client)
 	return ok
 }
 
 func SwitchClientIDs() []string {
-	specs := switchClients()
+	specs := managedClientSpecs()
 	ids := make([]string, 0, len(specs))
 	for _, spec := range specs {
-		ids = append(ids, spec.id)
+		ids = append(ids, spec.ID)
 	}
 	return ids
 }
@@ -124,33 +96,6 @@ func switchListProblem(home, client string, err error) string {
 		text = strings.TrimSuffix(text, ".") + ". Check " + filepath.Join(home, ".acm", "applied", client) + " and retry."
 	}
 	return text
-}
-
-func SwitchSelect(home, client, choice string) (string, error) {
-	spec, ok := switchSpec(client)
-	if !ok {
-		return "", unknownClient(client)
-	}
-	configs, err := listSwitchConfigs(home, spec)
-	if err != nil {
-		return "", err
-	}
-	choice = strings.TrimSpace(choice)
-	if choice == "" {
-		return "", errSwitchCancelled
-	}
-	for i, config := range configs {
-		if choice == fmt.Sprintf("%d", i+1) || choice == config.Name {
-			return config.Name, nil
-		}
-	}
-	return "", errSwitchCancelled
-}
-
-var errSwitchCancelled = errors.New("switch cancelled")
-
-func SwitchCancelled(err error) bool {
-	return errors.Is(err, errSwitchCancelled)
 }
 
 func SwitchAdd(home, client, name, description, fromDir string) (string, error) {
@@ -183,10 +128,8 @@ func SwitchAdd(home, client, name, description, fromDir string) (string, error) 
 	}
 	state, _ := loadStackState(home, spec.id)
 	custom := state.customSet()
-	payloads := make([][]byte, len(spec.files))
-	present := make([]bool, len(spec.files))
-	found := 0
-	for i, file := range spec.files {
+	files := make(map[string][]byte, len(spec.files))
+	for _, file := range spec.files {
 		path := filepath.Join(sourceDir, file)
 		data, err := os.ReadFile(path)
 		if err != nil {
@@ -211,11 +154,9 @@ func SwitchAdd(home, client, name, description, fromDir string) (string, error) 
 				return "", tomlWriteFailure(path, err)
 			}
 		}
-		payloads[i] = data
-		present[i] = true
-		found++
+		files[file] = data
 	}
-	if found == 0 {
+	if len(files) == 0 {
 		return "", fail(1, "no "+spec.id+" config files were found in "+sourceDir, nothingChanged, "Check the directory, or import from another one with --from <dir>")
 	}
 	if err := stackAfterRecovery(home, spec); err != nil {
@@ -226,39 +167,7 @@ func SwitchAdd(home, client, name, description, fromDir string) (string, error) 
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return "", err
 	}
-	if err := makeAcmDir(home, filepath.Dir(destDir)); err != nil {
-		return "", err
-	}
-	tmp, err := os.MkdirTemp(filepath.Dir(destDir), ".add-"+name+"-")
-	if err != nil {
-		return "", err
-	}
-	defer os.RemoveAll(tmp)
-	if err := os.Chmod(tmp, 0o700); err != nil {
-		return "", err
-	}
-	for i, file := range spec.files {
-		if !present[i] {
-			continue
-		}
-		if err := writePrivateFile(filepath.Join(tmp, file), payloads[i]); err != nil {
-			return "", err
-		}
-	}
-	meta, err := json.MarshalIndent(switchMeta{Description: description}, "", "  ")
-	if err != nil {
-		return "", err
-	}
-	if err := writePrivateFile(filepath.Join(tmp, switchMetaFile), append(meta, '\n')); err != nil {
-		return "", err
-	}
-	if err := syncSwitchDirChain(home, tmp); err != nil {
-		return "", err
-	}
-	if err := os.Rename(tmp, destDir); err != nil {
-		return "", err
-	}
-	if err := syncSwitchParent(destDir); err != nil {
+	if err := writeSwitchFiles(home, destDir, ".add-"+name+"-", description, spec.files, files); err != nil {
 		return "", err
 	}
 	return fmt.Sprintf("added %s/%s", spec.id, name), nil
@@ -468,19 +377,10 @@ func ApplySwitch(home, client, name string) (string, error) {
 	case "claude":
 		return applyClaudeSwitch(home, spec, config)
 	case "codex":
-		return applyCodexResolved(home, spec, config, nil, false)
+		return applyCodexResolved(home, spec, config)
 	default:
-		return applyResolvedSwitch(home, spec, config, nil, false)
+		return stackSwitch(home, spec, config)
 	}
-}
-
-func switchSpec(client string) (switchClientSpec, bool) {
-	for _, spec := range switchClients() {
-		if spec.id == client {
-			return spec, true
-		}
-	}
-	return switchClientSpec{}, false
 }
 
 // unknownClient is the error for a client acm does not manage. The
@@ -695,7 +595,7 @@ func applyClaudeSwitch(home string, spec switchClientSpec, config SwitchConfig) 
 	if _, err := claudePatchFromSettings(home, config.Dir, data); err != nil {
 		return "", err
 	}
-	return applyResolvedSwitch(home, spec, config, nil, false)
+	return stackSwitch(home, spec, config)
 }
 
 // switchSuccessLine is the notice printed after a switch. It ignores any

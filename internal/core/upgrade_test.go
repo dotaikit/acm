@@ -2,12 +2,7 @@ package core
 
 import (
 	"acm/internal/releasetest"
-	"archive/tar"
-	"bytes"
-	"compress/gzip"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"net/http"
@@ -15,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 )
 
@@ -68,17 +64,8 @@ func TestDetectPackageManagerInstallScoopRoots(t *testing.T) {
 }
 
 func TestCheckUpgradeFindsLatestAsset(t *testing.T) {
-	server := newUpgradeTestServer(t, "0.2.0", []byte("binary"))
-	defer server.Close()
-
-	result, err := CheckUpgrade(context.Background(), UpgradeOptions{
-		ReleaseKey: releasetest.PublicKey(),
-		APIBaseURL: server.URL,
-		Current:    "0.1.0",
-		GOOS:       "linux",
-		GOARCH:     "amd64",
-		Client:     server.Client(),
-	})
+	options := upgradeTestOptions(t, "binary", "")
+	result, err := CheckUpgrade(t.Context(), options)
 	if err != nil {
 		t.Fatalf("CheckUpgrade returned error: %v", err)
 	}
@@ -94,17 +81,9 @@ func TestCheckUpgradeFindsLatestAsset(t *testing.T) {
 }
 
 func TestCheckUpgradeDetectsAlreadyLatest(t *testing.T) {
-	server := newUpgradeTestServer(t, "0.2.0", []byte("binary"))
-	defer server.Close()
-
-	result, err := CheckUpgrade(context.Background(), UpgradeOptions{
-		ReleaseKey: releasetest.PublicKey(),
-		APIBaseURL: server.URL,
-		Current:    "v0.2.0",
-		GOOS:       "linux",
-		GOARCH:     "amd64",
-		Client:     server.Client(),
-	})
+	options := upgradeTestOptions(t, "binary", "")
+	options.Current = "v0.2.0"
+	result, err := CheckUpgrade(t.Context(), options)
 	if err != nil {
 		t.Fatalf("CheckUpgrade returned error: %v", err)
 	}
@@ -118,25 +97,21 @@ func TestUpgradeInstallsVerifiedArchive(t *testing.T) {
 		t.Skip("self-upgrade runs a POSIX shell executable and replaces the live binary")
 	}
 	const binary = "#!/bin/sh\nprintf 'acm 0.2.0\\n'\n"
-	server := newUpgradeTestServer(t, "0.2.0", []byte(binary))
-	defer server.Close()
+	options := upgradeTestOptions(t, binary, "")
 
 	executable := filepath.Join(t.TempDir(), "acm")
 	if err := os.WriteFile(executable, []byte("old-binary"), 0o755); err != nil {
 		t.Fatalf("write executable: %v", err)
 	}
 
-	result, err := Upgrade(context.Background(), UpgradeOptions{
-		ReleaseKey: releasetest.PublicKey(),
-		APIBaseURL: server.URL,
-		Current:    "0.1.0",
-		GOOS:       "linux",
-		GOARCH:     "amd64",
-		Executable: executable,
-		Client:     server.Client(),
-	})
+	options.Executable = executable
+	check, err := CheckUpgrade(t.Context(), options)
 	if err != nil {
-		t.Fatalf("Upgrade returned error: %v", err)
+		t.Fatal(err)
+	}
+	result, err := InstallUpgrade(t.Context(), options, check)
+	if err != nil {
+		t.Fatalf("InstallUpgrade returned error: %v", err)
 	}
 	if !result.Updated {
 		t.Fatalf("expected update")
@@ -158,37 +133,49 @@ func TestUpgradeInstallsVerifiedArchive(t *testing.T) {
 }
 
 func TestUpgradeRejectsChecksumMismatch(t *testing.T) {
-	server := newUpgradeTestServerWithChecksum(t, "0.2.0", []byte("new-binary"), "bad")
-	defer server.Close()
+	for _, checksum := range []string{"bad", strings.Repeat("0", 64)} {
+		options := upgradeTestOptions(t, "new-binary", checksum)
+		options.Executable = filepath.Join(t.TempDir(), "acm")
+		check, err := CheckUpgrade(t.Context(), options)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := InstallUpgrade(t.Context(), options, check); !errors.Is(err, ErrUpgradeVerification) {
+			t.Fatalf("checksum %q: expected verification failure, got %v", checksum, err)
+		}
+	}
+}
 
-	_, err := Upgrade(context.Background(), UpgradeOptions{
-		ReleaseKey: releasetest.PublicKey(),
-		APIBaseURL: server.URL,
-		Current:    "0.1.0",
-		GOOS:       "linux",
-		GOARCH:     "amd64",
-		Executable: filepath.Join(t.TempDir(), "acm"),
-		Client:     server.Client(),
-	})
-	if err == nil {
-		t.Fatalf("expected checksum error")
+func TestExtractBinaryRejectsUnexpectedFormats(t *testing.T) {
+	archive, err := os.CreateTemp(t.TempDir(), "archive")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer archive.Close()
+	if _, err := archive.Write(releasetest.TarGzip(t, "acm", []byte("binary"))); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"acm.zip", "acm.tar", "acm.tar.gz.bak"} {
+		if _, err := extractBinary(archive, name); err == nil {
+			t.Fatalf("accepted unexpected archive name %q", name)
+		}
 	}
 }
 
 func TestUpgradeRejectsUnrunnableVerifiedExecutable(t *testing.T) {
-	server := newUpgradeTestServer(t, "0.2.0", []byte("not an executable"))
-	defer server.Close()
+	options := upgradeTestOptions(t, "not an executable", "")
 	path := filepath.Join(t.TempDir(), "acm")
 	for file, content := range map[string]string{path: "current", path + ".old": "previous"} {
 		if err := os.WriteFile(file, []byte(content), 0o755); err != nil {
 			t.Fatal(err)
 		}
 	}
-	_, err := Upgrade(context.Background(), UpgradeOptions{
-		ReleaseKey: releasetest.PublicKey(),
-		APIBaseURL: server.URL, Current: "0.1.0", GOOS: "linux",
-		GOARCH: "amd64", Executable: path, Client: server.Client(),
-	})
+	options.Executable = path
+	check, err := CheckUpgrade(t.Context(), options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = InstallUpgrade(t.Context(), options, check)
 	if !errors.Is(err, ErrUpgradeInstall) {
 		t.Fatalf("upgrade error = %v", err)
 	}
@@ -201,17 +188,13 @@ func TestUpgradeRejectsUnrunnableVerifiedExecutable(t *testing.T) {
 }
 
 func TestUpgradeWindowsUnsupportedForInstall(t *testing.T) {
-	server := newUpgradeTestServer(t, "0.2.0", []byte("new-binary"))
-	defer server.Close()
-
-	_, err := Upgrade(context.Background(), UpgradeOptions{
-		ReleaseKey: releasetest.PublicKey(),
-		APIBaseURL: server.URL,
-		Current:    "0.1.0",
-		GOOS:       "windows",
-		GOARCH:     "amd64",
-		Client:     server.Client(),
-	})
+	options := upgradeTestOptions(t, "new-binary", "")
+	options.GOOS = "windows"
+	check, err := CheckUpgrade(t.Context(), options)
+	if err != nil || check.AssetName != "acm_0.2.0_windows_amd64.zip" {
+		t.Fatalf("Windows check = %+v, %v", check, err)
+	}
+	_, err = InstallUpgrade(t.Context(), options, check)
 	if err != ErrSelfUpdateUnsupported {
 		t.Fatalf("error = %v, want ErrSelfUpdateUnsupported", err)
 	}
@@ -410,57 +393,28 @@ func TestUpdateChannelFile(t *testing.T) {
 }
 
 func TestUpgradeRefusesPackageManagedInstall(t *testing.T) {
-	server := newUpgradeTestServer(t, "0.2.0", []byte("new-binary"))
-	defer server.Close()
-
-	_, err := Upgrade(context.Background(), UpgradeOptions{
-		ReleaseKey: releasetest.PublicKey(),
-		APIBaseURL: server.URL,
-		Current:    "0.1.0",
-		GOOS:       "linux",
-		GOARCH:     "amd64",
-		Executable: "/home/linuxbrew/.linuxbrew/Cellar/acm/0.1.0/bin/acm",
-		Client:     server.Client(),
-	})
+	options := upgradeTestOptions(t, "new-binary", "")
+	options.Executable = "/home/linuxbrew/.linuxbrew/Cellar/acm/0.1.0/bin/acm"
+	check, err := CheckUpgrade(t.Context(), options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = InstallUpgrade(t.Context(), options, check)
 	if err != ErrPackageManagedInstall {
 		t.Fatalf("error = %v, want ErrPackageManagedInstall", err)
 	}
 }
 
-func newUpgradeTestServer(t *testing.T, version string, binary []byte) *httptest.Server {
+func upgradeTestOptions(t *testing.T, binary, checksum string) UpgradeOptions {
 	t.Helper()
-	archive := makeTarGzip(t, binary)
-	sum := sha256.Sum256(archive)
-	return newUpgradeTestServerWithChecksum(t, version, binary, hex.EncodeToString(sum[:]))
-}
-
-func newUpgradeTestServerWithChecksum(t *testing.T, version string, binary []byte, checksum string) *httptest.Server {
-	t.Helper()
-	archive := makeTarGzip(t, binary)
-	assetName := fmt.Sprintf("acm_%s_linux_amd64.tar.gz", version)
-	windowsAsset := fmt.Sprintf("acm_%s_windows_amd64.zip", version)
-
-	var server *httptest.Server
-	server = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/repos/dotaikit/acm/releases/latest":
-			fmt.Fprintf(w, `{"draft":false,"tag_name":"v%s","prerelease":false,"assets":[{"name":"%s","browser_download_url":"%s/%s"},{"name":"%s","browser_download_url":"%s/%s"},{"name":"checksums.txt","browser_download_url":"%s/checksums.txt"},{"name":"checksums.txt.sig","browser_download_url":"%s/checksums.txt.sig"},{"name":"checksums.txt.sshsig","browser_download_url":"https://github.com/checksums.txt.sshsig"}]}`,
-				version, assetName, server.URL, assetName, windowsAsset, server.URL, windowsAsset, server.URL, server.URL)
-		case "/repos/dotaikit/acm/releases":
-			fmt.Fprintf(w, `[{"draft":false,"tag_name":"v%s","prerelease":false}]`, version)
-		case "/" + assetName:
-			_, _ = w.Write(archive)
-		case "/" + windowsAsset:
-			_, _ = w.Write([]byte("zip"))
-		case "/checksums.txt":
-			_, _ = w.Write(releasetest.Manifest(version, checksum, assetName))
-		case "/checksums.txt.sig":
-			_, _ = w.Write(releasetest.Sign(releasetest.Manifest(version, checksum, assetName)))
-		default:
-			http.NotFound(w, r)
-		}
-	}))
-	return server
+	archive := releasetest.TarGzip(t, "acm_0.2.0_linux_amd64/acm", []byte(binary))
+	server := releasetest.NewServer("0.2.0", archive, checksum,
+		releasetest.Asset{Name: "acm_0.2.0_windows_amd64.zip", Data: []byte("zip")})
+	t.Cleanup(server.Close)
+	return UpgradeOptions{
+		ReleaseKey: releasetest.PublicKey(), APIBaseURL: server.URL, Client: server.Client(),
+		Current: "0.1.0", GOOS: "linux", GOARCH: "amd64",
+	}
 }
 
 func newChannelReleaseServer(t *testing.T, list, latest string) *httptest.Server {
@@ -475,28 +429,4 @@ func newChannelReleaseServer(t *testing.T, list, latest string) *httptest.Server
 			http.NotFound(w, r)
 		}
 	}))
-}
-
-func makeTarGzip(t *testing.T, binary []byte) []byte {
-	t.Helper()
-	var buffer bytes.Buffer
-	gzipWriter := gzip.NewWriter(&buffer)
-	tarWriter := tar.NewWriter(gzipWriter)
-	if err := tarWriter.WriteHeader(&tar.Header{
-		Name: "acm_0.2.0_linux_amd64/acm",
-		Mode: 0o755,
-		Size: int64(len(binary)),
-	}); err != nil {
-		t.Fatalf("write tar header: %v", err)
-	}
-	if _, err := tarWriter.Write(binary); err != nil {
-		t.Fatalf("write tar body: %v", err)
-	}
-	if err := tarWriter.Close(); err != nil {
-		t.Fatalf("close tar: %v", err)
-	}
-	if err := gzipWriter.Close(); err != nil {
-		t.Fatalf("close gzip: %v", err)
-	}
-	return buffer.Bytes()
 }

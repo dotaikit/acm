@@ -22,8 +22,8 @@ func Doctor(home string) ([]DoctorCheck, error) {
 		checkDir("acm root", filepath.Join(home, ".acm")),
 	}
 
-	for _, spec := range switchClients() {
-		checks = append(checks, checkDir(spec.id+" config", filepath.Join(home, spec.liveDir)))
+	for _, spec := range managedClientSpecs() {
+		checks = append(checks, checkDir(spec.ID+" config", filepath.Join(home, spec.liveDir)))
 	}
 
 	return checks, nil
@@ -57,19 +57,15 @@ func DoctorAliases(aliases map[string]string, probeErr error) []DoctorCheck {
 	return checks
 }
 
-func readOptionalFile(path string) ([]byte, os.FileMode, error) {
-	perm := os.FileMode(0o600)
+func readOptionalFile(path string) ([]byte, error) {
 	content, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
 	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return nil, perm, nil
-		}
-		return nil, 0, err
+		return nil, err
 	}
-	if info, statErr := os.Stat(path); statErr == nil {
-		perm = info.Mode().Perm()
-	}
-	return content, perm, nil
+	return content, nil
 }
 
 func checkDir(name, path string) DoctorCheck {
