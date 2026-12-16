@@ -162,12 +162,16 @@ func publishExport(tmp, dir string, replace bool) error {
 	return nil
 }
 
+// Tests can reoccupy the target after the absence check.
+var exportBeforeRestore func(string)
+
 func restoreExportTarget(old, dir string, cause error) error {
-	// If the moved entry was a file, renaming it over a second replacement
-	// file could overwrite that file. Leave both for manual recovery.
 	_, err := os.Lstat(dir)
 	if errors.Is(err, os.ErrNotExist) {
-		err = os.Rename(old, dir)
+		if exportBeforeRestore != nil {
+			exportBeforeRestore(dir)
+		}
+		err = restoreExportEntry(old, dir)
 		if err == nil {
 			return cause
 		}
@@ -176,6 +180,23 @@ func restoreExportTarget(old, dir string, cause error) error {
 	}
 	return fail(1, fmt.Sprintf("could not restore %s: %v", dir, err),
 		"The export was not written", "Check "+dir+" and restore the original from "+old)
+}
+
+func restoreExportEntry(old, dir string) error {
+	info, err := os.Lstat(old)
+	if err != nil {
+		return err
+	}
+	if info.IsDir() {
+		// A directory rename cannot replace a regular file.
+		return os.Rename(old, dir)
+	}
+	// Linking creates the destination only if it is still absent. If the
+	// filesystem cannot do that, leave the original at its recovery path.
+	if err := os.Link(old, dir); err != nil {
+		return err
+	}
+	return os.Remove(old)
 }
 
 // exportWriteFailure is a failure before the staged directory was

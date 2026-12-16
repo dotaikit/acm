@@ -8,6 +8,7 @@ export PATH="$HOME/.local/bin:/usr/bin:/bin:/usr/local/go/bin" ACM_COMPLETION=no
 mkdir -p "$HOME" "$work/no-formal-home" "$work/direct-home"
 export FIXTURES="$PWD/deploy/testdata/operations"
 source "$FIXTURES/fixture-signer.sh"
+source "$FIXTURES/fixture-stub.sh"
 
 expect() {
   wanted=$1
@@ -42,16 +43,32 @@ block() {
 
 go build -buildvcs=false -o "$work/release-sign" ./deploy/release-sign
 # version-is BINARY VERSION accepts plain and release-stamped version output.
-cat > "$work/version-is" <<'EOF_VERSION'
-#!/bin/sh
-out=$("$1" version) || exit 1
-case "$out" in
-  "acm $2" | "acm $2 (commit "*", built "*")") exit 0 ;;
-esac
+install_fixture_stub "$work/version-is" 0700 <<'EOF_VERSION'
+#!/usr/bin/env bash
+# Preserve line endings through command substitution. Allow one LF or CRLF.
+out=$("$1" version && printf '.') || exit 1
+number='(0|[1-9][0-9]*)'
+version="$number\.$number\.$number(-pre\.[1-9][0-9]*)?"
+stamp=' \(commit [0-9a-fA-F]+, built [0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z\)'
+ending=$'(\r?\n)?'
+if [[ $2 =~ ^$version$ && ${out%.} =~ ^"acm $2"($stamp)?$ending$ ]]; then exit 0; fi
 printf 'expected acm version %s\n' "$2" >&2
 exit 1
 EOF_VERSION
-chmod 700 "$work/version-is"
+install_fixture_stub "$work/version-output" <<'STUB'
+#!/bin/sh
+printf '%s\n' "$FIXTURE_VERSION"
+STUB
+expect 0 env FIXTURE_VERSION='acm 0.2.0' "$work/version-is" "$work/version-output" 0.2.0
+for invalid in \
+  'acm 0.2.0 (commit , built 2023-11-14T22:13:20Z)' \
+  'acm 0.2.0 (commit ab12, built )' \
+  'acm 0.2.0 (commit xyz, built 2023-11-14T22:13:20Z)' \
+  'acm 0.2.0 (commit ab12, built 2023-11-14T22:13:20)' \
+  'acm 0.1.0 (commit ab12, built 2023-11-14T22:13:20Z)' \
+  'acm 0.2.0 (commit ab12, built 2023-11-14T22:13:20Z) extra'; do
+  expect 1 env FIXTURE_VERSION="$invalid" "$work/version-is" "$work/version-output" 0.2.0
+done
 signer=$("$work/release-sign" keygen -private "$work/fixture.key" -public "$work/fixture.pub")
 "$work/release-sign" keygen -private "$work/other.key" -public "$work/other.pub" > /dev/null
 write_fixture_installer install.sh "$work/install.sh" "$signer"
@@ -74,7 +91,7 @@ for version in 0.1.0 0.2.0 0.3.0-pre.1; do
     ACM_SIGNING_KEY=$(cat "$work/other.key") "$work/release-sign" sign -public "$work/other.pub" -sums other-checksums.txt
     sed '1c# acm-version v0.0.0' checksums.txt > wrong-version.txt
     ACM_SIGNING_KEY=$(cat "$work/fixture.key") "$work/release-sign" sign -public "$work/fixture.pub" -sums wrong-version.txt
-    printf '#!/bin/sh\ntouch "$HOME/candidate-ran"\nprintf "acm %s\n"\n' "$version" > "${archive%.tar.gz}/acm"
+    printf '#!/bin/sh\ntouch "$HOME/candidate-ran"\nprintf "acm %s\n"\n' "$version" | install_fixture_stub "${archive%.tar.gz}/acm"
     tar -czf substituted.tar.gz "${archive%.tar.gz}"
     digest=$(sha256sum substituted.tar.gz | cut -d' ' -f1)
     printf '# acm-version v%s\n%s  %s\n' "$version" "$digest" "$archive" > substituted.txt
@@ -149,8 +166,7 @@ printf '%s' other-key > "$work/mode"
 refuse 'release signature verification failed' env ACM_VERSION=v0.2.0 sh "$work/install.sh"
 if grep -Fq 'OpenSSH 8.1' "$work/refusal"; then exit 1; fi
 mkdir "$work/old-ssh"
-printf '#!/bin/sh\nprintf "unknown option -- Y\\n" >&2\nexit 1\n' > "$work/old-ssh/ssh-keygen"
-chmod 0700 "$work/old-ssh/ssh-keygen"
+printf '#!/bin/sh\nprintf "unknown option -- Y\\n" >&2\nexit 1\n' | install_fixture_stub "$work/old-ssh/ssh-keygen" 0700
 refuse 'OpenSSH 8.1 or newer' env PATH="$work/old-ssh:$PATH" ACM_VERSION=v0.2.0 sh "$work/install.sh"
 : > "$work/mode"
 expect 1 env ACM_CHANNEL=PRE sh "$work/install.sh"
@@ -179,8 +195,7 @@ cp "$work/allowed_signers" "$work/0.2.0/"
   expect 1 env ACM_INSTALL_DIR="$work/shared" sh "$work/manual.sh"
   expect 0 test ! -e "$work/shared/acm"
   mkdir -m 0700 "$work/unsafe-file"
-  printf '#!/bin/sh\ntouch "$HOME/unsafe-file-ran"\n' > "$work/unsafe-file/acm"
-  chmod 0775 "$work/unsafe-file/acm"
+  printf '#!/bin/sh\ntouch "$HOME/unsafe-file-ran"\n' | install_fixture_stub "$work/unsafe-file/acm" 0775
   refuse 'Executable grants write access' env ACM_INSTALL_DIR="$work/unsafe-file" sh "$work/manual.sh"
   expect 0 test ! -e "$HOME/unsafe-file-ran"
   expect 0 test ! -e "$work/unsafe-file/acm.old"
@@ -228,8 +243,7 @@ expect 1 acm upgrade --check --json
 expect 1 acm upgrade --yes
 expect 1 sh "$work/readme-uninstall.sh"
 expect 0 sh -c '. "$1"; acm_probe "$2" version' sh "$work/probe.sh" "$recovery/current"
-printf '#!/bin/sh\nsleep 12 &\nwhile :; do :; done\n' > "$recovery/hanging"
-chmod 0755 "$recovery/hanging"
+printf '#!/bin/sh\nsleep 12 &\nwhile :; do :; done\n' | install_fixture_stub "$recovery/hanging"
 expect 0 timeout 8 sh -c '. "$1"; status=0; output=$(acm_probe "$2" version 2>&1) || status=$?; test "$status" = 137' \
   sh "$work/probe.sh" "$recovery/hanging"
 expect 0 mv "$HOME/.local/bin/acm.old" "$HOME/saved-acm.old"
@@ -239,19 +253,18 @@ expect 0 acm upgrade --check --json
 
 echo '## README binary rollback and uninstall'
 mkdir -p "$HOME/.acm/clients/codex/1.0.0" "$HOME/.codex"
-printf '#!/bin/sh\nprintf "fixture client\\n"\n' > "$HOME/.acm/clients/codex/1.0.0/codex"
-chmod 755 "$HOME/.acm/clients/codex/1.0.0/codex"
+printf '#!/bin/sh\nprintf "fixture client\\n"\n' | install_fixture_stub "$HOME/.acm/clients/codex/1.0.0/codex"
 ln -s 1.0.0 "$HOME/.acm/clients/codex/current"
 printf 'fixture state\n' > "$HOME/.codex/fixture"
 printf 'fixture saved data\n' > "$HOME/.acm/fixture"
 cp -p "$HOME/.local/bin/acm" "$HOME/pre-repair"
-printf '#!/bin/sh\nexit 91\n' > "$HOME/.local/bin/acm"
+printf '#!/bin/sh\nexit 91\n' | install_fixture_stub "$HOME/.local/bin/acm"
 expect 91 acm version
 expect 1 sh "$work/readme-rollback.sh"
 expect 91 acm version
 sed 's/^requested=0.1.0$/requested=0.2.0/' "$work/readme-rollback.sh" > "$work/readme-rollback-matching.sh"
 # Exercise the no-flock recovery path with a live binary that hangs on version.
-printf '#!/bin/sh\nwhile :; do :; done\n' > "$HOME/.local/bin/acm"
+printf '#!/bin/sh\nwhile :; do :; done\n' | install_fixture_stub "$HOME/.local/bin/acm"
 cp "$HOME/.local/bin/acm.old" "$work/known-good"
 mkdir "$work/no-flock"
 for command in sh mkdir mktemp cat mv rmdir cmp rm cp sleep readlink grep stat awk curl wc; do
@@ -272,7 +285,7 @@ expect 0 flock -n "$HOME/.local/bin/.acm.upgrade.lock" true
 expect 0 cmp "$HOME/.local/bin/acm.old" "$work/known-good"
 expect 0 "$work/version-is" acm 0.2.0
 expect 0 cmp "$HOME/.local/bin/acm" "$HOME/.local/bin/acm.old"
-cat > "$HOME/.local/bin/acm" <<'STUB'
+install_fixture_stub "$HOME/.local/bin/acm" <<'STUB'
 #!/bin/sh
 case "$1" in
   version)
@@ -298,8 +311,8 @@ expect 0 cmp "$HOME/.local/bin/acm.old" "$work/known-good"
 expect 0 test ! -e "$HOME/live-lock-ran"
 expect 0 test ! -e "$HOME/probe-credential-leak"
 expect 0 cmp "$HOME/.local/bin/acm" "$work/0.2.0/acm"
-cp "$work/known-good" "$HOME/.local/bin/acm.old"
-cp "$work/hangs-on-lock" "$HOME/.local/bin/acm"
+install_fixture_stub "$HOME/.local/bin/acm.old" < "$work/known-good"
+install_fixture_stub "$HOME/.local/bin/acm" < "$work/hangs-on-lock"
 expect 0 timeout 12 env PATH="$work/no-flock" sh "$work/readme-rollback-matching.sh"
 expect 0 test ! -e "$HOME/live-lock-ran"
 expect 0 test ! -e "$HOME/.local/bin/.acm.upgrade.lock.d"
@@ -309,7 +322,7 @@ expect 0 readlink "$HOME/.acm/clients/codex/current"
 expect 0 check_file 'fixture saved data' "$HOME/.acm/fixture"
 mkdir "$work/custom"
 mv "$HOME/.local/bin/acm" "$HOME/.local/bin/acm.old" "$work/custom/"
-printf 'unrelated standalone binary\n' > "$HOME/.local/bin/acm"
+printf 'unrelated standalone binary\n' | install_fixture_stub "$HOME/.local/bin/acm" 0644
 expect 0 env ACM_INSTALL_DIR="$work/custom" sh "$work/readme-uninstall.sh"
 expect 0 check_file 'unrelated standalone binary' "$HOME/.local/bin/acm"
 rm "$HOME/.local/bin/acm"

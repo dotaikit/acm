@@ -107,13 +107,15 @@ try {
     if ((Get-RankedRelease $true) -ne "") { throw "Unexpected empty-page result" }
 
     $Binary = Join-Path $Tmp "acm.exe"
-    [IO.File]::WriteAllText($Binary, "fixture executable")
+    $StagedBinary = Join-Path $Tmp "acm.exe.tmp"
+    [IO.File]::WriteAllText($StagedBinary, "fixture executable")
     $Identity = [Security.Principal.WindowsIdentity]::GetCurrent().User
     $Acl = [Security.AccessControl.FileSecurity]::new()
     $Acl.SetOwner($Identity)
     $Acl.SetAccessRuleProtection($true, $false)
     $Acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($Identity, "FullControl", "Allow"))
-    Set-Acl -LiteralPath $Binary -AclObject $Acl
+    Set-Acl -LiteralPath $StagedBinary -AclObject $Acl
+    [IO.File]::Move($StagedBinary, $Binary)
     Assert-PrivateExecutable $Binary
     $Users = [Security.Principal.SecurityIdentifier]::new("S-1-5-32-545")
     $Acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($Users, "WriteData", "Allow"))

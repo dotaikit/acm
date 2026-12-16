@@ -10,6 +10,7 @@ source_dir=$PWD
 export FIXTURE_RELEASE_WORKFLOW="$source_dir/.github/workflows/release.yml"
 fixtures="$source_dir/deploy/testdata/operations"
 source "$fixtures/fixture-signer.sh"
+source "$fixtures/fixture-stub.sh"
 mkdir -p "$HOME/commands" "$FIXTURE_REMOTE/assets" "$FIXTURE_PUBLISHED" "$HOME/source"
 export PATH="$HOME/commands:$PATH"
 ln -s "$fixtures/gh-standin.sh" "$HOME/commands/gh"
@@ -137,7 +138,7 @@ run 1 env ACM_PACKAGE_AUTOMATIC=true PACKAGE_TOKEN=fixture FIXTURE_FAIL_MANAGER=
 run 0 test ! -e "$FIXTURE_PUBLISHED/scoop"
 # The gh stand-in implements no Actions artifact endpoints.
 (
-  printf '#!/bin/bash\necho "Changed package template" >&2\nexit 71\n' > deploy/generate-packages.sh
+  printf '#!/bin/bash\necho "Changed package template" >&2\nexit 71\n' | install_fixture_stub deploy/generate-packages.sh
   run 0 env PACKAGE_TOKEN=fixture bash deploy/publish-package.sh scoop v0.2.0
   run 0 cmp dist/scoop-acm.json "$FIXTURE_PUBLISHED/scoop"
 )

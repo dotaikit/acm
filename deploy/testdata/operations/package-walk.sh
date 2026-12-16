@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
 set -euo pipefail
 work=$1
+source "$FIXTURES/fixture-stub.sh"
 export PKG_ROOT="$work/pkgs"
 export PATH="$PKG_ROOT/commands:$PKG_ROOT/bin:$PATH"
 mkdir -p "$PKG_ROOT/commands" "$PKG_ROOT/bin" "$PKG_ROOT/Cellar/acm/0.2.0/bin" "$PKG_ROOT/Cellar/acm@0.1.0/0.1.0/bin"
 cp "$work/0.2.0/acm" "$PKG_ROOT/Cellar/acm/0.2.0/bin/"
 cp "$work/0.1.0/acm" "$PKG_ROOT/Cellar/acm@0.1.0/0.1.0/bin/"
-cat > "$PKG_ROOT/commands/brew" <<'STUB'
+install_fixture_stub "$PKG_ROOT/commands/brew" <<'STUB'
 #!/bin/sh
 set -eu
 printf 'brew %s\n' "$*" >&2
@@ -24,7 +25,7 @@ case "$*" in
   *) exit 99 ;;
 esac
 STUB
-cat > "$PKG_ROOT/commands/scoop" <<'STUB'
+install_fixture_stub "$PKG_ROOT/commands/scoop" <<'STUB'
 #!/bin/sh
 set -eu
 printf 'scoop %s\n' "$*" >&2
@@ -43,7 +44,6 @@ case "$*" in
   *) exit 99 ;;
 esac
 STUB
-chmod +x "$PKG_ROOT/commands/brew" "$PKG_ROOT/commands/scoop"
 run() {
   expected=$1
   shift

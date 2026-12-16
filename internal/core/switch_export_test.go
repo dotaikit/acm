@@ -119,10 +119,24 @@ func TestExportFailedPublishRestoresEmptyDirectory(t *testing.T) {
 }
 
 func TestExportRollbackPreservesSecondReplacement(t *testing.T) {
+	for _, when := range []string{"before check", "after check"} {
+		t.Run(when, func(t *testing.T) {
+			testExportRollbackReplacement(t, when == "after check")
+		})
+	}
+}
+
+func testExportRollbackReplacement(t *testing.T, afterCheck bool) {
 	parent := t.TempDir()
 	old, target := filepath.Join(parent, "old"), filepath.Join(parent, "out")
 	mustWrite(t, old, "first")
-	mustWrite(t, target, "second")
+	if afterCheck {
+		before := exportBeforeRestore
+		t.Cleanup(func() { exportBeforeRestore = before })
+		exportBeforeRestore = func(path string) { mustWrite(t, path, "second") }
+	} else {
+		mustWrite(t, target, "second")
+	}
 	err := restoreExportTarget(old, target, os.ErrPermission)
 	if err == nil || !HasErrorShape(err.Error()) || !strings.Contains(err.Error(), old) {
 		t.Fatalf("missing recovery path: %v", err)

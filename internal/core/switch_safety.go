@@ -434,36 +434,33 @@ func writeBackIfSameIdentity(home, livePath, savedPath string, same func([]byte,
 }
 
 // sameCodexIdentity decides whether a rewritten auth.json is the same
-// account. API key logins compare the key. ChatGPT logins compare the user in
-// the id_token (chatgpt_user_id, else sub, else email) and the workspace;
-// tokens.account_id alone names the workspace, which every member of a team
-// shares.
+// account. A key only proves identity for a key-only login. If tokens are
+// present, check the user as well as the shared workspace, even after an
+// API key was added to the login.
 func sameCodexIdentity(live, saved []byte) bool {
 	left, okL := jsonObject(live)
 	right, okR := jsonObject(saved)
 	if !okL || !okR {
 		return false
 	}
-	if _, conflict := credentialIDs(left, right, "account_id", "user_id", "sub"); conflict {
+	key := jsonString(left, "OPENAI_API_KEY")
+	if key != jsonString(right, "OPENAI_API_KEY") {
 		return false
 	}
-	if key := jsonString(left, "OPENAI_API_KEY"); key != "" || jsonString(right, "OPENAI_API_KEY") != "" {
-		return key != "" && key == jsonString(right, "OPENAI_API_KEY")
+	if left["tokens"] == nil && right["tokens"] == nil {
+		_, conflict := credentialIDs(left, right, "account_id", "user_id", "sub")
+		return key != "" && !conflict
 	}
 	leftTokens, _ := left["tokens"].(map[string]any)
 	rightTokens, _ := right["tokens"].(map[string]any)
-	if leftTokens == nil || rightTokens == nil {
-		return false
-	}
-	if _, conflict := credentialIDs(leftTokens, rightTokens, "account_id", "user_id", "sub"); conflict {
-		return false
-	}
-	if jsonString(leftTokens, "account_id") != jsonString(rightTokens, "account_id") {
+	if leftTokens == nil || rightTokens == nil || !codexIDsAgree(left, right) || !codexIDsAgree(leftTokens, rightTokens) {
 		return false
 	}
 	leftClaims := codexIDTokenClaims(leftTokens)
 	rightClaims := codexIDTokenClaims(rightTokens)
-	if l, r := codexClaim(leftClaims, "sub"), codexClaim(rightClaims, "sub"); l != "" && r != "" && l != r {
+	leftAuth, _ := leftClaims["https://api.openai.com/auth"].(map[string]any)
+	rightAuth, _ := rightClaims["https://api.openai.com/auth"].(map[string]any)
+	if !codexIDsAgree(leftClaims, rightClaims) || !codexIDsAgree(leftAuth, rightAuth) {
 		return false
 	}
 	for _, key := range []string{"chatgpt_user_id", "sub", "email"} {
@@ -474,6 +471,22 @@ func sameCodexIdentity(live, saved []byte) bool {
 		return l != "" && l == r
 	}
 	return false
+}
+
+// An identifier present on only one side cannot confirm a token refresh.
+// Compare numeric identifiers without rounding and reject non-scalar IDs.
+func codexIDsAgree(left, right map[string]any) bool {
+	for _, key := range []string{"account_id", "user_id", "sub", "chatgpt_account_id", "chatgpt_user_id"} {
+		switch left[key].(type) {
+		case nil, string, json.Number:
+			if left[key] != right[key] {
+				return false
+			}
+		default:
+			return false
+		}
+	}
+	return true
 }
 
 func codexIDTokenClaims(tokens map[string]any) map[string]any {

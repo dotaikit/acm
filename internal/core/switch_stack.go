@@ -32,9 +32,10 @@ type stackState struct {
 	EnvLines map[string]envLinePosition `json:"envLines,omitempty"`
 	// JSONPaths marks records that quote literal separators in member names.
 	JSONPaths bool `json:"jsonPaths,omitempty"`
-	// Adopted is set when the record was built from a pre-stack active.json.
-	// Every covered field is "did not exist", which is true for a switch away
-	// but not for deleting the current config: that must leave the live files.
+	// TOMLArrays marks records that track each array of tables as one field.
+	TOMLArrays bool `json:"tomlArrays,omitempty"`
+	// Adoption starts with synthetic absence markers. Later edits can cover
+	// real base values, which must be restored even on removal.
 	Adopted bool `json:"adopted,omitempty"`
 	// Extra lists account fields the saved config does not set that were
 	// already on the live files at adoption. They are unsaved edits of the
@@ -51,8 +52,8 @@ type stackJournal struct {
 	// RemovalAccepted records the hashes of conflicting files backed up
 	// and approved for replacement by config discard.
 	RemovalAccepted map[string]string `json:"removalAccepted,omitempty"`
-	// KeepLive means the removal must not put covered values back on the
-	// live files. Set when deleting the config adopted from a pre-stack record.
+	// KeepLive leaves the adopted login detached after restoring real base
+	// values. Files contains only the projections needed for that restoration.
 	KeepLive bool `json:"keepLive,omitempty"`
 	// Config is the hash of the directory being removed, so a later config
 	// of the same name is not deleted when the journal is replayed.
@@ -70,6 +71,15 @@ type stackJournal struct {
 	RenameFrom string `json:"renameFrom,omitempty"`
 	RenameTo   string `json:"renameTo,omitempty"`
 	Current    bool   `json:"current,omitempty"`
+}
+
+func newStackState(client string) stackState {
+	return stackState{
+		Covered:    map[string]string{},
+		Seen:       map[string]string{},
+		JSONPaths:  client == "claude" || client == "gemini",
+		TOMLArrays: client == "codex" || client == "grok",
+	}
 }
 
 func (state stackState) customSet() map[string]bool {
@@ -317,7 +327,7 @@ func stackStateForFields(home string, spec switchClientSpec) (stackState, error)
 	client := spec.id
 	state, err := loadStackState(home, client)
 	if errors.Is(err, os.ErrNotExist) && readBaselineName(home, client) == "" && readActiveName(home, client) == "" {
-		return stackState{Covered: map[string]string{}, Seen: map[string]string{}}, nil
+		return newStackState(client), nil
 	}
 	if err != nil || (state.Name == "" && (readBaselineName(home, client) != "" || readActiveName(home, client) != "")) {
 		return stackState{}, noStackRecord()
@@ -330,7 +340,6 @@ func saveStackState(home, client string, state stackState) error {
 }
 
 func writeStackState(home, client string, state stackState) error {
-	state.JSONPaths = client == "claude" || client == "gemini"
 	if state.Covered == nil {
 		state.Covered = map[string]string{}
 	}
@@ -419,6 +428,11 @@ func stackReadDir(dir string, spec switchClientSpec, custom map[string]bool, lis
 		}
 		if len(data) == 0 {
 			continue
+		}
+		if file == "config.toml" {
+			if err := validateTomlKeys(path, data); err != nil {
+				return nil, err
+			}
 		}
 		if file == ".env" {
 			if err := validateEnvDoc(path, data, func(key string) bool {
@@ -645,7 +659,9 @@ func keyOf(id string) string {
 func stackPush(home string, spec switchClientSpec, config SwitchConfig, state stackState) (string, error) {
 	custom := state.customSet()
 	liveDir := filepath.Join(home, spec.liveDir)
-	next := stackState{Name: config.Name, Covered: map[string]string{}, Seen: map[string]string{}, Custom: append([]string{}, state.Custom...)}
+	next := newStackState(spec.id)
+	next.Name = config.Name
+	next.Custom = append([]string{}, state.Custom...)
 	if spec.id == "gemini" {
 		next.EnvLines = make(map[string]envLinePosition)
 		for key, position := range state.EnvLines {
@@ -1106,17 +1122,20 @@ func stackEnter(home string, spec switchClientSpec) error {
 }
 
 func stackAfterRecovery(home string, spec switchClientSpec) error {
-	if spec.id == "claude" || spec.id == "gemini" {
-		state, err := loadStackState(home, spec.id)
-		if err == nil && !state.JSONPaths {
-			if err := checkLegacyJSONPaths(home, spec, state); err != nil {
+	state, err := loadStackState(home, spec.id)
+	if spec.id == "gemini" {
+		if err := validateGeminiEnv(filepath.Join(home, spec.liveDir), state.customSet()); err != nil {
+			return err
+		}
+	}
+	if err == nil {
+		if state.Name != "" {
+			if err := checkActiveTomlKeys(home, spec, state.Name); err != nil {
 				return err
 			}
 		}
-		if spec.id == "gemini" {
-			if err := validateGeminiEnv(filepath.Join(home, spec.liveDir), state.customSet()); err != nil {
-				return err
-			}
+		if err := upgradeAppliedStack(home, spec, &state); err != nil {
+			return err
 		}
 	}
 	if err := removeSwitchTemps(home, spec); err != nil {
@@ -1128,10 +1147,33 @@ func stackAfterRecovery(home string, spec switchClientSpec) error {
 	return stackAbsorbRefresh(home, spec)
 }
 
+// An automatic refresh can write credentials before the command gets to
+// stackPending. Check both tracked TOML files before allowing that write.
+func checkActiveTomlKeys(home string, spec switchClientSpec, name string) error {
+	if !slices.Contains(spec.files, "config.toml") {
+		return nil
+	}
+	dirs := []string{filepath.Join(home, spec.liveDir)}
+	if config, ok := findSwitchConfig(home, spec, name); ok {
+		dirs = append(dirs, config.Dir)
+	}
+	for _, dir := range dirs {
+		path := filepath.Join(dir, "config.toml")
+		data, err := readAccountFile(path, false)
+		if err != nil {
+			return err
+		}
+		if err := validateTomlKeys(path, data); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // Older records joined member names with dots. If a literal name in either
 // copy could have produced a recorded path, the old record cannot say which
 // member to restore. Never reinterpret it as a nested path.
-func checkLegacyJSONPaths(home string, spec switchClientSpec, state stackState) error {
+func checkLegacyJSONPaths(home string, spec switchClientSpec, state stackState, projected map[string]string) error {
 	const file = "settings.json"
 	dirs := []string{filepath.Join(home, spec.liveDir)}
 	if config, ok := findSwitchConfig(home, spec, state.Name); ok {
@@ -1141,11 +1183,19 @@ func checkLegacyJSONPaths(home string, spec switchClientSpec, state stackState) 
 		return fail(1, "ambiguous legacy JSON path "+key+" in "+file, nothingChanged, "Check the saved and live member names and restore the intended path before retrying")
 	}
 	known := state.customSet()
+	var copies [][]byte
 	for _, dir := range dirs {
-		data, err := readAccountFile(filepath.Join(dir, file), false)
+		path := filepath.Join(dir, file)
+		data, err := readAccountFile(path, false)
 		if err != nil {
 			return err
 		}
+		copies = append(copies, data)
+		if next, ok := projected[path]; ok {
+			copies = append(copies, []byte(next))
+		}
+	}
+	for _, data := range copies {
 		for key := range parseAccountDoc(file, data) {
 			if !strings.Contains(key, `"`) {
 				known[accountKeyID(file, key)] = true
@@ -1205,6 +1255,9 @@ func stackAdoptLegacy(home string, spec switchClientSpec) error {
 	if !ok {
 		return legacyConfigMissing(home, spec.id, name)
 	}
+	if err := checkActiveTomlKeys(home, spec, name); err != nil {
+		return err
+	}
 	if err := writeBackRefreshedAccount(home, spec); err != nil {
 		return err
 	}
@@ -1235,7 +1288,9 @@ func adoptedStackState(home string, spec switchClientSpec, config SwitchConfig, 
 	if err != nil {
 		return stackState{}, err
 	}
-	state := stackState{Name: config.Name, Covered: map[string]string{}, Seen: maps.Clone(live), Custom: custom, Adopted: true}
+	state := newStackState(spec.id)
+	state.Name, state.Custom, state.Adopted = config.Name, custom, true
+	maps.Copy(state.Seen, live)
 	for id, saved := range fields {
 		state.Covered[id] = deletedAccountKey
 		liveValue, ok := live[id]
@@ -1334,6 +1389,11 @@ func settleStackJournal(home string, spec switchClientSpec) error {
 		}
 		// The new Seen record also includes files the journal did not change.
 		if err := validateAccountDir(filepath.Join(home, spec.liveDir), spec); err != nil {
+			return err
+		}
+		// Check the legacy keys against the intended files before replay
+		// replaces any live bytes or rebuilds Seen with segmented paths.
+		if err := upgradeStackTracking(home, spec, &journal.Next, journal.Files); err != nil {
 			return err
 		}
 		// Write the files the switch had not reached yet.
@@ -1494,6 +1554,9 @@ func stackRecoverSwitch(home string, spec switchClientSpec, journal stackJournal
 		if err != nil || state.Name == "" {
 			return "", fail(1, "the last switch did not finish, and there is no record from before it", nothingChanged, "Check "+filepath.Join(home, spec.liveDir)+", then delete "+filepath.Join(switchAppliedDir(home, spec.id), stackJournalDir+".json"))
 		}
+		if err := upgradeAppliedStack(home, spec, &state); err != nil {
+			return "", err
+		}
 		backup, err := stackWriteSeen(home, spec, state)
 		if err != nil {
 			return "", err
@@ -1592,27 +1655,21 @@ func stackWriteChanges(home string, spec switchClientSpec, changes []accountChan
 		return "", err
 	}
 	liveDir := filepath.Join(home, spec.liveDir)
-	var paths []string
-	for _, change := range changes {
-		path := filepath.Join(liveDir, change.File)
-		if change.Key == stackWholeKey {
-			if _, err := stackWholeBytes(path, change.From); err != nil {
-				return "", err
-			}
-		}
-		if !slices.Contains(paths, path) {
-			paths = append(paths, path)
-		}
-	}
-	backup, err := backupLiveSwitchFiles(home, spec.id, paths)
-	if err != nil {
-		return "", err
-	}
 	var items []stackValueWrite
 	for _, change := range changes {
 		items = append(items, stackValueWrite{filepath.Join(liveDir, change.File), change.File, change.Key, change.From})
 	}
-	if err := stackWriteValues(items); err != nil {
+	// Publishing a backup also prunes older ones. Finish all projections
+	// before a refused discard can consume a slot in the backup history.
+	projected, err := projectStackValues(items)
+	if err != nil {
+		return "", err
+	}
+	backup, err := backupLiveSwitchFiles(home, spec.id, projected.paths)
+	if err != nil {
+		return "", err
+	}
+	if err := projected.write(); err != nil {
 		return "", err
 	}
 	return backup, nil
@@ -1648,20 +1705,18 @@ func stackRemove(home string, spec switchClientSpec, config SwitchConfig, state 
 	}
 
 	writes := map[string]map[string]string{}
-	// A config adopted from a pre-stack record covered every field with
-	// "did not exist". Putting that back would delete the live account.
-	// Leave the files, and say so afterwards.
-	if !state.Adopted {
-		for id, value := range state.Covered {
-			file, key := fileOf(id), keyOf(id)
-			if key == "" || !slices.Contains(spec.files, file) {
-				return noStackRecord()
-			}
-			if writes[file] == nil {
-				writes[file] = map[string]string{}
-			}
-			writes[file][key] = value
+	for id, value := range state.Covered {
+		if state.Adopted && value == deletedAccountKey {
+			continue
 		}
+		file, key := fileOf(id), keyOf(id)
+		if key == "" || !slices.Contains(spec.files, file) {
+			return noStackRecord()
+		}
+		if writes[file] == nil {
+			writes[file] = map[string]string{}
+		}
+		writes[file][key] = value
 	}
 	configHash, err := hashConfigDir(config.Dir)
 	if err != nil {
@@ -1894,7 +1949,6 @@ func recoverStackRemoval(home string, spec switchClientSpec, journal stackJourna
 			return pendingStackRecovery(spec.id, err)
 		}
 	}
-	journal.Files = remaining
 	dir := switchConfigDir(home, spec.id, journal.Remove)
 	staged := stagedStackConfig(dir)
 	stagedExists := pathIsDir(staged)
@@ -1915,6 +1969,26 @@ func recoverStackRemoval(home string, spec switchClientSpec, journal stackJourna
 			sameConfig = err == nil
 		}
 	}
+	// Older removals of adopted configs journaled no writes at all. If the
+	// original record survives, rebuild the projection before clearing it.
+	// stackRemove checks for intervening edits and journals the new files.
+	if sameConfig && journal.KeepLive && len(journal.Files) == 0 {
+		state, err := loadStackState(home, spec.id)
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		if state.Adopted && state.Name == journal.Remove {
+			for _, value := range state.Covered {
+				if value != deletedAccountKey {
+					if err := upgradeStackTracking(home, spec, &state, nil); err != nil {
+						return err
+					}
+					return stackRemove(home, spec, SwitchConfig{Name: state.Name, Dir: dir}, state, journal.Backup)
+				}
+			}
+		}
+	}
+	journal.Files = remaining
 	// The staged directory is the original config. A same-named directory next
 	// to it was created later. A directory with no staged copy is the original
 	// only when it matches the journal; otherwise it is a new config and the
@@ -2275,17 +2349,30 @@ type stackValueWrite struct {
 	path, file, key, value string
 }
 
+type stackValueProjection struct {
+	paths []string
+	data  map[string][]byte
+}
+
 // stackWriteValues applies key writes in order, as stackWriteValue would one
 // by one, but renders every file in memory first and writes each file once
 // at the end. A refused TOML write leaves all files as they were.
 func stackWriteValues(items []stackValueWrite) error {
+	projected, err := projectStackValues(items)
+	if err != nil {
+		return err
+	}
+	return projected.write()
+}
+
+func projectStackValues(items []stackValueWrite) (stackValueProjection, error) {
 	data := map[string][]byte{}
 	var order []string
 	for _, item := range items {
 		if _, ok := data[item.path]; !ok {
 			current, err := readAccountFile(item.path, false)
 			if err != nil {
-				return err
+				return stackValueProjection{}, err
 			}
 			if current == nil {
 				current = []byte{}
@@ -2296,26 +2383,34 @@ func stackWriteValues(items []stackValueWrite) error {
 		if item.key == stackWholeKey {
 			whole, err := stackWholeBytes(item.path, item.value)
 			if err != nil {
-				return err
+				return stackValueProjection{}, err
 			}
 			data[item.path] = whole
 			continue
 		}
 		out, err := projectStackKeys(item.path, item.file, data[item.path], map[string]string{item.key: item.value})
 		if err != nil {
-			return err
+			return stackValueProjection{}, err
 		}
 		data[item.path] = append([]byte{}, out...)
 	}
 	for _, path := range order {
 		if filepath.Base(path) == ".env" {
 			if err := validateProjectedEnv(path, data[path], nil); err != nil {
-				return err
+				return stackValueProjection{}, err
+			}
+		} else if len(data[path]) > 0 {
+			if err := validateAccountFile(path, data[path]); err != nil {
+				return stackValueProjection{}, err
 			}
 		}
 	}
-	for _, path := range order {
-		if err := writeStackBytes(path, data[path]); err != nil {
+	return stackValueProjection{paths: order, data: data}, nil
+}
+
+func (projected stackValueProjection) write() error {
+	for _, path := range projected.paths {
+		if err := writeStackBytes(path, projected.data[path]); err != nil {
 			return err
 		}
 	}

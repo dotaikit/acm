@@ -40,6 +40,119 @@ func TestRefreshRefusesConflictingIdentity(t *testing.T) {
 	}
 }
 
+func TestCodexKeyDoesNotOverrideTokenIdentity(t *testing.T) {
+	home := t.TempDir()
+	live := filepath.Join(home, ".codex", "auth.json")
+	saved := filepath.Join(switchConfigDir(home, "codex", "work"), "auth.json")
+	mustWrite(t, live, `{"tokens":{"account_id":"team","user_id":"one","id_token":{"sub":"one"}}}`)
+	mustWrite(t, filepath.Join(home, ".codex", "config.toml"), "model = 'work'\n")
+	if _, err := SwitchAdd(home, "codex", "work", "", ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ApplySwitch(home, "codex", "work"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ApplySwitchEdit(home, "codex", "work", SwitchEdit{APIKey: ptr("fixture")}); err != nil {
+		t.Fatal(err)
+	}
+	before := string(mustRead(t, saved))
+	if !strings.Contains(before, "OPENAI_API_KEY") || strings.Count(before, `"one"`) != 2 || string(mustRead(t, live)) != before {
+		t.Fatal("expected a key and both token identifiers in the saved and live copies")
+	}
+	backups := switchBackupFiles(t, home)
+	changed := strings.ReplaceAll(before, `"one"`, `"two"`)
+	mustWrite(t, live, changed)
+	if status, err := SwitchStatusOf(home, "codex"); err != nil || !status.Edited {
+		t.Fatalf("status = %+v, %v", status, err)
+	}
+	if string(mustRead(t, saved)) != before || string(mustRead(t, live)) != changed {
+		t.Error("status replaced credentials belonging to another user")
+	}
+	if !reflect.DeepEqual(switchBackupFiles(t, home), backups) {
+		t.Error("status changed backups for a skipped refresh")
+	}
+}
+
+func TestCodexMixedCredentialIdentifiers(t *testing.T) {
+	auth := func(claims string) string {
+		return `{"OPENAI_API_KEY":"fixture","tokens":{"account_id":"team","user_id":"one","sub":"user","id_token":"` + testJWT(claims) + `"}}`
+	}
+	const claims = `{"account_id":"team","user_id":"one","sub":"user","https://api.openai.com/auth":{"chatgpt_user_id":"shared"}}`
+	saved := auth(claims)
+	for _, part := range []string{"team", "one", "user", "shared"} {
+		change := func(text string) string { return strings.Replace(text, `"`+part+`"`, `"other"`, 1) }
+		if sameCodexIdentity([]byte(auth(change(claims))), []byte(saved)) {
+			t.Errorf("accepted a change to %s in the JWT", part)
+		}
+		if part != "shared" && sameCodexIdentity([]byte(change(saved)), []byte(saved)) {
+			t.Errorf("accepted a change to %s in tokens", part)
+		}
+	}
+	keyOnly := []byte(`{"OPENAI_API_KEY":"fixture"}`)
+	if sameCodexIdentity(keyOnly, []byte(saved)) || sameCodexIdentity([]byte(saved), keyOnly) {
+		t.Error("accepted tokens on just one side")
+	}
+	if !sameCodexIdentity([]byte(auth(strings.Replace(claims, "{", `{"exp":2,`, 1))), []byte(saved)) {
+		t.Error("refused a refresh for the same user")
+	}
+}
+
+// Include both live switch backups and the saved copies kept at refresh.
+func switchBackupFiles(t *testing.T, home string) map[string]string {
+	t.Helper()
+	root := filepath.Join(home, ".acm", "backups")
+	files := map[string]string{}
+	err := filepath.WalkDir(root, func(path string, entry os.DirEntry, err error) error {
+		if path == root && os.IsNotExist(err) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if !entry.IsDir() {
+			files[path] = string(mustRead(t, path))
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return files
+}
+
+func TestRefusedDiscardPreservesBackupHistory(t *testing.T) {
+	home := t.TempDir()
+	live := filepath.Join(home, ".gemini", "settings.json")
+	env := filepath.Join(home, ".gemini", ".env")
+	const original = `{"model":{"name":"old"}}`
+	mustWrite(t, live, original)
+	if _, err := SwitchCreate(home, "gemini", "work", "", "", "demo", "fixture"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ApplySwitch(home, "gemini", "work"); err != nil {
+		t.Fatal(err)
+	}
+	backups := switchBackupFiles(t, home)
+	if len(backups) != 1 {
+		t.Fatalf("expected one original switch backup, got %d files", len(backups))
+	}
+	for _, data := range backups {
+		if data != original {
+			t.Fatal("missing the original settings backup")
+		}
+	}
+	mustWrite(t, live, `{"model":"x"}`)
+	mustWrite(t, env, "GEMINI_API_KEY=changed\n")
+	before := liveSnapshot(t, live, env, filepath.Join(switchAppliedDir(home, "gemini"), stackStateFile))
+	for range 20 {
+		_, err := RestoreSwitch(home, "gemini", "work")
+		requireRefusedUnchanged(t, err, before, "model", nothingChanged)
+	}
+	if got := switchBackupFiles(t, home); !reflect.DeepEqual(got, backups) {
+		t.Fatalf("refused discards changed backup paths or contents, now %d files", len(got))
+	}
+}
+
 func TestMigrateMissingCurrentPreservesCoveredBase(t *testing.T) {
 	home := t.TempDir()
 	dir := filepath.Join(home, ".acm", "clients", "claude")

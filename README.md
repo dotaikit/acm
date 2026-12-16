@@ -1453,7 +1453,7 @@ When a credential file contains conflicting user IDs or token subjects, acm leav
 
 `acm config export <client> <name> --to <dir>` writes the saved config's native client files in the layout that `acm config import <client> <name> --from <dir>` reads. The export excludes `meta.json`, `patch.json`, and unsaved live edits. Run `acm config save` first to include those edits.
 
-The parent of `<dir>` must already exist. Choose a new or empty directory. acm refuses a non-empty directory, a file, or a symlink. It stages the files beside the target and publishes the complete directory with one rename. If publication fails, acm restores the original empty directory.
+The parent of `<dir>` must already exist. Choose a new or empty directory. acm refuses a non-empty directory, a file, or a symlink. It stages the files beside the target and publishes the complete directory with one rename. If publication fails, acm restores the original empty directory when the target is still free. If another file or directory has taken its place, acm leaves both entries intact and reports the recovery path.
 
 **The exported files hold credentials.** On Unix, the directory has mode 0700 and the files have mode 0600. On Windows, access to the exported directory and files follows the parent directory's ACL. Choose a private parent directory. Export warns on stderr even with `--json`.
 

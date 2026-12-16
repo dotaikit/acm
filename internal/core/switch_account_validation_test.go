@@ -242,6 +242,78 @@ func TestCodexClearedEndpointStaysCovered(t *testing.T) {
 	}
 }
 
+func TestEscapedTOMLEndpointRefused(t *testing.T) {
+	const endpoint = `"openai_base_\u0075rl" = "https://relay.example/v1"` + "\n"
+	for _, action := range []string{"select", "select saved", "save base", "reselect", "remove"} {
+		t.Run(action, func(t *testing.T) {
+			home := t.TempDir()
+			live := filepath.Join(home, ".codex", "config.toml")
+			auth := filepath.Join(home, ".codex", "auth.json")
+			dir := switchConfigDir(home, "codex", "work")
+			saved := filepath.Join(dir, "config.toml")
+			stack := filepath.Join(switchAppliedDir(home, "codex"), stackStateFile)
+			if _, err := SwitchCreate(home, "codex", "work", "", "", "demo", "fixture"); err != nil {
+				t.Fatal(err)
+			}
+			paths := []string{live, auth, saved, filepath.Join(dir, "auth.json")}
+			initial := action == "select" || action == "select saved"
+			if initial {
+				mustWrite(t, auth, "{}")
+				mustWrite(t, live, "model = 'base'\n")
+			} else {
+				if _, err := ApplySwitch(home, "codex", "work"); err != nil {
+					t.Fatal(err)
+				}
+				// An otherwise eligible refresh must wait for TOML validation.
+				mustWrite(t, auth, string(jsonSetPath(mustRead(t, auth), []string{"extra"}, "1")))
+				paths = append(paths, stack)
+			}
+			path := live
+			if action == "select saved" {
+				path = saved
+			}
+			mustWrite(t, path, endpoint+string(mustRead(t, path)))
+			before := liveSnapshot(t, paths...)
+			var err error
+			switch action {
+			case "save base":
+				_, err = SaveSwitch(home, "codex", "work", false, true)
+			case "remove":
+				_, err = SwitchRemove(home, "codex", "work")
+			default:
+				_, err = ApplySwitch(home, "codex", "work")
+			}
+			requireRefusedUnchanged(t, err, before, path, "openai_base_url", nothingChanged, "retry")
+			if initial {
+				if _, err := os.Stat(stack); !os.IsNotExist(err) {
+					t.Errorf("created applied record: %v", err)
+				}
+			}
+			if len(switchBackupFiles(t, home)) != 0 {
+				t.Error("refused operation created a backup")
+			}
+		})
+	}
+}
+
+func TestEscapedTOMLKeysOnly(t *testing.T) {
+	for _, doc := range []string{
+		`[model_providers."r\u0065lay"]`,
+		`[["r\u0065lay".options]]`,
+		`settings = [{ "r\u0065lay" = true }]`,
+	} {
+		if err := validateAccountFile("config.toml", []byte(doc)); err == nil || !strings.Contains(err.Error(), "relay") {
+			t.Errorf("escaped key in %s: %v", doc, err)
+		}
+	}
+	const plain = `"openai_base_url" = "https://relay.example/\u00761"
+'literal\u0061' = "value" # "comment\u0061" = true
+`
+	if err := validateAccountFile("config.toml", []byte(plain)); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestCodexBaseEndpointSurvivesRecordWriteFailure(t *testing.T) {
 	home := t.TempDir()
 	if _, err := SwitchCreate(home, "codex", "work", "", "", "work-model", "fixture"); err != nil {

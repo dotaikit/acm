@@ -1,6 +1,7 @@
 package core
 
 import (
+	"bytes"
 	"fmt"
 	"reflect"
 	"sort"
@@ -131,6 +132,39 @@ func tomlNodeKey(it unstable.Iterator) []string {
 		segs = append(segs, string(it.Node().Data))
 	}
 	return segs
+}
+
+// The byte editor tracks the spelling of a key. Refuse escaped keys before
+// filtering or recording fields, even in a table header or an inline table.
+// Escapes in values and backslashes in literal keys have no effect here.
+func validateTomlKeys(path string, data []byte) error {
+	if !bytes.ContainsRune(data, '\\') {
+		return nil
+	}
+	var p unstable.Parser
+	p.Reset(data)
+	var check func(*unstable.Node) error
+	check = func(node *unstable.Node) error {
+		if node.Kind == unstable.Key {
+			raw := p.Raw(node.Raw)
+			if len(raw) >= 2 && raw[0] == '"' && !bytes.Equal(raw[1:len(raw)-1], node.Data) {
+				return fail(1, fmt.Sprintf("%s contains the escaped TOML key %q", path, node.Data), nothingChanged,
+					"Rewrite the key without escape sequences, then retry")
+			}
+		}
+		for child := node.Child(); child != nil; child = child.Next() {
+			if err := check(child); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	for p.NextExpression() {
+		if err := check(p.Expression()); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func appendPath(prefix []string, segs ...string) []string {

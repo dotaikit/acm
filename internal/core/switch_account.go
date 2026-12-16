@@ -94,6 +94,7 @@ func validateAccountFile(path string, data []byte) error {
 		if _, err := decodeTomlTree(data); err != nil {
 			return fail(1, path+" is not valid TOML", nothingChanged, "Fix the file, then retry")
 		}
+		return validateTomlKeys(path, data)
 	case "auth.json", "oauth_creds.json", "settings.json":
 		if err := requireJSONObject(data); err != nil {
 			return fail(1, path+" must contain one JSON object", nothingChanged, "Fix the file, then retry")
