@@ -440,61 +440,6 @@ func TestDoctorChecksAliasesOnce(t *testing.T) {
 	}
 }
 
-// TestSchemaFetchIsOnlySchemaUpdate: install does not fetch; a failed fetch
-// writes nothing; a command source is announced on stderr first.
-func TestSchemaFetchIsOnlySchemaUpdate(t *testing.T) {
-	home := t.TempDir()
-	fetched := 0
-	options := Options{Home: home,
-		Client: core.ClientRuntime{
-			Probe:    fixtureVersionProbe,
-			LookPath: func(string) (string, error) { return "", errors.New("not found") },
-			Latest:   func(string) (string, error) { return "1.0.0", nil },
-			Fetch: func(id, version, dest string) error {
-				return os.WriteFile(filepath.Join(dest, id), []byte("#!/bin/sh\n"), 0o755)
-			},
-		},
-		Schema: core.SchemaRuntime{
-			Get: func(string) ([]byte, string, error) {
-				fetched++
-				return nil, "", errors.New("network request failed")
-			},
-			Command: func(string) (string, error) { return `{"title":"x"}`, nil },
-		},
-	}
-	var stdout, stderr bytes.Buffer
-	t.Run("managed install does not fetch", func(t *testing.T) {
-		if runtime.GOOS == "windows" {
-			t.Skip("managed client installation requires Unix launch shims")
-		}
-		if code := RunWithOptions([]string{"client", "install", "codex"}, &stdout, &stderr, options); code != 0 || fetched != 0 || strings.Contains(stderr.String(), "schema") {
-			t.Fatalf("install = %d fetched=%d %q", code, fetched, stderr.String())
-		}
-	})
-	stderr.Reset()
-	if code := RunWithOptions([]string{"schema", "update", "codex"}, &stdout, &stderr, options); code != 1 || fetched != 1 ||
-		stderr.String() != "acm: error: the schema download failed: the network request failed. The stored schema and its source were not changed. Check the network connection, then retry 'acm schema update codex'.\n" {
-		t.Fatalf("schema update = %d fetched=%d %q", code, fetched, stderr.String())
-	}
-	if _, err := os.Stat(filepath.Join(home, ".acm", "schema", "codex", "source.json")); !os.IsNotExist(err) {
-		t.Fatalf("a failed fetch wrote source.json: %v", err)
-	}
-	stdout.Reset()
-	stderr.Reset()
-	if code := RunWithOptions([]string{"schema", "source", "claude", "--command", "cat schema.json"}, &stdout, &stderr, options); code != 0 {
-		t.Fatalf("source = %d %q", code, stderr.String())
-	}
-	stdout.Reset()
-	stderr.Reset()
-	if code := RunWithOptions([]string{"schema", "update", "claude"}, &stdout, &stderr, options); code != 0 || stderr.String() != "acm: running schema command\n" {
-		t.Fatalf("command update = %d %q %q", code, stdout.String(), stderr.String())
-	}
-	stderr.Reset()
-	if code := RunWithOptions([]string{"schema", "show", "nope"}, &stdout, &stderr, options); code != 2 || !strings.Contains(stderr.String(), `unknown client "nope"`) {
-		t.Fatalf("show unknown = %d %q", code, stderr.String())
-	}
-}
-
 func TestClientShellPreservesLiteralHome(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("requires a POSIX shell")
@@ -639,7 +584,6 @@ func TestErrorLinesHaveTheShape(t *testing.T) {
 		{"", []string{"config", "use", "codex"}},
 		{"", []string{"client", "run", "codex"}},
 		{"", []string{"client", "migrate"}},
-		{"", []string{"schema", "source", "codex", "--url", "u", "--command", "c"}},
 		{"", []string{"config", "list", "--bogus"}},
 		{"", []string{"switch", "codex", "apply"}},
 	} {

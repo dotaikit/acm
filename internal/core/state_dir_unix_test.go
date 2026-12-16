@@ -28,7 +28,6 @@ func TestManagedDirectoryModesWithGroupWritableUmask(t *testing.T) {
 		func() error { _, err := InstallManagedClient(home, "gemini", "1.2.3", runtime); return err },
 		func() error { return PinManagedClient(home, "gemini", "1.2.3") },
 		func() error { return WriteUpdateChannel(home, "pre") },
-		func() error { return SchemaSetSource(home, "gemini", "url", "https://relay.example/schema") },
 		func() error {
 			_, err := SwitchCreate(home, "gemini", "work", "", "", "fixture", "fixture-key")
 			return err
@@ -54,9 +53,9 @@ func TestManagedDirectoryModesWithGroupWritableUmask(t *testing.T) {
 	}
 
 	// Legacy directories may be group or other writable. Exercise an install,
-	// saved-config edit, switch, backup, schema write and channel write again.
+	// saved-config edit, switch, backup and channel write again.
 	legacy := []string{".", "bin", "libexec", "clients", "clients/gemini", "clients/gemini/1.2.3", "clients/gemini/1.2.3/bin",
-		"configs", "configs/gemini", "configs/gemini/work", "applied", "applied/gemini", "backups", "backups/switch", "backups/switch/gemini", "schema", "schema/gemini"}
+		"configs", "configs/gemini", "configs/gemini/work", "applied", "applied/gemini", "backups", "backups/switch", "backups/switch/gemini"}
 	for i, path := range legacy {
 		mode := os.FileMode(0o775)
 		if i%2 != 0 {
@@ -78,9 +77,6 @@ func TestManagedDirectoryModesWithGroupWritableUmask(t *testing.T) {
 	}
 	mustWrite(t, filepath.Join(home, ".gemini", ".env"), "GEMINI_API_KEY=edited\n")
 	if _, err := RestoreSwitch(home, "gemini", ""); err != nil {
-		t.Fatal(err)
-	}
-	if err := SchemaSetSource(home, "gemini", "url", "https://relay.example/schema"); err != nil {
 		t.Fatal(err)
 	}
 	if err := WriteUpdateChannel(home, "stable"); err != nil {

@@ -5,22 +5,6 @@ import (
 	"testing"
 )
 
-func TestLoopbackSchemaPathRejectsOpaqueSegments(t *testing.T) {
-	for _, path := range []string{"/v1/opaque7/models", "/opaque7/schema.json", "/v1;opaque7/schema.json", "/v1%2Fopaque7/schema.json", "/api/v1/opaque.fixture"} {
-		if err := ValidateSchemaSourceURL("http://127.0.0.1" + path); err == nil {
-			t.Errorf("accepted credential-shaped path %q", path)
-		}
-	}
-	if err := ValidateSchemaSourceURL("http://localhost./schema.json"); err == nil {
-		t.Fatal("accepted a dotted localhost host")
-	}
-	for _, path := range []string{"/", "/schema.json", "/api/v1/schema.json"} {
-		if err := ValidateSchemaSourceURL("http://127.0.0.1" + path); err != nil {
-			t.Errorf("refused plain schema path %q: %v", path, err)
-		}
-	}
-}
-
 func TestRedactURLKeepsPublicPath(t *testing.T) {
 	for _, fixture := range []struct{ input, want string }{
 		{"https://relay.example:8443/api/v1", "https://relay.example:8443/api/v1"},

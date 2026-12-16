@@ -137,8 +137,6 @@ func TestJSONShapesArePinned(t *testing.T) {
 		{[]string{"config", "diff", "codex", "--json"}, append(append([]string{"clients"}, prefixed("clients[].", "client", "config", "busy", "config_changes", "base_changes", "warnings")...), prefixed("clients[].config_changes[].", change...)...)},
 		{[]string{"config", "backups", "--json"}, append([]string{"backups"}, prefixed("backups[].", "client", "time", "reason", "path")...)},
 		{[]string{"config", "field", "list", "codex", "--json"}, append([]string{"client", "fields"}, prefixed("fields[].", "file", "key", "scope", "custom")...)},
-		{[]string{"schema", "list", "--json"}, append([]string{"schemas"}, prefixed("schemas[].", "client", "kind", "location", "version", "fetched_at", "error")...)},
-		{[]string{"schema", "show", "codex", "--json"}, []string{"client", "kind", "location", "version", "fetched_at", "error"}},
 	}
 	for _, c := range cases {
 		t.Run(strings.Join(c.args, " "), func(t *testing.T) {

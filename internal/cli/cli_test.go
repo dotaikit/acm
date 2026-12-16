@@ -312,7 +312,7 @@ func TestRemovedCommandsMatchUnknownErrors(t *testing.T) {
 		t.Fatalf("unknown = %d %q %q", baseCode, baseOut, baseErr)
 	}
 
-	for _, command := range []string{"new", "use", "import", "diff", "current", "rm", "backup", "restore", "alias", "local", "info", "env", "run", "shell", "shim", "__shim", "remove", "delete", "trash"} {
+	for _, command := range []string{"new", "use", "import", "diff", "current", "rm", "backup", "restore", "alias", "local", "info", "env", "run", "shell", "shim", "__shim", "remove", "delete", "trash", "schema"} {
 		code, stdout, stderr := runCLI(t, command, "codex")
 		want := strings.ReplaceAll(baseErr, "\"nope\"", "\""+command+"\"")
 		if code != baseCode || stdout != "" || stderr != want {

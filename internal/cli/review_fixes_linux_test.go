@@ -3,110 +3,15 @@ package cli
 import (
 	"bytes"
 	"errors"
-	"io"
-	"net/http"
-	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
-	"sync/atomic"
 	"syscall"
 	"testing"
 
 	"acm/internal/core"
 )
-
-func TestSchemaPrivateInputAndRedirects(t *testing.T) {
-	const marker = "fixture-credential"
-	var plainRequests atomic.Int32
-	plain := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
-		plainRequests.Add(1)
-		t.Error("credential-bearing HTTP request reached the listener")
-	}))
-	defer plain.Close()
-	received := make(chan string, 3)
-	tls := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
-		switch request.URL.Path {
-		case "/redirect":
-			http.Redirect(w, request, "/schema", http.StatusFound)
-		case "/downgrade":
-			http.Redirect(w, request, plain.URL, http.StatusFound)
-		case "/schema":
-			received <- request.Header.Get("Referer")
-			io.WriteString(w, `{"version":"1.0.0"}`)
-		}
-	}))
-	defer tls.Close()
-
-	client := tls.Client()
-	client.CheckRedirect = schemaRedirect
-	for _, suffix := range []string{"?token=" + marker, "#" + marker, "userinfo"} {
-		home := t.TempDir()
-		location := plain.URL + "/" + suffix
-		if suffix == "userinfo" {
-			location = strings.Replace(plain.URL, "://", "://"+marker+"@", 1)
-		}
-		var stdout, stderr bytes.Buffer
-		if code := RunWithOptions([]string{"schema", "source", "codex", "--url-stdin"}, &stdout, &stderr,
-			Options{Home: home, Stdin: strings.NewReader(location)}); code != 1 || !strings.Contains(stderr.String(), "require HTTPS") {
-			t.Fatalf("plaintext source = %d %q", code, &stderr)
-		}
-		// Old source records are also refused before a request.
-		path := filepath.Join(home, ".acm", "schema", "codex", "source.json")
-		mustWriteFile(t, path, `{"kind":"url","location":"`+location+`"}`, 0o600)
-		stderr.Reset()
-		if code := RunWithOptions([]string{"schema", "update", "codex"}, &stdout, &stderr,
-			Options{Home: home}); code != 1 || !strings.Contains(stderr.String(), "require HTTPS") || strings.Contains(stderr.String(), marker) {
-			t.Fatalf("plaintext update = %d %q", code, &stderr)
-		}
-	}
-	for _, source := range []string{"--url-file", "--url-stdin"} {
-		t.Run(source, func(t *testing.T) {
-			home := t.TempDir()
-			url := tls.URL + "/redirect?token=" + marker + "&key=" + marker
-			args := []string{"schema", "source", "codex", source}
-			if source == "--url-file" {
-				path := filepath.Join(home, "source-url")
-				mustWriteFile(t, path, url+"\n", 0o600)
-				args = append(args, path)
-			}
-			options := Options{Home: home, Stdin: strings.NewReader(url + "\n"), schemaClient: client}
-			for _, args := range [][]string{args, {"schema", "update", "codex"}, {"schema", "show", "codex"}, {"schema", "show", "codex", "--json"}} {
-				var stdout, stderr bytes.Buffer
-				if code := RunWithOptions(args, &stdout, &stderr, options); code != 0 || strings.Contains(stdout.String()+stderr.String(), marker) {
-					t.Fatalf("schema command exited %d with %q %q", code, &stdout, &stderr)
-				}
-			}
-			select {
-			case referer := <-received:
-				if referer != "" {
-					t.Fatalf("redirect sent a Referer: %q", referer)
-				}
-			default:
-				t.Fatal("redirect did not reach its destination")
-			}
-			if err := core.SchemaSetSource(home, "codex", "url", tls.URL+"/downgrade?token="+marker); err != nil {
-				t.Fatal(err)
-			}
-			dir := filepath.Join(home, ".acm", "schema", "codex")
-			cached := mustReadCLI(t, filepath.Join(dir, "1.0.0.json"))
-			saved := mustReadCLI(t, filepath.Join(dir, "source.json"))
-			var stdout, stderr bytes.Buffer
-			if code := RunWithOptions([]string{"schema", "update", "codex"}, &stdout, &stderr, options); code != 1 ||
-				!strings.Contains(stderr.String(), "HTTPS to HTTP") || strings.Contains(stderr.String(), marker) {
-				t.Fatalf("downgrade = %d %q", code, &stderr)
-			}
-			if !bytes.Equal(cached, mustReadCLI(t, filepath.Join(dir, "1.0.0.json"))) ||
-				!bytes.Equal(saved, mustReadCLI(t, filepath.Join(dir, "source.json"))) {
-				t.Fatal("downgrade changed the cache")
-			}
-		})
-	}
-	if got := plainRequests.Load(); got != 0 {
-		t.Fatalf("plaintext listener received %d requests", got)
-	}
-}
 
 func TestConfigOutputRedactsURLsInDescriptionsAndArrays(t *testing.T) {
 	home := t.TempDir()
@@ -151,11 +56,8 @@ func TestConfigOutputRedactsURLsInDescriptionsAndArrays(t *testing.T) {
 	}
 	const label = "https://fixture-secret-label@label.example/#fixture-secret-label-fragment"
 	mustWriteFile(t, filepath.Join(home, ".claude", "settings.json"), `{"model":"fixture","env":{"FIXTURE":[{"`+label+`":["`+url+`"]}]},"`+label+`":"new"}`, 0o600)
-	source := filepath.Join(home, ".acm", "schema", "grok", "source.json")
-	mustWriteFile(t, source, `{"kind":"url","location":"https://fixture-secret-user@relay.example`+path+`#fixture-secret-fragment","error":"fixture request failed: `+url+`"}`, 0o600)
 	for _, args := range [][]string{
 		{"config", "diff", "claude"}, {"config", "diff", "claude", "--json"},
-		{"schema", "show", "grok"}, {"schema", "show", "grok", "--json"},
 	} {
 		stdout.Reset()
 		stderr.Reset()
@@ -163,15 +65,9 @@ func TestConfigOutputRedactsURLsInDescriptionsAndArrays(t *testing.T) {
 			strings.Contains(stdout.String()+stderr.String(), marker) || !strings.Contains(stdout.String(), "relay.example") {
 			t.Fatalf("%v = %d %q %q", args, code, &stdout, &stderr)
 		}
-		if args[0] == "config" && !strings.Contains(stdout.String(), "label.example") {
+		if !strings.Contains(stdout.String(), "label.example") {
 			t.Fatalf("%v lost the redacted label", args)
 		}
-	}
-	options.Schema.Get = func(string) ([]byte, string, error) { return nil, "", errors.New("fixture request failed: " + url) }
-	stderr.Reset()
-	if code := RunWithOptions([]string{"schema", "update", "grok"}, &stdout, &stderr, options); code != 1 ||
-		strings.Contains(stderr.String(), marker) || !strings.Contains(stderr.String(), "third.example") {
-		t.Fatalf("schema diagnostics = %d %q", code, &stderr)
 	}
 }
 

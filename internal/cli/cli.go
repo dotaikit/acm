@@ -35,8 +35,6 @@ type Options struct {
 	ShellAliases   func(names []string) (map[string]string, error)
 	Client         core.ClientRuntime
 	clientContext  context.Context
-	Schema         core.SchemaRuntime
-	schemaClient   *http.Client
 	completionRead func() // Test hook for simulating slow local storage.
 }
 

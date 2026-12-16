@@ -5,14 +5,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"net"
-	"net/http"
-	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
-	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -208,9 +204,7 @@ func TestCredentialPathAndQueryMarkersAreRedacted(t *testing.T) {
 	}
 	mustWriteFile(t, filepath.Join(home, ".claude", "settings.json"),
 		strings.ReplaceAll(settings, "opaque7", "opaque8"), 0o600)
-	source := fmt.Sprintf(`{"kind":"url","location":%q,"error":%q}`, endpoint, "request failed for "+endpoint)
-	mustWriteFile(t, filepath.Join(home, ".acm", "schema", "claude", "source.json"), source, 0o600)
-	for _, args := range [][]string{{"config", "show", "claude", "work"}, {"config", "diff", "claude"}, {"schema", "show", "claude"}, {"config", "list", "claude"}} {
+	for _, args := range [][]string{{"config", "show", "claude", "work"}, {"config", "diff", "claude"}, {"config", "list", "claude"}} {
 		for _, format := range [][]string{nil, {"--json"}} {
 			code, stdout, stderr := run3(t, home, false, "", append(args, format...)...)
 			if code != 0 || !strings.Contains(stdout, "https://relay.example/v1/[redacted]/models;[redacted]?[redacted]") {
@@ -222,42 +216,5 @@ func TestCredentialPathAndQueryMarkersAreRedacted(t *testing.T) {
 				}
 			}
 		}
-	}
-	var stdout, stderr bytes.Buffer
-	options := Options{Home: home, Schema: core.SchemaRuntime{Get: func(string) ([]byte, string, error) {
-		return nil, "", fmt.Errorf("failed fetching %s", endpoint)
-	}}}
-	if code := RunWithOptions([]string{"schema", "update", "claude"}, &stdout, &stderr, options); code != 1 ||
-		!strings.Contains(stderr.String(), "failed fetching https://relay.example/v1/[redacted]") {
-		t.Fatalf("schema error = %d, %s", code, &stderr)
-	}
-	for _, marker := range []string{"opaque7", "m2", "m3", "m4"} {
-		if strings.Contains(stderr.String(), marker) {
-			t.Fatal("schema error disclosed a marker")
-		}
-	}
-}
-
-func TestRemoteHTTPSchemaSourceReachesNoListener(t *testing.T) {
-	listener, err := net.Listen("tcp4", "0.0.0.0:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	var requests atomic.Int32
-	server := httptest.NewUnstartedServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
-		requests.Add(1)
-	}))
-	server.Listener.Close()
-	server.Listener = listener
-	server.Start()
-	defer server.Close()
-	home := t.TempDir()
-	mustWriteFile(t, filepath.Join(home, ".acm", "schema", "claude", "source.json"),
-		fmt.Sprintf(`{"kind":"url","location":%q}`, server.URL+"/token/short-fixture"), 0o600)
-	var stdout, stderr bytes.Buffer
-	options := Options{Home: home, schemaClient: server.Client()}
-	if code := RunWithOptions([]string{"schema", "update", "claude"}, &stdout, &stderr, options); code != 1 ||
-		!strings.Contains(stderr.String(), "require HTTPS") || requests.Load() != 0 {
-		t.Fatalf("plain HTTP update = %d, requests %d, %s", code, requests.Load(), &stderr)
 	}
 }

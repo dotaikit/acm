@@ -7,7 +7,6 @@ import (
 	"io"
 	"regexp"
 	"strings"
-	"time"
 	"unicode"
 
 	"acm/internal/core"
@@ -279,32 +278,4 @@ type fieldJSON struct {
 	Key    string `json:"key"`
 	Scope  string `json:"scope"`
 	Custom bool   `json:"custom"`
-}
-
-type schemaListJSON struct {
-	Schemas []schemaJSON `json:"schemas"`
-}
-
-type schemaJSON struct {
-	Client    string `json:"client"`
-	Kind      string `json:"kind"`
-	Location  string `json:"location"`
-	Version   string `json:"version"`
-	FetchedAt string `json:"fetched_at"`
-	Error     string `json:"error"`
-}
-
-func schemaToJSON(schema core.ClientSchema) schemaJSON {
-	fetched := ""
-	if !schema.Source.FetchedAt.IsZero() {
-		fetched = schema.Source.FetchedAt.UTC().Format(time.RFC3339)
-	}
-	return schemaJSON{
-		Client:    schema.Client,
-		Kind:      schema.Source.Kind,
-		Location:  schema.Source.Location,
-		Version:   schema.Source.Version,
-		FetchedAt: fetched,
-		Error:     schema.Source.Error,
-	}
 }

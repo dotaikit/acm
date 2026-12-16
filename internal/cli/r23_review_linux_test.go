@@ -10,13 +10,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net/http"
-	"net/http/httptest"
-	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
-	"sync/atomic"
 	"testing"
 
 	"acm/internal/cliout"
@@ -36,39 +32,6 @@ func (r *firstRead) Read(p []byte) (int, error) {
 	return r.reader.Read(p)
 }
 
-func TestR23LoopbackSchemaDialsDirectly(t *testing.T) {
-	var proxies, fixtures atomic.Int32
-	proxy := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { proxies.Add(1) }))
-	defer proxy.Close()
-	fixture := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		fixtures.Add(1)
-		fmt.Fprint(w, `{"version":"v2"}`)
-	}))
-	defer fixture.Close()
-	proxyURL, err := url.Parse(proxy.URL)
-	if err != nil {
-		t.Fatal(err)
-	}
-	options := Options{Home: t.TempDir(), schemaClient: &http.Client{Transport: &http.Transport{Proxy: http.ProxyURL(proxyURL)}}}
-	for _, location := range []string{fixture.URL + "/api/v1/opaque.fixture", strings.Replace(fixture.URL, "127.0.0.1", "localhost.", 1) + "/schema.json"} {
-		source := filepath.Join(options.Home, ".acm", "schema", "claude", "source.json")
-		mustWriteFile(t, source, fmt.Sprintf(`{"kind":"url","location":%q}`, location), 0o600)
-		var stderr bytes.Buffer
-		code := RunWithOptions([]string{"schema", "update", "claude"}, io.Discard, &stderr, options)
-		if code != 1 || !strings.Contains(stderr.String(), "require HTTPS") {
-			t.Fatalf("invalid source exit %d, %q", code, &stderr)
-		}
-	}
-	if err := core.SchemaSetSource(options.Home, "claude", "url", strings.Replace(fixture.URL, "127.0.0.1", "localhost", 1)+"/schema.json"); err != nil {
-		t.Fatal(err)
-	}
-	var stderr bytes.Buffer
-	code := RunWithOptions([]string{"schema", "update", "claude"}, io.Discard, &stderr, options)
-	if code != 0 || proxies.Load() != 0 || fixtures.Load() != 1 {
-		t.Fatalf("schema exit %d, proxy requests %d, fixture requests %d, %q", code, proxies.Load(), fixtures.Load(), &stderr)
-	}
-}
-
 func TestR23CredentialSlotRedactionAcrossOutput(t *testing.T) {
 	home := t.TempDir()
 	markInstalled(t, home, "claude")
@@ -80,11 +43,8 @@ func TestR23CredentialSlotRedactionAcrossOutput(t *testing.T) {
 	}
 	mustWriteFile(t, filepath.Join(home, ".claude", "settings.json"),
 		`{"env":{"ANTHROPIC_BASE_URL":"https://relay.example/v2/key/chat/responses"}}`, 0o600)
-	if err := core.SchemaSetSource(home, "claude", "url", endpoint); err != nil {
-		t.Fatal(err)
-	}
 	for _, command := range [][]string{
-		{"config", "show", "claude", "work"}, {"config", "diff", "claude"}, {"config", "list", "claude"}, {"schema", "show", "claude"},
+		{"config", "show", "claude", "work"}, {"config", "diff", "claude"}, {"config", "list", "claude"},
 	} {
 		for _, flag := range []string{"", "-j"} {
 			args := append([]string{}, command...)

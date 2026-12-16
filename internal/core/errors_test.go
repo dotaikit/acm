@@ -27,11 +27,6 @@ func TestCoreErrorsCarryNoUsageText(t *testing.T) {
 		"remove":    func() error { _, err := SwitchRemove(home, "nope", "work"); return err },
 		"field add": func() error { _, err := AddSwitchField(home, "nope", "a.json", "k"); return err },
 		"field rm":  func() error { return RemoveSwitchField(home, "nope", "a.json", "k") },
-		"schema":    func() error { return SchemaSetSource(home, "nope", "url", "https://example.test") },
-		"schema imp": func() error {
-			_, err := SchemaImport(home, "nope", "", []byte("{}"))
-			return err
-		},
 	}
 	for name, call := range calls {
 		err := call()

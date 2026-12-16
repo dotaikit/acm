@@ -68,7 +68,6 @@ func TestCommandTableMeetsGrammar(t *testing.T) {
 	walk(commands())
 
 	for _, args := range [][]string{
-		{"schema", "list", "extra"},
 		{"help", "extra"},
 		{"version", "extra"},
 	} {
@@ -77,11 +76,7 @@ func TestCommandTableMeetsGrammar(t *testing.T) {
 			t.Fatalf("%v = %d %q %q", args, code, stdout, stderr)
 		}
 	}
-	code, _, stderr := runAt(t, "schema", "source", "codex", "--url", "https://example.test/schema.json", "--command", "true")
-	if code != 2 || !strings.Contains(stderr, "--url") || !strings.Contains(stderr, "--command") {
-		t.Fatalf("source conflict = %d %q", code, stderr)
-	}
-	code, _, stderr = runAt(t, "config", "create", "codex", "demo", "--model=demo")
+	code, _, stderr := runAt(t, "config", "create", "codex", "demo", "--model=demo")
 	if strings.Contains(stderr, "unknown flag") {
 		t.Fatalf("--model=demo: %q", stderr)
 	}
@@ -154,7 +149,6 @@ func TestExclusiveFlagUsage(t *testing.T) {
 	for _, tc := range []struct{ command, want string }{
 		{"config create", "acm config create <client> [name] [--description <text>] " + endpoint + " [--model <name>] [--api-key-stdin]"},
 		{"config edit", "acm config edit <client> <name> [--description <text>] " + endpoint + " [--model <name>] [--api-key-stdin] [--keep-live | --take-config]"},
-		{"schema source", "acm schema source <client> --url <url> | --url-file <path> | --url-stdin | --command <command>"},
 	} {
 		code, stdout, stderr := runAt(t, strings.Fields(tc.command+" --help")...)
 		if code != 0 || stderr != "" || !strings.Contains(stdout, "\n  "+tc.want+"\n") {
@@ -169,8 +163,6 @@ func TestExclusiveFlagDiagnostics(t *testing.T) {
 		{"config use codex work --take-config --keep-live --discard --save", "conflicting flags --save and --discard"},
 		{"config edit codex work --take-config --keep-live --endpoint-file=path --endpoint-stdin", "conflicting flags --endpoint-stdin and --endpoint-file"},
 		{"config create codex work --endpoint-file=path --endpoint-stdin --endpoint=value", "conflicting flags --endpoint and --endpoint-stdin and --endpoint-file"},
-		{"schema source codex --url-stdin --url-file=path --command=value --url=value", "conflicting flags --url and --command and --url-file and --url-stdin"},
-		{"schema source codex", "missing --url <url> | --command <command> | --url-file <path> | --url-stdin"},
 	} {
 		if _, err := parseCommand(strings.Fields(tc.args)); err == nil || err.Error() != tc.want {
 			t.Errorf("%s: got %v, want %q", tc.args, err, tc.want)
@@ -189,7 +181,6 @@ func TestArgumentErrorsNameTheArgument(t *testing.T) {
 		{[]string{"config", "rename", "codex", "work", "a..b"}, `invalid config name "a..b"`},
 		{[]string{"config", "edit", "codex", "work"}, "nothing to change"},
 		{[]string{"config", "remove", "nope", "work"}, `unknown client "nope"`},
-		{[]string{"schema", "source", "codex", "--url="}, "flag --url needs a value"},
 		{[]string{"upgrade", "channel", "beta"}, `invalid channel "beta"`},
 	} {
 		code, stdout, stderr := runAt(t, c.args...)

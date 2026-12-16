@@ -26,8 +26,7 @@ type flagSpec struct {
 // A group allows one flag. Names follow usage order, while diagnostics
 // follow the command's flag declaration order.
 type flagGroup struct {
-	names    []string
-	required bool
+	names []string
 }
 
 const helpDescription = "Show this help."
@@ -180,10 +179,6 @@ func (n *cmdNode) usageLine() string {
 				choices = append(choices, n.flagSpec(name).usage())
 			}
 			text = strings.Join(choices, " | ")
-			if group.required {
-				parts = append(parts, text)
-				continue
-			}
 		}
 		parts = append(parts, "["+text+"]")
 	}
@@ -318,29 +313,6 @@ func buildCommands() *cmdNode {
 							{name: "remove", summary: "Stop tracking a field.", positionals: []posSpec{clientPos, {name: "file", required: true}, {name: "key", required: true}}, run: runFieldRemove, example: "acm config field remove claude settings.json env.HTTPS_PROXY"},
 						},
 					},
-				},
-			},
-			{
-				name: "schema", summary: "Fetch and store client config schemas.",
-				clients: true,
-				children: []*cmdNode{
-					{name: "list", summary: "List stored schemas.", flags: []flagSpec{jsonFlag}, run: runSchemaList, example: "acm schema list"},
-					{name: "show", summary: "Show one client's schema.", positionals: []posSpec{clientPos}, flags: []flagSpec{jsonFlag}, run: runSchemaShow, example: "acm schema show codex"},
-					{name: "update", summary: "Fetch schemas.", positionals: []posSpec{optionalClient}, run: runSchemaUpdate, example: "acm schema update codex"},
-					{
-						name: "source", summary: "Set where a schema is fetched from.",
-						positionals: []posSpec{clientPos},
-						flags: []flagSpec{
-							{name: "url", value: "url", help: "Fetch from this URL. For credentials, use HTTPS with --url-file or --url-stdin."},
-							{name: "command", value: "command", help: "Run this command; its output is the schema."},
-							{name: "url-file", value: "path", help: "Read a URL containing credentials from a file."},
-							{name: "url-stdin", help: "Read a URL containing credentials from standard input."},
-						},
-						groups:  []flagGroup{{names: []string{"url", "url-file", "url-stdin", "command"}, required: true}},
-						run:     runSchemaSource,
-						example: "acm schema source codex --url https://example.test/schema.json",
-					},
-					{name: "import", summary: "Import a schema from a file.", usage: "acm schema import <client> --file <path> [--version <version>]", positionals: []posSpec{clientPos}, flags: []flagSpec{{name: "file", value: "path", help: "Read the schema from this file (required)."}, {name: "version", value: "version", help: "Record this schema version."}}, run: runSchemaImport, example: "acm schema import codex --file schema.json"},
 				},
 			},
 			{name: "__prompt", summary: "Print a client update notice.", hidden: true, positionals: []posSpec{clientPos}, run: runClientPrompt, example: "acm __prompt codex"},
@@ -532,7 +504,7 @@ func validateParsed(call *parsed) error {
 		return &parseError{node: node, what: fmt.Sprintf("unknown command %q", call.positionals[0])}
 	}
 	for _, group := range node.groups {
-		var set, choices []string
+		var set []string
 		for _, flag := range node.allFlags() {
 			if !slices.Contains(group.names, flag.name) {
 				continue
@@ -540,15 +512,9 @@ func validateParsed(call *parsed) error {
 			if _, ok := call.flags[flag.name]; ok {
 				set = append(set, "--"+flag.name)
 			}
-			if group.required {
-				choices = append(choices, flag.usage())
-			}
 		}
 		if len(set) > 1 {
 			return &parseError{node: node, what: "conflicting flags " + strings.Join(set, " and ")}
-		}
-		if group.required && len(set) == 0 {
-			return &parseError{node: node, what: "missing " + strings.Join(choices, " | ")}
 		}
 	}
 	if from, present := call.flag("from"); present && from == "" {
@@ -580,11 +546,6 @@ func validateParsed(call *parsed) error {
 	}
 	if !repeat && len(call.positionals) > limit {
 		return &parseError{node: node, what: fmt.Sprintf("unexpected argument %q", call.positionals[limit])}
-	}
-	if spec := node.flagSpec("file"); spec != nil && spec.value != "" && node.name == "import" {
-		if _, ok := call.flags["file"]; !ok {
-			return &parseError{node: node, what: "missing --file <path>"}
-		}
 	}
 	return nil
 }

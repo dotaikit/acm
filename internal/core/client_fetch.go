@@ -15,8 +15,7 @@ import (
 	"time"
 )
 
-// MetadataTimeout bounds each HTTP request for version metadata and
-// schemas.
+// MetadataTimeout bounds each request for version metadata.
 const MetadataTimeout = 15 * time.Second
 const npmInstallTimeout = 5 * time.Minute
 

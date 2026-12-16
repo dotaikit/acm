@@ -166,25 +166,6 @@ func TestGeminiRestoresOldIndexedPosition(t *testing.T) {
 	}
 }
 
-func TestSchemaVersionStaysInCache(t *testing.T) {
-	home := t.TempDir()
-	for _, version := range []string{"/nested", "..", "a/../../outside", `a`, "\x00", "C:drive", "NUL", "com1.release", "LPT9", "SOURCE"} {
-		t.Run(fmt.Sprintf("%q", version), func(t *testing.T) {
-			body, err := json.Marshal(map[string]string{"version": version})
-			if err != nil {
-				t.Fatal(err)
-			}
-			_, err = SchemaUpdate(home, "codex", SchemaRuntime{Get: func(string) ([]byte, string, error) { return body, "", nil }})
-			if err == nil || !strings.Contains(err.Error(), "safe cache filename") {
-				t.Fatalf("schema update = %v", err)
-			}
-		})
-	}
-	if _, err := os.Stat(filepath.Join(home, ".acm")); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("rejected schema touched cache: %v", err)
-	}
-}
-
 func TestRecordRecoveryProcess(t *testing.T) {
 	if fixtureHome := os.Getenv("ACM_TEST_RECORD_HOME"); fixtureHome != "" {
 		spec, _ := switchSpec(os.Getenv("ACM_TEST_RECORD_CLIENT"))

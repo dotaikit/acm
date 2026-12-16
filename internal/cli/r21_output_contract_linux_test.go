@@ -83,12 +83,6 @@ func TestEveryCommandOutputContract(t *testing.T) {
 		"config field list":       {args: "codex", shape: "table", stdout: "config.toml"},
 		"config field add":        {args: "codex config.toml timeout", shape: "outcome", stdout: "Updated codex field", stderr: "not present yet"},
 		"config field remove":     {args: "codex config.toml timeout", shape: "outcome", stdout: "Updated codex field"},
-		"schema":                  {shape: "special", stdout: "schema"},
-		"schema list":             {shape: "table", stdout: "https://relay.example/v1/[redacted]/models"},
-		"schema show":             {args: "claude", shape: "record", stdout: "https://relay.example/v1/[redacted]/models"},
-		"schema update":           {args: "claude", shape: "outcome", stdout: "Updated the claude schema"},
-		"schema source":           {args: "claude --url https://relay.example/v1/opaque7/models", shape: "outcome", stdout: "Set claude schema source to url."},
-		"schema import":           {args: "claude --file SCHEMA", shape: "outcome", stdout: "Imported claude v1."},
 		"__prompt":                {args: "gemini", shape: "silent"},
 		"__npm-guard":             {shape: "silent", code: 10},
 		"__refresh-notice":        {args: "gemini", shape: "silent"},
@@ -116,9 +110,6 @@ func TestEveryCommandOutputContract(t *testing.T) {
 					home, options := outputContractHome(t, path, test.input, &stdout)
 					args := append(strings.Fields(path), strings.Fields(test.args)...)
 					for i, arg := range args {
-						if arg == "SCHEMA" {
-							args[i] = filepath.Join(home, "schema.json")
-						}
 						if arg == "EXPORT" {
 							args[i] = filepath.Join(home, "export")
 						}
@@ -252,10 +243,6 @@ func outputContractHome(t *testing.T, path, input string, stdout io.Writer) (str
 		}
 	}
 	mustWriteFile(t, filepath.Join(home, ".acm", "backups", "configs", "codex", "old", "20260101T000000Z-removed", "config.toml"), "model = \"fixture\"\n", 0o600)
-	mustWriteFile(t, filepath.Join(home, "schema.json"), `{"version":"v1"}`, 0o600)
-	if err := core.SchemaSetSource(home, "claude", "url", endpoint); err != nil {
-		t.Fatal(err)
-	}
 	return home, Options{
 		Home: home, Env: []string{}, IsTerminal: func() bool { return false }, Stdin: strings.NewReader(input),
 		ShellAliases: func([]string) (map[string]string, error) { return nil, nil },
@@ -274,7 +261,6 @@ func outputContractHome(t *testing.T, path, input string, stdout io.Writer) (str
 				t.Error("the output contract must not download or replace acm")
 				return core.UpgradeResult{}, fmt.Errorf("unexpected install")
 			}},
-		Schema: core.SchemaRuntime{Get: func(string) ([]byte, string, error) { return []byte(`{"version":"v1"}`), "", nil }},
 	}
 }
 

@@ -22,7 +22,6 @@ Stderr notices use `acm: note:` for backups and other completed actions, `acm: h
 | `config diff` | `clients`, with `client`, `config`, `busy`, `config_changes`, `base_changes`, and `warnings`; `error` on failure |
 | `config backups` | `backups`, with `client`, `time`, `reason`, and `path` |
 | `config field list` | `client` and `fields`, with `file`, `key`, `scope`, and `custom` |
-| `schema list`, `schema show` | Schema records have `client`, `kind`, `location`, `version`, `fetched_at`, and `error`. The list wraps them in `schemas`. |
 
 Upgrade checks report `up-to-date`, `installed version is newer`, `update available`, or `native reinstall available`. When the installed version is newer, `help` points to the pinned installer for the selected version. Homebrew and Scoop always use `stable` as the effective `channel`. Their `requested_channel` is the saved or one-shot selection and `release_policy` explains where previews are available. A package-manager check exits 0 with status `no formal release` and an empty `latest` when there is no signed formal release.
 
@@ -67,7 +66,6 @@ Unless specified below, 0 means success, including a cancelled prompt or a no-op
 | `config use`, `config show`, `config create`, `config import`, `config export`, `config edit`, `config rename`, `config remove`, `config save`, `config discard` | Follow the general rule. Choosing to keep conflicting live values during `config edit` returns 1. |
 | `config diff` | 0 after reading the diff, even when there are unsaved changes. A named client that is busy or lacks a current config exits 1. The all-client command skips clients without a current config and reports held locks. |
 | `config backups`, `config field list`, `config field add`, `config field remove` | Follow the general rule. |
-| `schema list`, `schema show`, `schema update`, `schema source`, `schema import` | Follow the general rule. |
 | `__complete` | 0 after writing candidates and the completion directive. |
 | `__prompt`, `client prompt`, `__refresh-notice`, `client __refresh-notice`, `__refresh-shims`, `__audit-client-packages`, `__prepare-rollback` | Internal helpers follow the general rule. |
 | `__npm-guard`, `client npm-upgrade` | 1 when a managed npm upgrade is blocked and 10 when npm may proceed. The wrapper exits 1 without running npm on a block. On 10 it runs npm and passes through npm's exit status. |

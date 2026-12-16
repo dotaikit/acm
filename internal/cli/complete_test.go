@@ -51,7 +51,6 @@ func TestCompletionExclusiveFlags(t *testing.T) {
 		{"config edit codex work", "--endpoint=value --endpoint-stdin --endpoint-file=path"},
 		{"config edit codex work", "--keep-live --take-config"},
 		{"config use codex work", "--save --discard"},
-		{"schema source codex", "--url=value --command=value --url-file=path --url-stdin"},
 	} {
 		words := strings.Fields(group.command)
 		for _, used := range strings.Fields(group.flags) {
@@ -135,8 +134,6 @@ func TestCompletionCandidates(t *testing.T) {
 		{"discard conflict", []string{"config", "use", "codex", "--discard", "--save"}, nil, false},
 		{"keep conflict", []string{"config", "use", "codex", "--keep-live", "--take-config"}, nil, false},
 		{"take conflict", []string{"config", "edit", "codex", "work", "--take-config", "--keep-live"}, nil, false},
-		{"source conflict", []string{"schema", "source", "codex", "--url=example.test", "--command"}, nil, false},
-		{"command conflict", []string{"schema", "source", "codex", "--command", "example", "--url"}, nil, false},
 		{"passthrough", []string{"client", "run", "codex", "--", "-"}, nil, false},
 		{"client", []string{"client", "run", ""}, []string{"codex", "claude", "gemini", "grok"}, false},
 		{"optional client", []string{"config", "status", "g"}, []string{"gemini", "grok"}, false},
@@ -153,8 +150,8 @@ func TestCompletionCandidates(t *testing.T) {
 		{"field add", []string{"config", "field", "add", "claude", ""}, []string{"settings.json"}, false},
 		{"tracked files", []string{"config", "field", "remove", "claude", ""}, []string{"settings.json"}, false},
 		{"tracked keys", []string{"config", "field", "remove", "claude", "settings.json", ""}, []string{"env.work", "env.réseau"}, false},
-		{"schema path", []string{"schema", "import", "codex", "--file", ""}, nil, true},
-		{"inline schema path", []string{"schema", "import", "codex", "--file=sa"}, nil, true},
+		{"endpoint path", []string{"config", "create", "codex", "work", "--endpoint-file", ""}, nil, true},
+		{"inline endpoint path", []string{"config", "create", "codex", "work", "--endpoint-file=sa"}, nil, true},
 		{"config path", []string{"config", "import", "codex", "work", "--from", ""}, nil, true},
 		{"text value", []string{"config", "edit", "codex", "work", "--description", ""}, nil, false},
 		{"hidden path", []string{"help", "client", "prompt", ""}, nil, false},

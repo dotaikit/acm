@@ -25,7 +25,7 @@ func TestCompletionShellScripts(t *testing.T) {
 	if out, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("build completion fixture: %v\n%s", err, out)
 	}
-	mustWriteFile(t, filepath.Join(home, "schema sample.json"), "{}", 0o600)
+	mustWriteFile(t, filepath.Join(home, "endpoint sample.json"), "{}", 0o600)
 	for _, shell := range completionShells {
 		t.Run(shell, func(t *testing.T) {
 			run := func(script string, args ...string) string {
@@ -58,8 +58,8 @@ check "work space" config use codex 'work\ s'
 check "résumé" config show codex 'ré'
 check "relay'\$;&[x]" config use codex "relay\\'"
 check config config save codex --to = con
-check 'schema sample.json' schema import codex --file schema
-check 'schema sample.json' schema import codex --file = schema
+check 'endpoint sample.json' config create codex work --endpoint-file endpoint
+check 'endpoint sample.json' config create codex work --endpoint-file = endpoint
 COMP_WORDS=(acm client run codex -- "")
 COMP_CWORD=5
 _acm_complete
@@ -97,7 +97,7 @@ check "work space" config use codex 'work\ s'
 check "résumé" config show codex 'ré'
 check "relay'\$;&[x]" config use codex "relay\\'"
 check "Print a shell completion script." com
-check NATIVE_FILES schema import codex --file 'schema'
+check NATIVE_FILES config create codex work --endpoint-file 'endpoint'
 `, "zsh", script)
 			case "fish":
 				shell := requireCompletionTool(t, "fish")
@@ -107,10 +107,10 @@ complete -C 'acm config use codex work\ s'
 complete -C 'acm config show codex ré'
 complete -C "acm config use codex relay\\'"
 complete -C 'acm com'
-complete -C 'acm schema import codex --file schema'
-complete -C 'acm schema import codex --file=schema'
+complete -C 'acm config create codex work --endpoint-file endpoint'
+complete -C 'acm config create codex work --endpoint-file=endpoint'
 `, script)
-				for _, want := range []string{"work space", "résumé", "relay'\u0024;&[x]", "completion\tPrint a shell completion script.", "schema sample.json", "--file=schema sample.json"} {
+				for _, want := range []string{"work space", "résumé", "relay'\u0024;&[x]", "completion\tPrint a shell completion script.", "endpoint sample.json", "--endpoint-file=endpoint sample.json"} {
 					if !strings.Contains(out, want) {
 						t.Errorf("fish output %q lacks %q", out, want)
 					}
@@ -119,14 +119,14 @@ complete -C 'acm schema import codex --file=schema'
 				if shell, err := exec.LookPath("pwsh"); err == nil {
 					out := run(shell, "-NoProfile", "-Command", `
 & $env:ACM_FIXTURE_BINARY completion powershell | Out-String | Invoke-Expression
-foreach ($line in @('acm config use codex work', 'acm config show codex ré', 'acm config use codex rel', 'acm com', 'acm schema import codex --file schema')) {
+foreach ($line in @('acm config use codex work', 'acm config show codex ré', 'acm config use codex rel', 'acm com', 'acm config create codex work --endpoint-file endpoint')) {
     (TabExpansion2 $line $line.Length).CompletionMatches | ForEach-Object { $_.CompletionText; $_.ToolTip }
 }
-$line = 'acm client run codex -- schema'
+$line = 'acm client run codex -- endpoint'
 if ((TabExpansion2 $line $line.Length).CompletionMatches | Where-Object { $_.CompletionText }) {
     throw 'Completion supplied a candidate after --'
 }`)
-					for _, want := range []string{"'work space'", "résumé", "'relay''$;&[x]'", "Print a shell completion script.", "schema sample.json"} {
+					for _, want := range []string{"'work space'", "résumé", "'relay''$;&[x]'", "Print a shell completion script.", "endpoint sample.json"} {
 						if !strings.Contains(out, want) {
 							t.Errorf("PowerShell output %q lacks %q", out, want)
 						}
@@ -185,7 +185,7 @@ func testPowerShellCompletionStandIn(t *testing.T, script, binary string, run fu
 	if !slices.Contains(root, "completion\tPrint a shell completion script.") {
 		t.Errorf("PowerShell callback root output lacks description: %q", root)
 	}
-	if out := run(binary, "__complete", "schema", "import", "codex", "--file", ""); out != ":0\n" {
+	if out := run(binary, "__complete", "config", "create", "codex", "work", "--endpoint-file", ""); out != ":0\n" {
 		t.Errorf("PowerShell callback did not request native file completion: %q", out)
 	}
 }
