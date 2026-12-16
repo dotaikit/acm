@@ -35,34 +35,11 @@ func parseJSONDoc(data []byte) map[string]string {
 	return keys
 }
 
-func flattenJSON(prefix string, value any, keys map[string]string) {
-	doc, ok := value.(map[string]any)
-	if !ok {
-		if prefix == "" {
-			raw, err := json.Marshal(value)
-			if err != nil {
-				return
-			}
-			keys[opaqueKey] = string(raw)
-			return
-		}
-		raw, err := json.Marshal(value)
-		if err != nil {
-			return
-		}
-		keys[prefix] = string(raw)
-		return
-	}
-	if len(doc) == 0 {
-		if prefix != "" {
-			keys[prefix] = "{}"
-		}
-		return
-	}
+func flattenJSON(prefix string, doc map[string]any, keys map[string]string) {
 	for name, child := range doc {
-		next := name
+		next := jsonPathPart(name)
 		if prefix != "" {
-			next = prefix + "." + name
+			next = prefix + "." + next
 		}
 		if nested, ok := child.(map[string]any); ok && len(nested) > 0 {
 			flattenJSON(next, nested, keys)
@@ -116,8 +93,7 @@ func accountKeyID(file, key string) string {
 	return file + "\x00" + key
 }
 
-// renderAccountDoc applies key writes and deletes to one account file. Only
-// TOML can fail, with a *TOMLWriteError; nothing should be written then.
+// renderAccountDoc applies key writes and deletes to one account file.
 func renderAccountDoc(file string, live []byte, writes map[string]string, deletes []string) ([]byte, error) {
 	if raw, ok := writes[opaqueKey]; ok {
 		return []byte(raw), nil
@@ -133,6 +109,9 @@ func renderAccountDoc(file string, live []byte, writes map[string]string, delete
 	case "config.toml":
 		return renderTomlDoc(live, writes, deletes)
 	default:
+		if err := checkJSONShapes(file, live, writes, deletes); err != nil {
+			return nil, err
+		}
 		return renderJSONDoc(live, writes, deletes), nil
 	}
 }
@@ -147,13 +126,13 @@ func renderJSONDoc(live []byte, writes map[string]string, deletes []string) []by
 		return live
 	}
 	for _, key := range deletes {
-		data = jsonDeletePath(data, strings.Split(key, "."))
+		data = jsonDeletePath(data, jsonPathSegments(key))
 	}
 	for _, key := range sortedKeys(writes) {
 		if key == opaqueKey {
 			continue
 		}
-		data = jsonSetPath(data, strings.Split(key, "."), writes[key])
+		data = jsonSetPath(data, jsonPathSegments(key), writes[key])
 	}
 	if root, ok := jsonRoot(data); !ok || len(root.members) == 0 {
 		return nil
@@ -390,6 +369,9 @@ func accountDisplayValue(file, key, raw string) string {
 	value := raw
 	switch file {
 	case "config.toml":
+		if tomlArrayRaw(raw) {
+			return "[redacted]"
+		}
 		_, assignment, ok := cutTomlAssignment(raw)
 		if !ok {
 			return "[redacted]"
@@ -615,7 +597,7 @@ func secretAccountKey(key string) bool {
 			return true
 		}
 	}
-	return strings.HasSuffix(folded, "key")
+	return strings.HasSuffix(strings.TrimSuffix(folded, `"`), "key")
 }
 
 func formatAccountSections(tracked, untracked []accountChange, stateSummary string) string {

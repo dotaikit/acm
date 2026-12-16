@@ -1,11 +1,9 @@
 package core
 
 import (
-	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 	"sort"
@@ -168,6 +166,11 @@ func SwitchAdd(home, client, name, description, fromDir string) (string, error) 
 	if err := ValidateScopedName("config", name); err != nil {
 		return "", invalidConfigName(name)
 	}
+	// Replay before taking the snapshot, including the custom field list.
+	// Leave adoption and credential refresh until the input has passed validation.
+	if err := settleStackJournal(home, spec); err != nil {
+		return "", err
+	}
 	destDir := switchConfigDir(home, spec.id, name)
 	if _, err := os.Stat(destDir); err == nil {
 		return "", configExists(spec.id, name)
@@ -178,6 +181,8 @@ func SwitchAdd(home, client, name, description, fromDir string) (string, error) 
 	if sourceDir == "" {
 		sourceDir = filepath.Join(home, spec.liveDir)
 	}
+	state, _ := loadStackState(home, spec.id)
+	custom := state.customSet()
 	payloads := make([][]byte, len(spec.files))
 	present := make([]bool, len(spec.files))
 	found := 0
@@ -193,22 +198,16 @@ func SwitchAdd(home, client, name, description, fromDir string) (string, error) 
 			}
 			return "", err
 		}
-		if jsonAccountFile(spec.id, file) {
-			if err := requireJSONObject(data); err != nil {
-				return "", fail(1, path+" must contain one JSON object", nothingChanged, "Fix the file, then retry")
-			}
+		if err := validateAccountFile(path, data); err != nil {
+			return "", err
 		}
 		if file == ".env" {
-			state, _ := loadStackState(home, spec.id)
-			if err := validateEnvDoc(path, data, func(key string) bool {
-				return stackListedKey(spec.id, file, key, state.customSet())
-			}); err != nil {
+			if err := validateProjectedEnv(path, data, custom); err != nil {
 				return "", err
 			}
 		}
 		if spec.id == "codex" && file == "config.toml" {
-			state, _ := loadStackState(home, spec.id)
-			if data, err = codexAccountOnly(data, state.customSet()); err != nil {
+			if data, err = codexAccountOnly(data, custom); err != nil {
 				return "", tomlWriteFailure(path, err)
 			}
 		}
@@ -219,7 +218,7 @@ func SwitchAdd(home, client, name, description, fromDir string) (string, error) 
 	if found == 0 {
 		return "", fail(1, "no "+spec.id+" config files were found in "+sourceDir, nothingChanged, "Check the directory, or import from another one with --from <dir>")
 	}
-	if err := stackEnter(home, spec); err != nil {
+	if err := stackAfterRecovery(home, spec); err != nil {
 		return "", err
 	}
 	if _, err := os.Lstat(destDir); err == nil {
@@ -766,17 +765,8 @@ func readSwitchMeta(path string) (switchMeta, error) {
 }
 
 func requireJSONObject(data []byte) error {
-	dec := json.NewDecoder(bytes.NewReader(data))
-	var value any
-	if err := dec.Decode(&value); err != nil {
-		return err
-	}
-	if _, ok := value.(map[string]any); !ok {
+	if _, ok := jsonObject(data); !ok {
 		return errors.New("json value is not an object")
-	}
-	var extra any
-	if err := dec.Decode(&extra); !errors.Is(err, io.EOF) {
-		return errors.New("json file must contain one object")
 	}
 	return nil
 }

@@ -363,7 +363,7 @@ func TestTemporaryHomeAccountCommands(t *testing.T) {
 	home := t.TempDir()
 	markInstalled(t, home, "codex")
 	source := filepath.Join(home, "import-src")
-	mustWriteFile(t, filepath.Join(source, "auth.json"), "other-auth\n", 0o600)
+	mustWriteFile(t, filepath.Join(source, "auth.json"), `{"token":"other-auth"}`, 0o600)
 	mustWriteFile(t, filepath.Join(source, "config.toml"), "model = \"other\"\n", 0o600)
 
 	runOK := func(args []string, stdin string, want string) string {

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"os"
+	"path/filepath"
 	"strings"
 )
 
@@ -83,6 +84,41 @@ func readAccountFile(path string, jsonObject bool) ([]byte, error) {
 		}
 	}
 	return data, nil
+}
+
+// Validate whole documents before filtering keys or treating credentials as
+// opaque bytes. An absent optional file is distinct from an empty JSON file.
+func validateAccountFile(path string, data []byte) error {
+	switch filepath.Base(path) {
+	case "config.toml":
+		if _, err := decodeTomlTree(data); err != nil {
+			return fail(1, path+" is not valid TOML", nothingChanged, "Fix the file, then retry")
+		}
+	case "auth.json", "oauth_creds.json", "settings.json":
+		if err := requireJSONObject(data); err != nil {
+			return fail(1, path+" must contain one JSON object", nothingChanged, "Fix the file, then retry")
+		}
+	}
+	return nil
+}
+
+func validateAccountDir(dir string, spec switchClientSpec) error {
+	for _, file := range spec.files {
+		if file == ".env" {
+			continue
+		}
+		path := filepath.Join(dir, file)
+		data, err := readAccountFile(path, false)
+		if err != nil {
+			return err
+		}
+		if data != nil {
+			if err := validateAccountFile(path, data); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 func validateOptionalJSON(data []byte) error {

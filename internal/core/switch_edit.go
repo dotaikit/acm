@@ -38,6 +38,13 @@ func ApplySwitchEdit(home, client, name string, edit SwitchEdit) (string, error)
 	if err := validateSwitchEdit(spec.id, edit); err != nil {
 		return "", err
 	}
+	// Description-only edits skip stackStateForEdit. Finish any pending
+	// rename before looking up the directory that holds meta.json.
+	if !edit.changesAccount() {
+		if err := settleStackJournal(home, spec); err != nil {
+			return "", err
+		}
+	}
 	config, ok := findSwitchConfig(home, spec, name)
 	if !ok {
 		return "", missingConfig(spec.id, name)
@@ -75,13 +82,13 @@ func ApplySwitchEdit(home, client, name string, edit SwitchEdit) (string, error)
 	if err != nil {
 		return "", err
 	}
+	if err := editSavedAccount(home, spec, config, edit, state.Name == name); err != nil {
+		return "", err
+	}
 	if edit.Description != nil {
 		if err := writeSwitchDescription(config, strings.TrimSpace(*edit.Description)); err != nil {
 			return "", err
 		}
-	}
-	if err := editSavedAccount(home, spec, config, edit); err != nil {
-		return "", err
 	}
 	text, err := stackEditCurrent(home, spec, config, state, before, false)
 	if prompt, ok := IsSwitchPrompt(err); ok && prompt.Kind == "edit" {
@@ -122,13 +129,13 @@ func ApplySwitchEditAdopt(home, client, name string, edit SwitchEdit) (string, e
 	if err := makeAcmDir(home, config.Dir); err != nil {
 		return "", err
 	}
+	if err := editSavedAccount(home, spec, config, edit, state.Name == name); err != nil {
+		return "", err
+	}
 	if edit.Description != nil {
 		if err := writeSwitchDescription(config, strings.TrimSpace(*edit.Description)); err != nil {
 			return "", err
 		}
-	}
-	if err := editSavedAccount(home, spec, config, edit); err != nil {
-		return "", err
 	}
 	return stackEditCurrent(home, spec, config, state, before, true)
 }
@@ -227,14 +234,18 @@ func writeSwitchMeta(dir string, meta switchMeta) error {
 	return writePrivateFile(filepath.Join(dir, switchMetaFile), append(data, '\n'))
 }
 
-func editSavedAccount(home string, spec switchClientSpec, config SwitchConfig, edit SwitchEdit) error {
+func editSavedAccount(home string, spec switchClientSpec, config SwitchConfig, edit SwitchEdit, current bool) error {
+	liveDir := ""
+	if current {
+		liveDir = filepath.Join(home, spec.liveDir)
+	}
 	switch spec.id {
 	case "codex":
 		return editCodexAccount(home, config, edit)
 	case "claude":
-		return editClaudeAccount(home, config, edit)
+		return editClaudeAccount(home, config, edit, liveDir)
 	case "gemini":
-		return editGeminiAccount(config, edit)
+		return editGeminiAccount(config, edit, liveDir)
 	case "grok":
 		return editGrokAccount(config, edit)
 	default:
@@ -261,7 +272,7 @@ func editCodexAccount(home string, config SwitchConfig, edit SwitchEdit) error {
 			return err
 		}
 		var doc map[string]any
-		if json.Unmarshal(auth, &doc) == nil {
+		if decodeJSONNumbers(auth, &doc) == nil {
 			if _, ok := doc["auth_mode"]; !ok {
 				auth, err = setJSONStringField(authPath, auth, "auth_mode", "apikey")
 				if err != nil {
@@ -317,63 +328,68 @@ func setCodexEndpoint(data []byte, name, endpoint string) []byte {
 	return data
 }
 
-func editClaudeAccount(home string, config SwitchConfig, edit SwitchEdit) error {
+// Check the active overlay before publishing the saved edit. The two
+// files can have different base values at the same path.
+func editSettings(path, liveDir string, data []byte, writes map[string]string, deletes []string) ([]byte, error) {
+	if err := checkJSONShapes(path, data, writes, deletes); err != nil {
+		return nil, err
+	}
+	if liveDir != "" {
+		livePath := filepath.Join(liveDir, "settings.json")
+		live, err := readAccountFile(livePath, true)
+		if err != nil {
+			return nil, err
+		}
+		if err := checkJSONShapes(livePath, live, writes, deletes); err != nil {
+			return nil, err
+		}
+	}
+	return renderJSONDoc(data, writes, deletes), nil
+}
+
+func editClaudeAccount(home string, config SwitchConfig, edit SwitchEdit, liveDir string) error {
 	path := filepath.Join(config.Dir, "settings.json")
 	data, _, err := readOptionalFile(path)
 	if err != nil {
 		return err
 	}
-	doc := map[string]any{}
-	if len(bytes.TrimSpace(data)) > 0 {
-		if err := json.Unmarshal(data, &doc); err != nil {
-			return invalidJSONFile(path)
-		}
-	}
+	doc, _ := jsonObject(data)
 	env, _ := doc["env"].(map[string]any)
-	if env == nil {
-		env = map[string]any{}
+	writes := map[string]string{}
+	var deletes []string
+	setEnv := func(name, value string) {
+		writes["env."+name] = string(jsonEncodeString(value))
 	}
-	endpoint := ""
+	endpoint := jsonString(env, "ANTHROPIC_BASE_URL")
 	if edit.Endpoint != nil {
 		endpoint = strings.TrimSpace(*edit.Endpoint)
-		env["ANTHROPIC_BASE_URL"] = endpoint
-	} else if value, _ := env["ANTHROPIC_BASE_URL"].(string); value != "" {
-		endpoint = value
+		setEnv("ANTHROPIC_BASE_URL", endpoint)
 	}
-	if endpoint != "" {
-		if key, _ := env["ANTHROPIC_API_KEY"].(string); key != "" {
-			if _, ok := env["ANTHROPIC_AUTH_TOKEN"]; !ok {
-				env["ANTHROPIC_AUTH_TOKEN"] = key
-			}
-			delete(env, "ANTHROPIC_API_KEY")
+	_, hasToken := env["ANTHROPIC_AUTH_TOKEN"]
+	if endpoint != "" && (edit.APIKey != nil || jsonString(env, "ANTHROPIC_API_KEY") != "") {
+		if !hasToken {
+			setEnv("ANTHROPIC_AUTH_TOKEN", jsonString(env, "ANTHROPIC_API_KEY"))
 		}
+		deletes = append(deletes, "env.ANTHROPIC_API_KEY")
 	}
 	if edit.APIKey != nil {
-		if endpoint != "" {
-			env["ANTHROPIC_AUTH_TOKEN"] = *edit.APIKey
-			delete(env, "ANTHROPIC_API_KEY")
-		} else if _, ok := env["ANTHROPIC_AUTH_TOKEN"]; ok {
-			env["ANTHROPIC_AUTH_TOKEN"] = *edit.APIKey
+		if endpoint != "" || hasToken {
+			setEnv("ANTHROPIC_AUTH_TOKEN", *edit.APIKey)
 		} else {
-			env["ANTHROPIC_API_KEY"] = *edit.APIKey
+			setEnv("ANTHROPIC_API_KEY", *edit.APIKey)
 		}
 	}
 	if edit.Model != nil {
-		modelName := strings.TrimSpace(*edit.Model)
-		doc["model"] = modelName
-		env["ANTHROPIC_MODEL"] = modelName
+		model := strings.TrimSpace(*edit.Model)
+		writes["model"] = string(jsonEncodeString(model))
+		setEnv("ANTHROPIC_MODEL", model)
 		if endpoint != "" {
-			env["ANTHROPIC_DEFAULT_OPUS_MODEL"] = modelName
-			env["ANTHROPIC_DEFAULT_SONNET_MODEL"] = modelName
-			env["ANTHROPIC_DEFAULT_HAIKU_MODEL"] = modelName
+			setEnv("ANTHROPIC_DEFAULT_OPUS_MODEL", model)
+			setEnv("ANTHROPIC_DEFAULT_SONNET_MODEL", model)
+			setEnv("ANTHROPIC_DEFAULT_HAIKU_MODEL", model)
 		}
 	}
-	if len(env) == 0 {
-		delete(doc, "env")
-	} else {
-		doc["env"] = env
-	}
-	encoded, err := marshalSwitchJSON(doc)
+	encoded, err := editSettings(path, liveDir, data, writes, deletes)
 	if err != nil {
 		return err
 	}
@@ -383,8 +399,8 @@ func editClaudeAccount(home string, config SwitchConfig, edit SwitchEdit) error 
 	return refreshClaudePatch(home, config.Dir, encoded)
 }
 
-func editGeminiAccount(config SwitchConfig, edit SwitchEdit) error {
-	if edit.APIKey == nil && edit.Endpoint == nil && edit.Model == nil {
+func editGeminiAccount(config SwitchConfig, edit SwitchEdit, liveDir string) error {
+	if !edit.changesAccount() {
 		return nil
 	}
 	settingsPath := filepath.Join(config.Dir, "settings.json")
@@ -397,38 +413,20 @@ func editGeminiAccount(config SwitchConfig, edit SwitchEdit) error {
 	if err != nil {
 		return err
 	}
-	doc := map[string]any{}
-	if len(bytes.TrimSpace(settings)) > 0 {
-		if err := json.Unmarshal(settings, &doc); err != nil {
-			return invalidJSONFile(settingsPath)
-		}
-	}
-	security, _ := doc["security"].(map[string]any)
-	if security == nil {
-		security = map[string]any{}
-	}
-	auth, _ := security["auth"].(map[string]any)
-	if auth == nil {
-		auth = map[string]any{}
-	}
-	writeSettings := false
+	writes := map[string]string{}
 	if edit.APIKey != nil {
-		auth["selectedType"] = "gemini-api-key"
-		security["auth"] = auth
-		doc["security"] = security
+		writes["security.auth.selectedType"] = string(jsonEncodeString("gemini-api-key"))
 		env = replaceGeminiKey(env, *edit.APIKey)
-		writeSettings = true
 	}
 	if edit.Model != nil {
-		setGeminiModelName(doc, *edit.Model)
+		writes["model.name"] = string(jsonEncodeString(*edit.Model))
 		env = setDotEnvKey(env, "GEMINI_MODEL", *edit.Model)
-		writeSettings = true
 	}
 	if edit.Endpoint != nil {
 		env = setDotEnvKey(env, "GOOGLE_GEMINI_BASE_URL", *edit.Endpoint)
 	}
-	if writeSettings {
-		encoded, err := marshalSwitchJSON(doc)
+	if len(writes) > 0 {
+		encoded, err := editSettings(settingsPath, liveDir, settings, writes, nil)
 		if err != nil {
 			return err
 		}
@@ -437,15 +435,6 @@ func editGeminiAccount(config SwitchConfig, edit SwitchEdit) error {
 		}
 	}
 	return writePrivateFile(envPath, env)
-}
-
-func setGeminiModelName(doc map[string]any, name string) {
-	model, _ := doc["model"].(map[string]any)
-	if model == nil {
-		model = map[string]any{}
-	}
-	model["name"] = name
-	doc["model"] = model
 }
 
 func replaceGeminiKey(data []byte, key string) []byte {
@@ -547,25 +536,10 @@ func unionStrings(values []string, extra []string) []string {
 }
 
 func setJSONStringField(path string, data []byte, key, value string) ([]byte, error) {
-	doc := map[string]any{}
-	if len(bytes.TrimSpace(data)) > 0 {
-		if err := json.Unmarshal(data, &doc); err != nil {
-			return nil, invalidJSONFile(path)
-		}
+	if len(bytes.TrimSpace(data)) > 0 && requireJSONObject(data) != nil {
+		return nil, invalidJSONFile(path)
 	}
-	doc[key] = value
-	return marshalSwitchJSON(doc)
-}
-
-func marshalSwitchJSON(value any) ([]byte, error) {
-	var buf bytes.Buffer
-	encoder := json.NewEncoder(&buf)
-	encoder.SetEscapeHTML(false)
-	encoder.SetIndent("", "  ")
-	if err := encoder.Encode(value); err != nil {
-		return nil, err
-	}
-	return buf.Bytes(), nil
+	return renderJSONDoc(data, map[string]string{key: string(jsonEncodeString(value))}, nil), nil
 }
 
 func setDotEnvKey(data []byte, key, value string) []byte {

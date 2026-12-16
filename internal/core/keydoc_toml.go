@@ -13,11 +13,10 @@ type tomlAssignment struct {
 }
 
 // tomlTable is one table header and the body that follows it, up to the next
-// header. Array tables are listed so a parent table knows it still has
-// children, but are never removed.
+// header. An array and all its subtables share one field, in source order.
 type tomlTable struct {
 	name        string
-	array       bool
+	array       string
 	headerStart int
 	bodyEnd     int
 }
@@ -36,16 +35,31 @@ func parseTomlDoc(data []byte) map[string]string {
 	for _, entry := range doc.assignments {
 		values[entry.name] = strings.TrimSpace(text[entry.start:entry.valueEnd])
 	}
+	arrays := map[string][]string{}
+	for _, table := range doc.tables {
+		if table.array != "" {
+			end := tomlTableSpan(text, table).end
+			arrays[table.array] = append(arrays[table.array], strings.TrimSpace(text[table.headerStart:end]))
+		}
+	}
+	for name, blocks := range arrays {
+		values[name] = strings.Join(blocks, "\n")
+	}
 	if len(values) == 0 && doc.opaque {
 		values[opaqueKey] = text
 	}
 	return values
 }
 
+func tomlArrayRaw(raw string) bool {
+	return strings.HasPrefix(strings.TrimSpace(raw), "[[")
+}
+
 func scanTomlKeyDocument(text string) tomlKeyDocument {
 	doc := tomlKeyDocument{sectionEnd: map[string]int{}}
 	section := ""
-	inArrayTable := false
+	array := ""
+	arrays := map[string]bool{}
 	closeTable := func(at int) {
 		if n := len(doc.tables); n > 0 && doc.tables[n-1].bodyEnd < 0 {
 			doc.tables[n-1].bodyEnd = at
@@ -59,27 +73,32 @@ func scanTomlKeyDocument(text string) tomlKeyDocument {
 		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
 			continue
 		}
-		if strings.HasPrefix(trimmed, "[[") {
-			if !inArrayTable {
+		if strings.HasPrefix(trimmed, "[") {
+			if array == "" {
 				doc.sectionEnd[section] = start
 			}
 			closeTable(start)
-			name, _, _ := strings.Cut(strings.TrimPrefix(trimmed, "[["), "]]")
-			doc.tables = append(doc.tables, tomlTable{name: normalizedTomlKey(name), array: true, headerStart: start, bodyEnd: -1})
-			inArrayTable = true
-			continue
-		}
-		if table, ok := tomlTableHeader(trimmed); ok {
-			if !inArrayTable {
-				doc.sectionEnd[section] = start
+			header := strings.TrimLeft(trimmed, "[")
+			end := tomlKeyDelimiter(header, ']')
+			if end < 0 {
+				doc.opaque = true
+				continue
 			}
-			closeTable(start)
-			section = normalizedTomlKey(table)
-			doc.tables = append(doc.tables, tomlTable{name: section, headerStart: start, bodyEnd: -1})
-			inArrayTable = false
-			continue
-		}
-		if inArrayTable {
+			section = normalizedTomlKey(header[:end])
+			array = ""
+			if tomlArrayRaw(trimmed) || len(arrays) > 0 {
+				path := tomlKeySegments(section)
+				if tomlArrayRaw(trimmed) {
+					arrays[tomlPathID(path)] = true
+				}
+				for i := 1; i <= len(path); i++ {
+					if arrays[tomlPathID(path[:i])] {
+						array = tomlPathText(path[:i])
+						break
+					}
+				}
+			}
+			doc.tables = append(doc.tables, tomlTable{name: section, array: array, headerStart: start, bodyEnd: -1})
 			continue
 		}
 		equals := tomlKeyDelimiter(line, '=')
@@ -97,9 +116,12 @@ func scanTomlKeyDocument(text string) tomlKeyDocument {
 		}
 		valueEnd := tomlValueEnd(text, valueStart)
 		offset = tomlLineEnd(text, valueEnd)
+		if array != "" {
+			continue
+		}
 		doc.assignments = append(doc.assignments, tomlAssignment{name, section, start, offset, valueStart, valueEnd})
 	}
-	if !inArrayTable {
+	if array == "" {
 		doc.sectionEnd[section] = len(text)
 	}
 	closeTable(len(text))
@@ -212,14 +234,17 @@ func renderTomlDoc(live []byte, writes map[string]string, deletes []string) ([]b
 	if problems := tomlShapeConflicts(text, writes, deletes); len(problems) > 0 {
 		return nil, &TOMLWriteError{Shapes: problems}
 	}
-	out := renderTomlText(text, writes, deletes)
+	out, err := renderTomlText(text, writes, deletes)
+	if err != nil {
+		return nil, err
+	}
 	if err := checkTomlRender(live, out, writes, deletes); err != nil {
 		return nil, err
 	}
 	return out, nil
 }
 
-func renderTomlText(text string, writes map[string]string, deletes []string) []byte {
+func renderTomlText(text string, writes map[string]string, deletes []string) ([]byte, error) {
 	doc := scanTomlKeyDocument(text)
 	if len(doc.assignments) == 0 && doc.opaque && len(writes) > 0 {
 		// A keyed profile can replace a legacy file whose contents are opaque.
@@ -230,8 +255,22 @@ func renderTomlText(text string, writes map[string]string, deletes []string) []b
 	for _, key := range deletes {
 		drop[key] = true
 	}
-	var edits []tomlTextEdit
+	var edits, arraySpans []tomlTextEdit
 	seen := map[string]bool{}
+	for _, table := range doc.tables {
+		name := table.array
+		raw, write := writes[name]
+		if name == "" || (!drop[name] && !write) {
+			continue
+		}
+		span := tomlTableSpan(text, table)
+		if write && !seen[name] {
+			span.start = table.headerStart
+			span.text = raw + "\n"
+			seen[name] = true
+		}
+		arraySpans = append(arraySpans, span)
+	}
 	for _, entry := range doc.assignments {
 		if drop[entry.name] {
 			edits = append(edits, tomlTextEdit{start: entry.start, end: entry.end})
@@ -247,11 +286,16 @@ func renderTomlText(text string, writes map[string]string, deletes []string) []b
 	}
 
 	insertions := map[string][]string{}
+	var arrays []string
 	for _, name := range sortedKeys(writes) {
 		if seen[name] || drop[name] {
 			continue
 		}
 		raw := writes[name]
+		if tomlArrayRaw(raw) {
+			arrays = append(arrays, raw)
+			continue
+		}
 		equals := tomlKeyDelimiter(raw, '=')
 		if equals < 0 {
 			continue
@@ -302,7 +346,17 @@ func renderTomlText(text string, writes map[string]string, deletes []string) []b
 		}
 		edits = append(edits, tomlTextEdit{offset, offset, raw})
 	}
-	edits = dropEmptiedTomlTables(text, doc, drop, filled, edits)
+	for _, raw := range arrays {
+		if len(text) > 0 {
+			raw = "\n" + raw
+		}
+		if missingNewline {
+			raw = "\n" + raw
+			missingNewline = false
+		}
+		edits = append(edits, tomlTextEdit{len(text), len(text), raw + "\n"})
+	}
+	edits = dropEmptiedTomlTables(text, doc, drop, filled, edits, arraySpans)
 	sort.SliceStable(edits, func(i, j int) bool {
 		if edits[i].start == edits[j].start {
 			return edits[i].end < edits[j].end
@@ -312,15 +366,18 @@ func renderTomlText(text string, writes map[string]string, deletes []string) []b
 	var out strings.Builder
 	offset := 0
 	for _, edit := range edits {
+		if edit.start < offset {
+			return nil, &TOMLWriteError{Shapes: []string{"The requested table edits overlap in config.toml. Separate the tables and retry."}}
+		}
 		out.WriteString(text[offset:edit.start])
 		out.WriteString(edit.text)
 		offset = edit.end
 	}
 	out.WriteString(text[offset:])
 	if out.Len() == 0 {
-		return nil
+		return nil, nil
 	}
-	return []byte(out.String())
+	return []byte(out.String()), nil
 }
 
 // dropEmptiedTomlTables removes the header of every table whose last keys
@@ -329,7 +386,7 @@ func renderTomlText(text string, writes map[string]string, deletes []string) []b
 // above the header and the comments in its body go with it. A comment block
 // attached to the next header stays, and so does a comment block that opens
 // the file.
-func dropEmptiedTomlTables(text string, doc tomlKeyDocument, drop, filled map[string]bool, edits []tomlTextEdit) []tomlTextEdit {
+func dropEmptiedTomlTables(text string, doc tomlKeyDocument, drop, filled map[string]bool, edits, spans []tomlTextEdit) []tomlTextEdit {
 	remaining := map[string]int{}
 	emptied := map[string]bool{}
 	for _, entry := range doc.assignments {
@@ -346,10 +403,13 @@ func dropEmptiedTomlTables(text string, doc tomlKeyDocument, drop, filled map[st
 	// Children first, so a parent knows whether any of them stays.
 	sort.SliceStable(order, func(i, j int) bool { return len(doc.tables[order[i]].name) > len(doc.tables[order[j]].name) })
 	removed := map[int]bool{}
-	var spans []tomlTextEdit
 	for _, i := range order {
 		table := doc.tables[i]
-		if table.array || table.name == "" || !emptied[table.name] || remaining[table.name] > 0 || filled[table.name] {
+		if table.array != "" {
+			removed[i] = drop[table.array]
+			continue
+		}
+		if table.name == "" || !emptied[table.name] || remaining[table.name] > 0 || filled[table.name] {
 			continue
 		}
 		child := false

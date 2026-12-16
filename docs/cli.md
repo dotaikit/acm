@@ -18,6 +18,7 @@ Stderr notices use `acm: note:` for backups and other completed actions, `acm: h
 | `config status` | `clients`, with `client`, `state`, `config`, `edited`, `base_edited`, and `problem` |
 | `config list` | The status fields and each client's `configs`, with `name`, `description`, and `current` |
 | `config show` | `client`, `name`, `description`, `login`, `identity`, `endpoint`, `model`, `key_set`, `credentials`, `current` |
+| `config export` | `client`, `name`, `dir`, `files` |
 | `config diff` | `clients`, with `client`, `config`, `busy`, `config_changes`, `base_changes`, and `warnings`; `error` on failure |
 | `config backups` | `backups`, with `client`, `time`, `reason`, and `path` |
 | `config field list` | `client` and `fields`, with `file`, `key`, `scope`, and `custom` |
@@ -69,5 +70,5 @@ Unless specified below, 0 means success, including a cancelled prompt or a no-op
 | `schema list`, `schema show`, `schema update`, `schema source`, `schema import` | Follow the general rule. |
 | `__complete` | 0 after writing candidates and the completion directive. |
 | `__prompt`, `client prompt`, `__refresh-notice`, `client __refresh-notice`, `__refresh-shims`, `__audit-client-packages`, `__prepare-rollback` | Internal helpers follow the general rule. |
-| `__npm-guard`, `client npm-upgrade` | 0 when a managed npm upgrade was blocked and 10 when npm may proceed. |
+| `__npm-guard`, `client npm-upgrade` | 1 when a managed npm upgrade is blocked and 10 when npm may proceed. The wrapper exits 1 without running npm on a block. On 10 it runs npm and passes through npm's exit status. |
 | `__install-lock` | 0 when the inherited lock is held, 1 when it cannot be taken, and 2 when locking is unsupported. |

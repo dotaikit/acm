@@ -2,7 +2,6 @@ package core
 
 import (
 	"bytes"
-	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -166,8 +165,17 @@ func readCodexDetail(dir string) (accountDetail, error) {
 		detail = parsed
 	}
 	detail.Model, _ = tomlBlockValue(config, "", "model")
-	provider, _ := tomlBlockValue(config, "", "model_provider")
-	if provider != "" && provider != "openai" {
+	if doc, err := decodeTomlTree(config); err == nil {
+		provider, _ := doc["model_provider"].(string)
+		if provider != "" && provider != "openai" {
+			value, _ := tomlTreeValue(doc, []string{"model_providers", provider, "base_url"})
+			detail.Endpoint, _ = value.(string)
+		}
+		if detail.Endpoint == "" {
+			detail.Endpoint, _ = doc["openai_base_url"].(string)
+		}
+	} else if provider, _ := tomlBlockValue(config, "", "model_provider"); provider != "" && provider != "openai" {
+		// Keep the previous best-effort summary for malformed saved files.
 		detail.Endpoint, _ = tomlBlockValue(config, "model_providers."+tomlKey(provider), "base_url")
 	}
 	return detail, nil
@@ -175,7 +183,7 @@ func readCodexDetail(dir string) (accountDetail, error) {
 
 func codexAuthDetail(path string, data []byte) (accountDetail, error) {
 	var doc map[string]any
-	if err := json.Unmarshal(data, &doc); err != nil {
+	if err := decodeJSONNumbers(data, &doc); err != nil {
 		return accountDetail{}, invalidJSONFile(path)
 	}
 	detail := accountDetail{Login: "not set"}
@@ -216,7 +224,7 @@ func readClaudeDetail(dir string) (accountDetail, error) {
 		return detail, nil
 	}
 	var doc map[string]any
-	if err := json.Unmarshal(data, &doc); err != nil {
+	if err := decodeJSONNumbers(data, &doc); err != nil {
 		return accountDetail{}, invalidJSONFile(filepath.Join(dir, "settings.json"))
 	}
 	if model, _ := doc["model"].(string); strings.TrimSpace(model) != "" {
@@ -264,7 +272,7 @@ func readGeminiDetail(dir string) (accountDetail, error) {
 	selected := ""
 	if len(bytes.TrimSpace(settings)) > 0 {
 		var doc map[string]any
-		if err := json.Unmarshal(settings, &doc); err != nil {
+		if err := decodeJSONNumbers(settings, &doc); err != nil {
 			return accountDetail{}, invalidJSONFile(filepath.Join(dir, "settings.json"))
 		}
 		if value, ok := geminiAuthValue(doc, "selectedType"); ok {
@@ -341,7 +349,7 @@ func plainAccount(value string) bool {
 
 func jsonAccountLabel(data []byte) string {
 	var doc map[string]any
-	if json.Unmarshal(data, &doc) != nil {
+	if decodeJSONNumbers(data, &doc) != nil {
 		return ""
 	}
 	for _, key := range []string{"email", "account_id"} {

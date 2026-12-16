@@ -98,6 +98,41 @@ func TestSwitchBacksUpOnlyWhatTheRecordCannotRebuild(t *testing.T) {
 	}
 }
 
+func TestStatusSkipsBackupForRejectedGrokRefresh(t *testing.T) {
+	home := t.TempDir()
+	markInstalled(t, home, "grok")
+	live := filepath.Join(home, ".grok", "auth.json")
+	mustWriteFile(t, live, `{"user_id":"base"}`, 0o600)
+	src := t.TempDir()
+	mustWriteFile(t, filepath.Join(src, "auth.json"), `{"user_id":"one","token":"t1"}`, 0o600)
+	if code, _, stderr := run3(t, home, false, "", "config", "import", "grok", "work", "--from", src); code != 0 {
+		t.Fatalf("import = %d %q", code, stderr)
+	}
+	if code, _, stderr := run3(t, home, false, "", "config", "use", "grok", "work"); code != 0 {
+		t.Fatalf("use = %d %q", code, stderr)
+	}
+	before := switchBackups(t, home, "grok")
+	if len(before) != 1 {
+		t.Fatalf("first switch backups = %v", before)
+	}
+	saved := filepath.Join(home, ".acm", "configs", "grok", "work", "auth.json")
+	const draft = `{"user_id":"one","token":"t1","extra":true}`
+	mustWriteFile(t, saved, draft, 0o600)
+	mustWriteFile(t, live, `{"user_id":"one","token":"t2"}`, 0o600)
+	for i := range 20 {
+		code, stdout, stderr := run3(t, home, false, "", "config", "status", "grok")
+		if code != 0 || !strings.Contains(stdout, "work (edited)") {
+			t.Fatalf("status %d = %d %q %q", i, code, stdout, stderr)
+		}
+	}
+	if got := switchBackups(t, home, "grok"); len(got) != 1 || got[0] != before[0] {
+		t.Errorf("status left %d backups, want only the original", len(got))
+	}
+	if string(mustReadCLI(t, saved)) != draft {
+		t.Error("status overwrote the saved auth file")
+	}
+}
+
 func TestFirstSwitchToImportedLiveConfigWritesNoBackup(t *testing.T) {
 	for _, tc := range []struct{ client, file, original string }{
 		{"gemini", ".env", "GEMINI_API_KEY=fixture\nGOOGLE_GEMINI_BASE_URL=https://relay.example\n"},
@@ -443,6 +478,26 @@ func TestSchemaFetchIsOnlySchemaUpdate(t *testing.T) {
 	stderr.Reset()
 	if code := RunWithOptions([]string{"schema", "show", "nope"}, &stdout, &stderr, options); code != 2 || !strings.Contains(stderr.String(), `unknown client "nope"`) {
 		t.Fatalf("show unknown = %d %q", code, stderr.String())
+	}
+}
+
+func TestClientShellPreservesLiteralHome(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("requires a POSIX shell")
+	}
+	home := filepath.Join(t.TempDir(), `team $ABCD's "notes" \work`)
+	if err := os.Mkdir(home, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	code, line, stderr := run3(t, home, false, "", "client", "shell")
+	if code != 0 {
+		t.Fatalf("shell = %d %q", code, stderr)
+	}
+	cmd := exec.Command("sh", "-c", line+"\n"+`printf '%s' "$PATH"`)
+	cmd.Env = []string{"HOME=" + home, "PATH=/bin:/usr/bin"}
+	got, err := cmd.CombinedOutput()
+	if want := home + "/.acm/bin:/bin:/usr/bin"; err != nil || string(got) != want {
+		t.Fatalf("evaluated %q: got %q, %v, want %q", line, got, err, want)
 	}
 }
 

@@ -258,28 +258,31 @@ func stackAbsorbRefresh(home string, spec switchClientSpec) error {
 		if !ok {
 			return nil
 		}
-		// The record cannot rebuild the refreshed file, so it is copied
-		// to the switch backups before it is written back to the config.
-		if _, err := backupLiveSwitchFiles(home, spec.id, []string{filepath.Join(home, spec.liveDir, file)}); err != nil {
-			return err
-		}
 		draftPath := filepath.Join(config.Dir, file)
 		draft, err := readAccountFile(draftPath, false)
 		if err != nil {
 			return err
 		}
 		if len(draft) > 0 {
+			if string(draft) != seen && !sameCredentialAccount(spec.id, live, draft) {
+				continue
+			}
 			draftKeys, _ := jsonObject(draft)
 			if missingJSONKeys(draftKeys, liveKeys) {
 				continue
 			}
-			if string(draft) != string(live) {
-				if _, err := backupConfigFile(home, spec.id, config.Name, draftPath); err != nil {
-					return err
-				}
-				if err := writeAcmFile(home, draftPath, live, 0o600); err != nil {
-					return err
-				}
+		}
+		// Back up only accepted refreshes. A skipped refresh will be
+		// reconsidered on every read until the user resolves it.
+		if _, err := backupLiveSwitchFiles(home, spec.id, []string{filepath.Join(home, spec.liveDir, file)}); err != nil {
+			return err
+		}
+		if len(draft) > 0 && !bytes.Equal(draft, live) {
+			if _, err := backupConfigFile(home, spec.id, config.Name, draftPath); err != nil {
+				return err
+			}
+			if err := writeAcmFile(home, draftPath, live, 0o600); err != nil {
+				return err
 			}
 		}
 		state.Seen[id] = string(live)
@@ -295,32 +298,50 @@ func sameCredentialAccount(client string, live, saved []byte) bool {
 	switch client {
 	case "codex":
 		return sameCodexIdentity(live, saved)
-	case "gemini":
-		return sameAccountIdentity(live, saved) || sameIDTokenSubject(live, saved)
-	case "grok":
-		return sameAccountIdentity(live, saved)
+	case "gemini", "grok":
+		return sameAccountIdentity(client, live, saved)
 	default:
 		return false
 	}
 }
 
-// sameIDTokenSubject compares the subject of the id_token Google OAuth files
-// carry; those files have no top-level account field.
-func sameIDTokenSubject(live, saved []byte) bool {
+// An account or email match cannot override a different user. Gemini
+// credentials can identify the user in the ID token as well as at the root.
+func sameAccountIdentity(client string, live, saved []byte) bool {
 	left, okL := jsonObject(live)
 	right, okR := jsonObject(saved)
 	if !okL || !okR {
 		return false
 	}
-	leftClaims := jwtClaims(jsonString(left, "id_token"))
-	rightClaims := jwtClaims(jsonString(right, "id_token"))
-	for _, key := range []string{"sub", "email"} {
-		id := jsonString(leftClaims, key)
-		if id != "" && id == jsonString(rightClaims, key) {
-			return true
+	matched, conflict := credentialIDs(left, right, "account_id", "user_id", "sub", "email")
+	if conflict || client != "gemini" {
+		return matched && !conflict
+	}
+	claimsL := jwtClaims(jsonString(left, "id_token"))
+	claimsR := jwtClaims(jsonString(right, "id_token"))
+	tokenMatch, conflict := credentialIDs(claimsL, claimsR, "sub", "email", "user_id", "account_id")
+	return !conflict && (matched || tokenMatch)
+}
+
+// Compare every identifier present in both copies before accepting a match.
+// Number tokens retain their original text, even for IDs above 2^53.
+func credentialIDs(left, right map[string]any, keys ...string) (matched, conflict bool) {
+	for _, key := range keys {
+		l, r := left[key], right[key]
+		if l == nil || r == nil || l == "" || r == "" {
+			continue
+		}
+		switch l.(type) {
+		case string, json.Number:
+			if l != r {
+				return false, true
+			}
+			matched = true
+		default:
+			return false, true
 		}
 	}
-	return false
+	return matched, false
 }
 
 func jwtClaims(token string) map[string]any {
@@ -355,16 +376,14 @@ func writeBackRefreshedAccount(home string, spec switchClientSpec) error {
 		_, err := backupConfigFile(home, spec.id, config.Name, path)
 		return err
 	}
-	switch spec.id {
-	case "codex":
-		return writeBackIfSameIdentity(home, filepath.Join(liveDir, "auth.json"), filepath.Join(config.Dir, "auth.json"), sameCodexIdentity, backup)
-	case "gemini":
-		return writeBackIfSameIdentity(home, filepath.Join(liveDir, "oauth_creds.json"), filepath.Join(config.Dir, "oauth_creds.json"), sameAccountIdentity, backup)
-	case "grok":
-		return writeBackIfSameIdentity(home, filepath.Join(liveDir, "auth.json"), filepath.Join(config.Dir, "auth.json"), sameAccountIdentity, backup)
-	default:
-		return nil
+	for _, file := range spec.files {
+		if stackWholeFile(spec.id, file) {
+			return writeBackIfSameIdentity(home, filepath.Join(liveDir, file), filepath.Join(config.Dir, file), func(live, saved []byte) bool {
+				return sameCredentialAccount(spec.id, live, saved)
+			}, backup)
+		}
 	}
+	return nil
 }
 
 // backupConfigFile copies a saved config's file to
@@ -424,6 +443,9 @@ func sameCodexIdentity(live, saved []byte) bool {
 	if !okL || !okR {
 		return false
 	}
+	if _, conflict := credentialIDs(left, right, "account_id", "user_id", "sub"); conflict {
+		return false
+	}
 	if key := jsonString(left, "OPENAI_API_KEY"); key != "" || jsonString(right, "OPENAI_API_KEY") != "" {
 		return key != "" && key == jsonString(right, "OPENAI_API_KEY")
 	}
@@ -432,11 +454,17 @@ func sameCodexIdentity(live, saved []byte) bool {
 	if leftTokens == nil || rightTokens == nil {
 		return false
 	}
+	if _, conflict := credentialIDs(leftTokens, rightTokens, "account_id", "user_id", "sub"); conflict {
+		return false
+	}
 	if jsonString(leftTokens, "account_id") != jsonString(rightTokens, "account_id") {
 		return false
 	}
 	leftClaims := codexIDTokenClaims(leftTokens)
 	rightClaims := codexIDTokenClaims(rightTokens)
+	if l, r := codexClaim(leftClaims, "sub"), codexClaim(rightClaims, "sub"); l != "" && r != "" && l != r {
+		return false
+	}
 	for _, key := range []string{"chatgpt_user_id", "sub", "email"} {
 		l, r := codexClaim(leftClaims, key), codexClaim(rightClaims, key)
 		if l == "" && r == "" {
@@ -468,24 +496,9 @@ func codexClaim(claims map[string]any, key string) string {
 	return jsonString(auth, key)
 }
 
-func sameAccountIdentity(live, saved []byte) bool {
-	left, okL := jsonObject(live)
-	right, okR := jsonObject(saved)
-	if !okL || !okR {
-		return false
-	}
-	for _, key := range []string{"account_id", "user_id", "email", "sub"} {
-		id := jsonString(left, key)
-		if id != "" && id == jsonString(right, key) {
-			return true
-		}
-	}
-	return false
-}
-
 func jsonObject(data []byte) (map[string]any, bool) {
 	var value map[string]any
-	if json.Unmarshal(data, &value) != nil || value == nil {
+	if decodeJSONNumbers(data, &value) != nil || value == nil {
 		return nil, false
 	}
 	return value, true

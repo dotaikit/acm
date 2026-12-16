@@ -5,8 +5,85 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"strconv"
 	"strings"
 )
+
+// Keep ordinary field names compatible with the tracked-field lists. Quote
+// individual segments that could be mistaken for separators or a whole file.
+func jsonPathPart(name string) string {
+	if name == "" || name == opaqueKey || strings.ContainsAny(name, ".\"\x00") {
+		return strconv.Quote(name)
+	}
+	return name
+}
+
+func jsonPathSegments(key string) []string {
+	var path []string
+	for {
+		if quoted, err := strconv.QuotedPrefix(key); err == nil && key[0] == '"' {
+			rest := key[len(quoted):]
+			if rest == "" || rest[0] == '.' {
+				part, _ := strconv.Unquote(quoted)
+				path = append(path, part)
+				if rest == "" {
+					return path
+				}
+				key = rest[1:]
+				continue
+			}
+		}
+		part, rest, more := strings.Cut(key, ".")
+		path = append(path, part)
+		if !more {
+			return path
+		}
+		key = rest
+	}
+}
+
+// A leaf preimage cannot restore an ancestor or a subtree that would be
+// displaced. An empty object is also a leaf, as removal prunes empty parents.
+func checkJSONShapes(file string, data []byte, writes map[string]string, deletes []string) error {
+	if len(data) == 0 || len(writes)+len(deletes) == 0 {
+		return nil
+	}
+	root, ok := jsonObject(data)
+	if !ok {
+		return invalidJSONFile(file)
+	}
+	conflicts := map[string]bool{}
+	for _, key := range append(sortedKeys(writes), deletes...) {
+		raw, writing := writes[key]
+		obj := root
+		parts := jsonPathSegments(key)
+		var prefix string
+		for i, part := range parts {
+			value, found := obj[part]
+			if !found {
+				break
+			}
+			if i > 0 {
+				prefix += "."
+			}
+			prefix += jsonPathPart(part)
+			child, object := value.(map[string]any)
+			if i == len(parts)-1 {
+				if len(child) != 0 || (writing && object != (raw == "{}")) {
+					conflicts[prefix] = true
+				}
+			} else if len(child) == 0 {
+				conflicts[prefix] = true
+				break
+			}
+			obj = child
+		}
+	}
+	if len(conflicts) > 0 {
+		return fail(1, file+" has an incompatible JSON shape at "+strings.Join(sortedKeys(conflicts), ", "), nothingChanged, "Use the same object structure in both files and retry")
+	}
+	return nil
+}
 
 // The JSON editor below changes one member at a time and leaves every other
 // byte of the file in place: untouched values, key order, whitespace, and

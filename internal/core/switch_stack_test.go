@@ -147,9 +147,9 @@ func TestStackRemoveCurrentConfig(t *testing.T) {
 			live := filepath.Join(home, ".codex")
 			configs := filepath.Join(home, ".acm", "configs", "codex")
 			base := "model = \"base\"\nsandbox_mode = \"read-only\"\n"
-			mustWrite(t, filepath.Join(live, "auth.json"), "base-auth\n")
+			mustWrite(t, filepath.Join(live, "auth.json"), `{"token":"base-auth"}`)
 			mustWrite(t, filepath.Join(live, "config.toml"), base)
-			mustWrite(t, filepath.Join(configs, "a", "auth.json"), "saved-auth\n")
+			mustWrite(t, filepath.Join(configs, "a", "auth.json"), `{"token":"saved-auth"}`)
 			mustWrite(t, filepath.Join(configs, "a", "config.toml"), "model = \"saved\"\nmodel_provider = \"openai\"\n")
 			mustWrite(t, filepath.Join(configs, "b", "config.toml"), "model = \"other\"\n")
 			if _, err := ApplySwitch(home, "codex", "a"); err != nil {
@@ -198,7 +198,7 @@ func TestStackRemoveCurrentConfig(t *testing.T) {
 				if got := string(mustRead(t, configPath)); got != base {
 					t.Fatalf("live config = %q, want %q", got, base)
 				}
-				if got := string(mustRead(t, filepath.Join(live, "auth.json"))); got != "base-auth\n" {
+				if got := string(mustRead(t, filepath.Join(live, "auth.json"))); got != `{"token":"base-auth"}` {
 					t.Fatalf("live auth = %q", got)
 				}
 				for _, path := range []string{stackPath, filepath.Join(configs, "a"),
@@ -221,7 +221,7 @@ func TestStackRemoveCurrentConfig(t *testing.T) {
 				}
 			}
 			for path, want := range map[string]string{configPath: before, stackPath: stack,
-				filepath.Join(live, "auth.json"): "saved-auth\n", filepath.Join(configs, "a", "config.toml"): saved} {
+				filepath.Join(live, "auth.json"): `{"token":"saved-auth"}`, filepath.Join(configs, "a", "config.toml"): saved} {
 				if got := string(mustRead(t, path)); got != want {
 					t.Errorf("%s = %q, want %q", path, got, want)
 				}
@@ -236,9 +236,9 @@ func TestStackRetriesInterruptedCurrentRemoval(t *testing.T) {
 	auth := filepath.Join(live, "auth.json")
 	toml := filepath.Join(live, "config.toml")
 	saved := switchConfigDir(home, "codex", "a")
-	mustWrite(t, auth, "base-auth\n")
+	mustWrite(t, auth, `{"token":"base-auth"}`)
 	mustWrite(t, toml, "model = \"base\"\n")
-	mustWrite(t, filepath.Join(saved, "auth.json"), "saved-auth\n")
+	mustWrite(t, filepath.Join(saved, "auth.json"), `{"token":"saved-auth"}`)
 	mustWrite(t, filepath.Join(saved, "config.toml"), "model = \"saved\"\n")
 	if _, err := ApplySwitch(home, "codex", "a"); err != nil {
 		t.Fatal(err)
@@ -246,15 +246,15 @@ func TestStackRetriesInterruptedCurrentRemoval(t *testing.T) {
 	journal := stackJournal{
 		Remove: "a",
 		Preimage: map[string]string{
-			auth: stackBytesHash([]byte("saved-auth\n")),
+			auth: stackBytesHash([]byte(`{"token":"saved-auth"}`)),
 			toml: stackBytesHash([]byte("model = \"saved\"\n")),
 		},
-		Files: map[string]string{auth: "base-auth\n", toml: "model = \"base\"\n"},
+		Files: map[string]string{auth: `{"token":"base-auth"}`, toml: "model = \"base\"\n"},
 	}
 	if err := writeStackJournal(home, "codex", journal); err != nil {
 		t.Fatal(err)
 	}
-	mustWrite(t, auth, "base-auth\n")
+	mustWrite(t, auth, `{"token":"base-auth"}`)
 	if _, err := SwitchRemove(home, "codex", "a"); err != nil {
 		t.Fatal(err)
 	}
@@ -391,11 +391,11 @@ func TestStackCustomFieldAddKeepsPendingChanges(t *testing.T) {
 func TestStackSwitchOverlaysSetFieldsAndRestoresBase(t *testing.T) {
 	home := t.TempDir()
 	mustWrite(t, filepath.Join(home, ".codex", "config.toml"), "model = \"base\"\nsandbox_mode = \"read-only\"\n")
-	mustWrite(t, filepath.Join(home, ".codex", "auth.json"), "base-auth\n")
+	mustWrite(t, filepath.Join(home, ".codex", "auth.json"), `{"token":"base-auth"}`)
 	mustWrite(t, filepath.Join(home, ".acm", "configs", "codex", "a", "config.toml"), "model = \"a\"\n")
-	mustWrite(t, filepath.Join(home, ".acm", "configs", "codex", "a", "auth.json"), "auth-a\n")
+	mustWrite(t, filepath.Join(home, ".acm", "configs", "codex", "a", "auth.json"), `{"token":"auth-a"}`)
 	mustWrite(t, filepath.Join(home, ".acm", "configs", "codex", "b", "config.toml"), "model = \"b\"\n")
-	mustWrite(t, filepath.Join(home, ".acm", "configs", "codex", "b", "auth.json"), "auth-a\n")
+	mustWrite(t, filepath.Join(home, ".acm", "configs", "codex", "b", "auth.json"), `{"token":"auth-a"}`)
 
 	if _, err := ApplySwitch(home, "codex", "a"); err != nil {
 		t.Fatal(err)
@@ -2531,6 +2531,36 @@ func TestStackFieldAddRejectsObjects(t *testing.T) {
 	}
 	if _, err := AddSwitchField(home, "claude", "settings.json", "statusLine.command"); err != nil {
 		t.Errorf("add leaf = %v", err)
+	}
+}
+
+func TestFieldAddRejectsTomlTables(t *testing.T) {
+	const inline = `custom_mode = { keep = "base", speed = 1 }`
+	for _, tc := range []struct{ name, data, key, leaf string }{
+		{"inline", inline, "custom_mode", "custom_mode.keep"},
+		{"nested", `custom_mode = { nested = { speed = 1 } }`, "custom_mode.nested", "custom_mode.nested.speed"},
+		{"empty inline", "custom_mode = {}", "custom_mode", ""},
+		{"empty standard", "[custom_mode]", "custom_mode", ""},
+	} {
+		for _, location := range []string{"live", "saved"} {
+			t.Run(tc.name+"/"+location, func(t *testing.T) {
+				home := t.TempDir()
+				dir := filepath.Join(home, ".codex")
+				if location == "saved" {
+					mustWrite(t, filepath.Join(dir, "config.toml"), "custom_mode = 1")
+					dir = switchConfigDir(home, "codex", "work")
+					mustWrite(t, filepath.Join(dir, "auth.json"), "{}")
+				}
+				mustWrite(t, filepath.Join(dir, "config.toml"), tc.data)
+				_, err := AddSwitchField(home, "codex", "config.toml", tc.key)
+				if err == nil || !strings.Contains(err.Error(), "Only a leaf field can be added") || !strings.Contains(err.Error(), tc.leaf) {
+					t.Fatalf("add %s = %v, want leaf guidance %q", tc.key, err, tc.leaf)
+				}
+				if tc.leaf != "" && !strings.Contains(err.Error(), "separate assignment") {
+					t.Errorf("missing guidance for the inline leaf: %v", err)
+				}
+			})
+		}
 	}
 }
 

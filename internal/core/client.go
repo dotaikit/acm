@@ -405,7 +405,9 @@ func managedTreeFailure(id, path string, err error) error {
 }
 
 func ClientEnvLine(home string) string {
-	return fmt.Sprintf("export PATH=\"%s/.acm/bin:$PATH\"", home)
+	// Only $PATH should expand inside the shell's double quotes.
+	escape := strings.NewReplacer(`\`, `\\`, `"`, `\"`, `$`, `\$`, "`", "\\`")
+	return fmt.Sprintf("export PATH=\"%s/.acm/bin:$PATH\"", escape.Replace(home))
 }
 
 var managedVersionPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._+-]*(~[0-9]+)?$`)

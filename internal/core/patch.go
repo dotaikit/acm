@@ -1,9 +1,6 @@
 package core
 
-import (
-	"encoding/json"
-	"strings"
-)
+import "strings"
 
 type AccountPatch struct {
 	SchemaVersion   string            `json:"schemaVersion,omitempty"`
@@ -18,7 +15,7 @@ type AccountPatch struct {
 
 func extractClaudePatch(data []byte, overlay SchemaOverlay, schemaVersion string, known []string) (AccountPatch, error) {
 	var doc map[string]any
-	if err := json.Unmarshal(data, &doc); err != nil {
+	if err := decodeJSONNumbers(data, &doc); err != nil {
 		return AccountPatch{}, err
 	}
 	patch := AccountPatch{SchemaVersion: schemaVersion, KnownKeys: known, Env: map[string]string{}}

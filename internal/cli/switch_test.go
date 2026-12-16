@@ -74,12 +74,14 @@ func TestSwitchCodexCopiesFilesAndWritesMode(t *testing.T) {
 	markInstalled(t, home, "codex")
 	seedSwitchConfigs(t, home)
 	target := filepath.Join(home, "other-auth.json")
-	mustWriteFile(t, target, "old-target\n", 0o600)
+	configTarget := filepath.Join(home, "other-config.toml")
+	mustWriteFile(t, target, `{"token":"old-target"}`, 0o600)
+	mustWriteFile(t, configTarget, "model = 'old-target'\n", 0o600)
 	if err := os.MkdirAll(filepath.Join(home, ".codex"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	makeTestSymlink(t, target, filepath.Join(home, ".codex", "auth.json"))
-	makeTestSymlink(t, target, filepath.Join(home, ".codex", "config.toml"))
+	makeTestSymlink(t, configTarget, filepath.Join(home, ".codex", "config.toml"))
 
 	var stdout, stderr bytes.Buffer
 	code := RunWithOptions([]string{"config", "use", "codex", "apikey"}, &stdout, &stderr, Options{Home: home})
@@ -92,11 +94,10 @@ func TestSwitchCodexCopiesFilesAndWritesMode(t *testing.T) {
 	if strings.Contains(stdout.String(), "api-auth") {
 		t.Fatalf("exit %d field stdout", code)
 	}
-	assertRegularFile(t, filepath.Join(home, ".codex", "auth.json"), "api-auth\n")
-	assertRegularFile(t, filepath.Join(home, ".codex", "config.toml"), "api-config\n")
-	if got, err := os.ReadFile(target); err != nil || string(got) != "old-target\n" {
-		t.Fatalf("symlink target changed: %q %v", got, err)
-	}
+	assertRegularFile(t, filepath.Join(home, ".codex", "auth.json"), `{"token":"api-auth"}`)
+	assertRegularFile(t, filepath.Join(home, ".codex", "config.toml"), "model = 'api-config'\n")
+	assertRegularFile(t, target, `{"token":"old-target"}`)
+	assertRegularFile(t, configTarget, "model = 'old-target'\n")
 	mode, err := os.ReadFile(filepath.Join(home, ".codex", ".mode"))
 	if err != nil || string(mode) != "apikey\n" {
 		t.Fatalf("mode = %q %v", mode, err)
@@ -125,15 +126,15 @@ func TestSwitchStatusDetectsMatchDriftAndMissing(t *testing.T) {
 		t.Fatalf("missing stdout = %q, exit = %d", stdout.String(), code)
 	}
 
-	mustWriteFile(t, filepath.Join(home, ".codex", "auth.json"), "api-auth\n", 0o600)
-	mustWriteFile(t, filepath.Join(home, ".codex", "config.toml"), "other\n", 0o600)
+	mustWriteFile(t, filepath.Join(home, ".codex", "auth.json"), `{"token":"api-auth"}`, 0o600)
+	mustWriteFile(t, filepath.Join(home, ".codex", "config.toml"), "model = 'other'\n", 0o600)
 	stdout.Reset()
 	code = RunWithOptions([]string{"config", "status", "codex"}, &stdout, &stderr, Options{Home: home})
 	if code != 0 || stdout.String() != "Current config: unknown\n" {
 		t.Fatalf("drift stdout = %q", stdout.String())
 	}
 
-	mustWriteFile(t, filepath.Join(home, ".codex", "config.toml"), "api-config\n", 0o600)
+	mustWriteFile(t, filepath.Join(home, ".codex", "config.toml"), "model = 'api-config'\n", 0o600)
 	stdout.Reset()
 	code = RunWithOptions([]string{"config", "status", "codex"}, &stdout, &stderr, Options{Home: home})
 	if code != 0 || stdout.String() != "Current config: unknown\n" {
@@ -513,6 +514,70 @@ func TestSwitchClientFirstCreatePromptsForName(t *testing.T) {
 	}
 }
 
+func TestShowCodexEndpoint(t *testing.T) {
+	const top = `openai_base_url = "https://relay.example/v1"`
+	for _, tc := range []struct{ name, config, want string }{
+		{"default", top, "https://relay.example/v1"},
+		{"redacted", `model_provider = "openai"
+openai_base_url = "https://relay.example/v1?key=private"`, "https://relay.example/v1?[redacted]"},
+		{"custom", top + `
+model_provider = "work"
+[model_providers.work]
+base_url = "https://custom.example/v2"`, "https://custom.example/v2"},
+		{"inline provider", top + `
+model_provider = 'work'
+model_providers.work = { base_url = 'https://custom.example/v1' }`, "https://custom.example/v1"},
+		{"no provider URL", top + `
+model_provider = "work"`, "https://relay.example/v1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home := t.TempDir()
+			seedSwitchAccount(t, home, "codex", "work", "", map[string]string{
+				"auth.json": `{"OPENAI_API_KEY":"fixture"}`, "config.toml": tc.config,
+			})
+			code, stdout, stderr := run3(t, home, false, "", "config", "show", "codex", "work")
+			if code != 0 || !strings.Contains(strings.Join(strings.Fields(stdout), " "), "Endpoint: "+tc.want) || strings.Contains(stdout+stderr, "private") {
+				t.Errorf("show = %d %q %q, want %q", code, stdout, stderr, tc.want)
+			}
+			code, stdout, stderr = run3(t, home, false, "", "config", "show", "codex", "work", "--json")
+			var detail configShowJSON
+			if code != 0 || json.Unmarshal([]byte(stdout), &detail) != nil || detail.Endpoint != tc.want || strings.Contains(stdout+stderr, "private") {
+				t.Errorf("show --json = %d %q %q, want %q", code, stdout, stderr, tc.want)
+			}
+		})
+	}
+}
+
+func TestDescriptionEditRecoversJournal(t *testing.T) {
+	home := t.TempDir()
+	markInstalled(t, home, "claude")
+	seedSwitchAccount(t, home, "claude", "work", "original", map[string]string{"settings.json": `{"model":"test"}`})
+	if code, _, stderr := run3(t, home, false, "", "config", "use", "claude", "work"); code != 0 {
+		t.Fatalf("use = %d %q", code, stderr)
+	}
+	journal := filepath.Join(home, ".acm", "applied", "claude", "journal.json")
+	configs := filepath.Join(home, ".acm", "configs", "claude")
+	meta := filepath.Join(configs, "work", "meta.json")
+	before := mustReadCLI(t, meta)
+	mustWriteFile(t, journal, "{", 0o600)
+	code, _, stderr := run3(t, home, false, "", "config", "edit", "claude", "work", "--description", "updated")
+	if code != 1 || !strings.Contains(stderr, "cannot read switch journal") {
+		t.Errorf("edit with broken journal = %d %q", code, stderr)
+	}
+	if !bytes.Equal(mustReadCLI(t, meta), before) || string(mustReadCLI(t, journal)) != "{" {
+		t.Error("edit changed metadata or the broken journal")
+	}
+	mustWriteFile(t, journal, `{"renameFrom":"work","renameTo":"new","current":true}`, 0o600)
+	code, _, stderr = run3(t, home, false, "", "config", "edit", "claude", "new", "--description", "renamed")
+	if code != 0 {
+		t.Fatalf("edit with pending rename = %d %q", code, stderr)
+	}
+	assertJSONFile(t, filepath.Join(configs, "new", "meta.json"), `{"description":"renamed"}`)
+	if _, err := os.Stat(journal); !os.IsNotExist(err) {
+		t.Fatalf("journal after rename = %v", err)
+	}
+}
+
 func TestSwitchShowAndEditCommands(t *testing.T) {
 	home := t.TempDir()
 	markInstalled(t, home, "gemini")
@@ -736,8 +801,8 @@ func TestSwitchSaveWarnsAboutReplacingAuthFiles(t *testing.T) {
 func TestSwitchAddAndRemoveConfig(t *testing.T) {
 	home := t.TempDir()
 	markInstalled(t, home, "codex", "claude")
-	mustWriteFile(t, filepath.Join(home, ".codex", "auth.json"), "proxy-auth\n", 0o600)
-	mustWriteFile(t, filepath.Join(home, ".codex", "config.toml"), "proxy-config\n", 0o600)
+	mustWriteFile(t, filepath.Join(home, ".codex", "auth.json"), `{"token":"proxy-auth"}`, 0o600)
+	mustWriteFile(t, filepath.Join(home, ".codex", "config.toml"), "model = 'proxy-config'\n", 0o600)
 	liveAuth := filepath.Join(home, ".codex", "auth.json")
 	before, err := os.ReadFile(liveAuth)
 	if err != nil {
@@ -753,7 +818,7 @@ func TestSwitchAddAndRemoveConfig(t *testing.T) {
 	if err != nil || !bytes.Equal(before, after) {
 		t.Fatalf("add changed live auth: %q %v", after, err)
 	}
-	assertRegularFile(t, filepath.Join(home, ".acm", "configs", "codex", "proxy", "auth.json"), "proxy-auth\n")
+	assertRegularFile(t, filepath.Join(home, ".acm", "configs", "codex", "proxy", "auth.json"), `{"token":"proxy-auth"}`)
 
 	stdout.Reset()
 	stderr.Reset()
@@ -761,7 +826,7 @@ func TestSwitchAddAndRemoveConfig(t *testing.T) {
 	if code != 1 || stderr.String() != "acm: error: a codex config named \"proxy\" already exists. Nothing was changed. Choose another name, or run 'acm config remove codex proxy' first.\n" {
 		t.Fatalf("duplicate exit = %d, stderr = %q", code, stderr.String())
 	}
-	assertRegularFile(t, filepath.Join(home, ".acm", "configs", "codex", "proxy", "auth.json"), "proxy-auth\n")
+	assertRegularFile(t, filepath.Join(home, ".acm", "configs", "codex", "proxy", "auth.json"), `{"token":"proxy-auth"}`)
 
 	stdout.Reset()
 	stderr.Reset()
@@ -804,8 +869,8 @@ func TestSwitchAddAndRemoveConfig(t *testing.T) {
 	if !strings.HasSuffix(backup, "-removed") {
 		t.Fatalf("backup = %q", backup)
 	}
-	assertRegularFile(t, filepath.Join(backup, "auth.json"), "proxy-auth\n")
-	assertRegularFile(t, liveAuth, "proxy-auth\n")
+	assertRegularFile(t, filepath.Join(backup, "auth.json"), `{"token":"proxy-auth"}`)
+	assertRegularFile(t, liveAuth, `{"token":"proxy-auth"}`)
 	if _, err := os.Stat(filepath.Join(home, ".acm", "active.json")); !os.IsNotExist(err) {
 		t.Fatalf("active.json was written: %v", err)
 	}
@@ -829,12 +894,12 @@ func TestSwitchDiffApplyAndConflictConfirm(t *testing.T) {
 	home := t.TempDir()
 	markInstalled(t, home, "codex")
 	mustWriteFile(t, filepath.Join(home, ".codex", "config.toml"), "model = \"saved\"\nsandbox_mode = \"read-only\"\n", 0o600)
-	mustWriteFile(t, filepath.Join(home, ".codex", "auth.json"), "auth\n", 0o600)
+	mustWriteFile(t, filepath.Join(home, ".codex", "auth.json"), "{}", 0o600)
 	mustWriteFile(t, filepath.Join(home, ".acm", "configs", "codex", "apikey", "config.toml"), "model = \"saved\"\n", 0o600)
-	mustWriteFile(t, filepath.Join(home, ".acm", "configs", "codex", "apikey", "auth.json"), "auth\n", 0o600)
+	mustWriteFile(t, filepath.Join(home, ".acm", "configs", "codex", "apikey", "auth.json"), "{}", 0o600)
 	mustWriteFile(t, filepath.Join(home, ".acm", "configs", "codex", "apikey", "meta.json"), "{}\n", 0o600)
 	mustWriteFile(t, filepath.Join(home, ".acm", "configs", "codex", "other", "config.toml"), "model = \"other\"\n", 0o600)
-	mustWriteFile(t, filepath.Join(home, ".acm", "configs", "codex", "other", "auth.json"), "auth\n", 0o600)
+	mustWriteFile(t, filepath.Join(home, ".acm", "configs", "codex", "other", "auth.json"), "{}", 0o600)
 
 	var stdout, stderr bytes.Buffer
 	code := RunWithOptions([]string{"config", "diff"}, &stdout, &stderr, Options{Home: home, IsTerminal: func() bool { return false }})
@@ -944,12 +1009,12 @@ func markInstalled(t *testing.T, home string, ids ...string) {
 func seedSwitchConfigs(t *testing.T, home string) {
 	t.Helper()
 	seedSwitchAccount(t, home, "codex", "apikey", "relay.example", map[string]string{
-		"auth.json":   "api-auth\n",
-		"config.toml": "api-config\n",
+		"auth.json":   `{"token":"api-auth"}`,
+		"config.toml": "model = 'api-config'\n",
 	})
 	seedSwitchAccount(t, home, "codex", "chatgpt", "ChatGPT account", map[string]string{
-		"auth.json":   "chat-auth\n",
-		"config.toml": "chat-config\n",
+		"auth.json":   `{"token":"chat-auth"}`,
+		"config.toml": "model = 'chat-config'\n",
 	})
 	seedSwitchAccount(t, home, "claude", "claude", "Official Claude account", map[string]string{
 		"settings.json": "{\"env\":{\"ANTHROPIC_BASE_URL\":\"https://claude.example\"}}\n",
@@ -1145,10 +1210,10 @@ func TestSwitchApplyOffersNoAdoptionForCodexClientState(t *testing.T) {
 	home := t.TempDir()
 	markInstalled(t, home, "codex")
 	mustWriteFile(t, filepath.Join(home, ".codex", "config.toml"), "model = \"a\"\n", 0o600)
-	mustWriteFile(t, filepath.Join(home, ".codex", "auth.json"), "auth\n", 0o600)
+	mustWriteFile(t, filepath.Join(home, ".codex", "auth.json"), "{}", 0o600)
 	codex := filepath.Join(home, ".acm", "configs", "codex", "apikey")
 	mustWriteFile(t, filepath.Join(codex, "config.toml"), "model = \"a\"\n", 0o600)
-	mustWriteFile(t, filepath.Join(codex, "auth.json"), "auth\n", 0o600)
+	mustWriteFile(t, filepath.Join(codex, "auth.json"), "{}", 0o600)
 	run := func(stdin string, args ...string) (int, string, string) {
 		t.Helper()
 		var stdout, stderr bytes.Buffer
@@ -1183,10 +1248,10 @@ func TestSwitchApplyOffersOnlyChangedGroupsAndClaudeLabelsCarrySource(t *testing
 	home := t.TempDir()
 	markInstalled(t, home, "codex", "claude")
 	mustWriteFile(t, filepath.Join(home, ".codex", "config.toml"), "model = \"a\"\n", 0o600)
-	mustWriteFile(t, filepath.Join(home, ".codex", "auth.json"), "auth\n", 0o600)
+	mustWriteFile(t, filepath.Join(home, ".codex", "auth.json"), "{}", 0o600)
 	codex := filepath.Join(home, ".acm", "configs", "codex", "apikey")
 	mustWriteFile(t, filepath.Join(codex, "config.toml"), "model = \"a\"\n", 0o600)
-	mustWriteFile(t, filepath.Join(codex, "auth.json"), "auth\n", 0o600)
+	mustWriteFile(t, filepath.Join(codex, "auth.json"), "{}", 0o600)
 	claude := filepath.Join(home, ".acm", "configs", "claude", "work")
 	mustWriteFile(t, filepath.Join(claude, "settings.json"), "{\"model\":\"opus\",\"env\":{\"ANTHROPIC_MODEL\":\"relay-a\"}}\n", 0o600)
 	run := func(stdin string, args ...string) (int, string, string) {

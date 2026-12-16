@@ -289,9 +289,9 @@ func TestCodexSwitchRestoresFilesAfterAuthWrite(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			home := t.TempDir()
 			dir := filepath.Join(home, ".acm", "configs", "codex", "apikey")
-			mustWrite(t, filepath.Join(dir, "auth.json"), "saved-auth\n")
+			mustWrite(t, filepath.Join(dir, "auth.json"), `{"token":"saved-auth"}`)
 			mustWrite(t, filepath.Join(dir, "config.toml"), "model = \"saved\"\n")
-			mustWrite(t, filepath.Join(home, ".codex", "auth.json"), "live-auth\n")
+			mustWrite(t, filepath.Join(home, ".codex", "auth.json"), `{"token":"live-auth"}`)
 			mustWrite(t, filepath.Join(home, ".codex", "config.toml"), "model = \"live\"\n")
 			mustWrite(t, filepath.Join(home, ".codex", ".mode"), "old\n")
 			if test.setup != nil {
@@ -314,7 +314,7 @@ func TestCodexSwitchRestoresFilesAfterAuthWrite(t *testing.T) {
 			if _, err := ApplySwitch(home, "codex", "apikey"); err == nil {
 				t.Fatal("switch succeeded")
 			}
-			if string(mustRead(t, filepath.Join(home, ".codex", "auth.json"))) != "live-auth\n" {
+			if string(mustRead(t, filepath.Join(home, ".codex", "auth.json"))) != `{"token":"live-auth"}` {
 				t.Fatal("auth.json was not restored")
 			}
 			if string(mustRead(t, filepath.Join(home, ".codex", "config.toml"))) != "model = \"live\"\n" {

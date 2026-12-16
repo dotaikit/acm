@@ -33,6 +33,13 @@ type MigrateStep struct {
 
 // PlanMigrate decides what migrate does for each client without writing.
 func PlanMigrate(home string) ([]MigrateStep, error) {
+	// Reading status can refresh credentials. Check every record before
+	// allowing even the first client to do that.
+	for _, spec := range switchClients() {
+		if err := checkMigrateRecord(home, spec); err != nil {
+			return nil, err
+		}
+	}
 	var steps []MigrateStep
 	for _, spec := range switchClients() {
 		step, err := planMigrateClient(home, spec)
@@ -42,6 +49,31 @@ func PlanMigrate(home string) ([]MigrateStep, error) {
 		steps = append(steps, step)
 	}
 	return steps, nil
+}
+
+func checkMigrateRecord(home string, spec switchClientSpec) error {
+	name := stackCurrentName(home, spec.id)
+	if name == "" || stackConfigExists(home, spec, name) {
+		return nil
+	}
+	unlock, err := lockSwitchClient(home, spec.id)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	name = stackCurrentName(home, spec.id)
+	if name != "" && !stackConfigExists(home, spec, name) {
+		// A pending rename or removal can temporarily move this directory.
+		// Let the locked status check finish recovery before deciding.
+		if _, err := readStackJournal(home, spec.id); errors.Is(err, os.ErrNotExist) {
+			return migrateMissingConfig(spec.id, name)
+		}
+	}
+	return nil
+}
+
+func migrateMissingConfig(client, name string) error {
+	return fail(1, client+" config "+name+" is missing", nothingChanged, "Restore its saved directory or run 'acm config use "+client+" <name>' to switch to another config")
 }
 
 func planMigrateClient(home string, spec switchClientSpec) (MigrateStep, error) {
@@ -61,6 +93,8 @@ func planMigrateClient(home string, spec switchClientSpec) (MigrateStep, error) 
 	}
 	step.Status = status
 	switch status.State {
+	case StateMissingConfig:
+		return step, migrateMissingConfig(spec.id, status.Name)
 	case StateNotConfigured:
 		step.Action = MigrateSkip
 	case StateCurrent:
@@ -97,6 +131,38 @@ func planMigrateClient(home string, spec switchClientSpec) (MigrateStep, error) 
 // ApplyMigrate saves the configs a plan creates. Steps with another action
 // are returned unchanged. It stops at the first failure.
 func ApplyMigrate(home string, steps []MigrateStep) ([]MigrateStep, error) {
+	// Confirmation can take time. Recheck all clients before creating any
+	// config and keep their locks through import and record publication.
+	for _, step := range steps {
+		if step.Status.State == StateNotInstalled {
+			continue
+		}
+		spec, ok := switchSpec(step.Client)
+		if !ok {
+			return nil, unknownClient(step.Client)
+		}
+		unlock, err := lockSwitchClient(home, step.Client)
+		if err != nil {
+			return nil, err
+		}
+		defer unlock()
+		if err := checkMigrateRecord(home, spec); err != nil {
+			return nil, err
+		}
+	}
+	for _, step := range steps {
+		if step.Action != MigrateCreate {
+			continue
+		}
+		spec, _ := switchSpec(step.Client)
+		current, err := planMigrateClient(home, spec)
+		if err != nil {
+			return nil, err
+		}
+		if current.Action != step.Action || current.Name != step.Name {
+			return nil, fail(1, step.Client+" changed since migration was planned", nothingChanged, "Run 'acm client migrate' again")
+		}
+	}
 	out := append([]MigrateStep(nil), steps...)
 	for i, step := range out {
 		if step.Action != MigrateCreate {
@@ -116,11 +182,6 @@ func ApplyMigrate(home string, steps []MigrateStep) ([]MigrateStep, error) {
 // the client's current config, the way adoption records one, so a second
 // migrate reports it as saved.
 func recordMigratedConfig(home, client, name string) error {
-	unlock, err := lockSwitchClient(home, client)
-	if err != nil {
-		return err
-	}
-	defer unlock()
 	spec, _ := switchSpec(client)
 	config, ok := findSwitchConfig(home, spec, name)
 	if !ok {

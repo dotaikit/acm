@@ -9,7 +9,7 @@ import (
 
 func TestSwitchKeepsDotaiFrameworkFields(t *testing.T) {
 	home := t.TempDir()
-	mustWrite(t, filepath.Join(home, ".acm", "configs", "codex", "apikey", "auth.json"), "api-auth\n")
+	mustWrite(t, filepath.Join(home, ".acm", "configs", "codex", "apikey", "auth.json"), `{"token":"api-auth"}`)
 	mustWrite(t, filepath.Join(home, ".acm", "configs", "codex", "apikey", "config.toml"), "model_provider = \"relay\"\napproval_policy = \"never\"\n\n[model_providers.relay]\nbase_url = \"https://proxy.example\"\n")
 	mustWrite(t, filepath.Join(home, ".codex", "config.toml"), "sandbox_mode = \"workspace-write\"\n\n[sandbox_workspace_write]\nwritable_roots = [\"/dotai\"]\n\n[projects.\"/dotai\"]\ntrust_level = \"trusted\"\n")
 	mustWrite(t, filepath.Join(home, ".acm", "configs", "claude", "relay", "settings.json"), "{\"env\":{\"ANTHROPIC_BASE_URL\":\"https://relay.example\"},\"model\":\"relay-model\",\"permissions\":{\"allow\":[\"Bash(rm:*)\"]}}\n")
@@ -54,7 +54,7 @@ func TestSwitchKeepsDotaiFrameworkFields(t *testing.T) {
 	if err != nil || status != "current config: apikey (edited, base edited)" {
 		t.Fatalf("account edit status = %q %v", status, err)
 	}
-	mustWrite(t, filepath.Join(home, ".codex", "auth.json"), "chat-auth\n")
+	mustWrite(t, filepath.Join(home, ".codex", "auth.json"), `{"token":"chat-auth"}`)
 	mustWrite(t, filepath.Join(home, ".codex", "config.toml"), "model_provider = \"openai\"\nsandbox_mode = \"read-only\"\n")
 	status, err = statusLine(home, "codex")
 	if err != nil || !strings.Contains(status, "apikey") || !strings.Contains(status, "edited") {

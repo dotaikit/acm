@@ -351,10 +351,20 @@ func tomlShapeConflicts(text string, writes map[string]string, deletes []string)
 		}
 		key := tomlKeySegments(name)
 		id := tomlPathID(key)
+		raw := writes[name]
+		if tomlArrayRaw(raw) {
+			for n := 1; n <= len(key); n++ {
+				shape, ok := shapes[tomlPathID(key[:n])]
+				if ok && ((n == len(key) && shape.form != tomlFormArrayTable) || (n < len(key) && shape.form != tomlFormTable)) {
+					report(key[:n], shape, "written as an array of tables", key)
+					break
+				}
+			}
+			continue
+		}
 		if inPlace[id] && !deleted[id] {
 			continue
 		}
-		raw := writes[name]
 		equals := tomlKeyDelimiter(raw, '=')
 		if equals < 0 {
 			continue
@@ -398,7 +408,7 @@ func tomlShapeConflicts(text string, writes map[string]string, deletes []string)
 			continue
 		}
 		shape, ok := all[id]
-		if !ok {
+		if !ok || shape.form == tomlFormArrayTable {
 			continue
 		}
 		parentDeleted := false
@@ -526,6 +536,16 @@ func checkTomlRender(before, after []byte, writes map[string]string, deletes []s
 			continue
 		}
 		raw := writes[name]
+		if tomlArrayRaw(raw) {
+			key := tomlKeySegments(name)
+			rawDoc, err := decodeTomlTree([]byte(raw))
+			want, found := tomlTreeValue(rawDoc, key)
+			got, ok := tomlTreeValue(afterDoc, key)
+			if err != nil || !found || !ok || !reflect.DeepEqual(got, want) {
+				unapplied[tomlPathText(key)] = true
+			}
+			continue
+		}
 		equals := tomlKeyDelimiter(raw, '=')
 		if equals < 0 {
 			continue

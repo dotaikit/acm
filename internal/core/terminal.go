@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"os/exec"
+	"syscall"
 )
 
 // terminalPrivateModeReset shows the cursor and disables mouse tracking.
@@ -31,6 +32,9 @@ func runPlain(path string, args, env []string, in, out, errOut *os.File) (int, e
 	}
 	var exitErr *exec.ExitError
 	if errors.As(err, &exitErr) {
+		if status, ok := exitErr.Sys().(syscall.WaitStatus); ok && status.Signaled() {
+			return 128 + int(status.Signal()), nil
+		}
 		return exitErr.ExitCode(), nil
 	}
 	return 127, err

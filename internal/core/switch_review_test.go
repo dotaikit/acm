@@ -134,11 +134,11 @@ func TestChangeRowsQualifyCollidingLabels(t *testing.T) {
 func TestThreeWaySwitchKeepsLiveOrStops(t *testing.T) {
 	home := t.TempDir()
 	mustWrite(t, filepath.Join(home, ".codex", "config.toml"), "model = \"a\"\nsandbox_mode = \"workspace-write\"\n")
-	mustWrite(t, filepath.Join(home, ".codex", "auth.json"), "auth-a\n")
+	mustWrite(t, filepath.Join(home, ".codex", "auth.json"), `{"token":"auth-a"}`)
 	mustWrite(t, filepath.Join(home, ".acm", "configs", "codex", "a", "config.toml"), "model = \"a\"\n")
-	mustWrite(t, filepath.Join(home, ".acm", "configs", "codex", "a", "auth.json"), "auth-a\n")
+	mustWrite(t, filepath.Join(home, ".acm", "configs", "codex", "a", "auth.json"), `{"token":"auth-a"}`)
 	mustWrite(t, filepath.Join(home, ".acm", "configs", "codex", "b", "config.toml"), "model = \"b\"\n")
-	mustWrite(t, filepath.Join(home, ".acm", "configs", "codex", "b", "auth.json"), "auth-b\n")
+	mustWrite(t, filepath.Join(home, ".acm", "configs", "codex", "b", "auth.json"), `{"token":"auth-b"}`)
 	if _, err := ApplySwitch(home, "codex", "a"); err != nil {
 		t.Fatal(err)
 	}
@@ -153,11 +153,11 @@ func TestThreeWaySwitchKeepsLiveOrStops(t *testing.T) {
 
 	home = t.TempDir()
 	mustWrite(t, filepath.Join(home, ".codex", "config.toml"), "model = \"a\"\n")
-	mustWrite(t, filepath.Join(home, ".codex", "auth.json"), "auth-a\n")
+	mustWrite(t, filepath.Join(home, ".codex", "auth.json"), `{"token":"auth-a"}`)
 	mustWrite(t, filepath.Join(home, ".acm", "configs", "codex", "a", "config.toml"), "model = \"a\"\n")
-	mustWrite(t, filepath.Join(home, ".acm", "configs", "codex", "a", "auth.json"), "auth-a\n")
+	mustWrite(t, filepath.Join(home, ".acm", "configs", "codex", "a", "auth.json"), `{"token":"auth-a"}`)
 	mustWrite(t, filepath.Join(home, ".acm", "configs", "codex", "b", "config.toml"), "model = \"a\"\n")
-	mustWrite(t, filepath.Join(home, ".acm", "configs", "codex", "b", "auth.json"), "auth-b\n")
+	mustWrite(t, filepath.Join(home, ".acm", "configs", "codex", "b", "auth.json"), `{"token":"auth-b"}`)
 	if _, err := ApplySwitch(home, "codex", "a"); err != nil {
 		t.Fatal(err)
 	}
@@ -172,11 +172,11 @@ func TestThreeWaySwitchKeepsLiveOrStops(t *testing.T) {
 
 	home = t.TempDir()
 	mustWrite(t, filepath.Join(home, ".codex", "config.toml"), "model = \"a\"\n")
-	mustWrite(t, filepath.Join(home, ".codex", "auth.json"), "auth-a\n")
+	mustWrite(t, filepath.Join(home, ".codex", "auth.json"), `{"token":"auth-a"}`)
 	mustWrite(t, filepath.Join(home, ".acm", "configs", "codex", "a", "config.toml"), "model = \"a\"\n")
-	mustWrite(t, filepath.Join(home, ".acm", "configs", "codex", "a", "auth.json"), "auth-a\n")
+	mustWrite(t, filepath.Join(home, ".acm", "configs", "codex", "a", "auth.json"), `{"token":"auth-a"}`)
 	mustWrite(t, filepath.Join(home, ".acm", "configs", "codex", "b", "config.toml"), "model = \"b\"\n")
-	mustWrite(t, filepath.Join(home, ".acm", "configs", "codex", "b", "auth.json"), "auth-b\n")
+	mustWrite(t, filepath.Join(home, ".acm", "configs", "codex", "b", "auth.json"), `{"token":"auth-b"}`)
 	if _, err := ApplySwitch(home, "codex", "a"); err != nil {
 		t.Fatal(err)
 	}
@@ -208,9 +208,9 @@ func TestThreeWaySwitchKeepsLiveOrStops(t *testing.T) {
 func TestSaveAndRestoreTrackedKeys(t *testing.T) {
 	home := t.TempDir()
 	mustWrite(t, filepath.Join(home, ".codex", "config.toml"), "model = \"saved\"\nsandbox_mode = \"read-only\"\n")
-	mustWrite(t, filepath.Join(home, ".codex", "auth.json"), "auth\n")
+	mustWrite(t, filepath.Join(home, ".codex", "auth.json"), "{}")
 	mustWrite(t, filepath.Join(home, ".acm", "configs", "codex", "apikey", "config.toml"), "model = \"saved\"\n")
-	mustWrite(t, filepath.Join(home, ".acm", "configs", "codex", "apikey", "auth.json"), "auth\n")
+	mustWrite(t, filepath.Join(home, ".acm", "configs", "codex", "apikey", "auth.json"), "{}")
 	if _, err := ApplySwitch(home, "codex", "apikey"); err != nil {
 		t.Fatal(err)
 	}
@@ -246,9 +246,9 @@ func TestSaveAndRestoreTrackedKeys(t *testing.T) {
 func TestSaveAdoptsUntrackedKey(t *testing.T) {
 	home := t.TempDir()
 	mustWrite(t, filepath.Join(home, ".codex", "config.toml"), "model = \"saved\"\nsandbox_mode = \"workspace-write\"\n")
-	mustWrite(t, filepath.Join(home, ".codex", "auth.json"), "auth\n")
+	mustWrite(t, filepath.Join(home, ".codex", "auth.json"), "{}")
 	mustWrite(t, filepath.Join(home, ".acm", "configs", "codex", "apikey", "config.toml"), "model = \"saved\"\n")
-	mustWrite(t, filepath.Join(home, ".acm", "configs", "codex", "apikey", "auth.json"), "auth\n")
+	mustWrite(t, filepath.Join(home, ".acm", "configs", "codex", "apikey", "auth.json"), "{}")
 	if _, err := ApplySwitch(home, "codex", "apikey"); err != nil {
 		t.Fatal(err)
 	}
@@ -260,7 +260,7 @@ func TestSaveAdoptsUntrackedKey(t *testing.T) {
 		t.Fatal("base key was saved into the config")
 	}
 	mustWrite(t, filepath.Join(home, ".acm", "configs", "codex", "other", "config.toml"), "model = \"other\"\n")
-	mustWrite(t, filepath.Join(home, ".acm", "configs", "codex", "other", "auth.json"), "auth\n")
+	mustWrite(t, filepath.Join(home, ".acm", "configs", "codex", "other", "auth.json"), "{}")
 	if _, err := ApplySwitch(home, "codex", "other"); err != nil {
 		t.Fatal(err)
 	}
@@ -357,10 +357,10 @@ const codexClientState = "[projects.\"/a\"]\ntrust_level = \"trusted\"\n\n[proje
 func TestSwitchDiffFoldsCodexClientState(t *testing.T) {
 	home := t.TempDir()
 	mustWrite(t, filepath.Join(home, ".codex", "config.toml"), "model = \"saved\"\n")
-	mustWrite(t, filepath.Join(home, ".codex", "auth.json"), "auth\n")
+	mustWrite(t, filepath.Join(home, ".codex", "auth.json"), "{}")
 	config := filepath.Join(home, ".acm", "configs", "codex", "apikey")
 	mustWrite(t, filepath.Join(config, "config.toml"), "model = \"saved\"\n")
-	mustWrite(t, filepath.Join(config, "auth.json"), "auth\n")
+	mustWrite(t, filepath.Join(config, "auth.json"), "{}")
 	if _, err := ApplySwitch(home, "codex", "apikey"); err != nil {
 		t.Fatal(err)
 	}
@@ -429,11 +429,11 @@ func TestClientStateGroupsMatchOnlyClientKeys(t *testing.T) {
 func TestSwitchAndRestoreKeepCodexClientState(t *testing.T) {
 	home := t.TempDir()
 	mustWrite(t, filepath.Join(home, ".codex", "config.toml"), "model = \"a\"\n")
-	mustWrite(t, filepath.Join(home, ".codex", "auth.json"), "auth-a\n")
+	mustWrite(t, filepath.Join(home, ".codex", "auth.json"), `{"token":"auth-a"}`)
 	for _, name := range []string{"a", "b"} {
 		dir := filepath.Join(home, ".acm", "configs", "codex", name)
 		mustWrite(t, filepath.Join(dir, "config.toml"), "model = \""+name+"\"\n")
-		mustWrite(t, filepath.Join(dir, "auth.json"), "auth-"+name+"\n")
+		mustWrite(t, filepath.Join(dir, "auth.json"), `{"token":"auth-`+name+`"}`)
 	}
 	if _, err := ApplySwitch(home, "codex", "a"); err != nil {
 		t.Fatal(err)

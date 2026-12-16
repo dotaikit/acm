@@ -430,6 +430,13 @@ func TestRunPlainKeepsExitCodeWithoutTerminal(t *testing.T) {
 	}
 }
 
+func TestRunPlainReportsSignalWithoutTerminal(t *testing.T) {
+	code, err := runPlain("/bin/sh", []string{"-c", "kill -TERM $$"}, nil, nil, nil, nil)
+	if err != nil || code != 128+int(syscall.SIGTERM) {
+		t.Fatalf("plain SIGTERM = %d %v", code, err)
+	}
+}
+
 // queryReturnMargin is scheduling room after a query that stops at its budget.
 // The read itself does not wait.
 const queryReturnMargin = 200 * time.Millisecond
