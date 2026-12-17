@@ -348,6 +348,19 @@ func (change accountChange) displayValue(raw string) string {
 	return accountDisplayValue(change.File, change.Key, raw)
 }
 
+func tomlEntryValue(raw string) (any, bool) {
+	_, assignment, ok := cutTomlAssignment(raw)
+	if !ok {
+		return nil, false
+	}
+	tree, err := decodeTomlTree([]byte("value = " + assignment))
+	if err != nil {
+		return nil, false
+	}
+	value, ok := tree["value"]
+	return value, ok
+}
+
 // accountDisplayValue turns a stored key entry (a TOML assignment, an .env
 // line, or a JSON value) into just the value a person would read.
 func accountDisplayValue(file, key, raw string) string {
@@ -360,15 +373,11 @@ func accountDisplayValue(file, key, raw string) string {
 		if tomlArrayRaw(raw) {
 			return "[redacted]"
 		}
-		_, assignment, ok := cutTomlAssignment(raw)
+		entry, ok := tomlEntryValue(raw)
 		if !ok {
 			return "[redacted]"
 		}
-		tree, err := decodeTomlTree([]byte("value = " + assignment))
-		if err != nil {
-			return "[redacted]"
-		}
-		switch decoded := tree["value"].(type) {
+		switch decoded := entry.(type) {
 		case map[string]any, []any:
 			// Inline TOML can hold arbitrary headers and credential fields.
 			return "[redacted]"

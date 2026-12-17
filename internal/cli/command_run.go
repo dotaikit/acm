@@ -497,6 +497,40 @@ func runConfigShow(stdout, stderr io.Writer, options Options, call *parsed) int 
 	if code != 0 {
 		return code
 	}
+	if call.boolFlag("fields") || call.boolFlag("base") {
+		var inspection core.ConfigInspection
+		var err error
+		if call.boolFlag("base") {
+			inspection, err = core.InspectConfigBase(home, call.arg(0))
+		} else {
+			inspection, err = core.InspectSavedConfig(home, call.arg(0), call.arg(1))
+		}
+		if err != nil {
+			if call.boolFlag("json") {
+				writeJSON(stdout, commandFailureJSON{Error: publicErrorText(err)})
+			}
+			return printCLIError(stderr, err)
+		}
+		if call.boolFlag("json") {
+			return writeJSON(stdout, inspection)
+		}
+		if inspection.Base {
+			cliout.Record(stdout, [2]string{"current config", inspection.Name})
+		}
+		var rows [][]string
+		for _, field := range inspection.Fields {
+			row := []string{field.File, field.Key, field.Value}
+			if field.Account {
+				row = append(row, "account")
+			}
+			rows = append(rows, row)
+		}
+		if len(rows) == 0 {
+			fmt.Fprintln(stdout, "(none)")
+		}
+		cliout.Rows(stdout, rows, nil)
+		return 0
+	}
 	detail, err := core.SwitchShowDetail(home, call.arg(0), call.arg(1))
 	if err != nil {
 		if call.boolFlag("json") {
@@ -638,6 +672,26 @@ func runConfigRemove(stdout, stderr io.Writer, options Options, call *parsed) in
 	return removeConfig(home, call.arg(0), call.arg(1), call.boolFlag("yes"), stdout, stderr, options)
 }
 
+func comparedRows(title, a, b string, fields []core.ComparedField) [][]string {
+	rows := [][]string{{title}}
+	if len(fields) == 0 {
+		return append(rows, []string{"  (none)"})
+	}
+	rows = append(rows, []string{"  File", "Key", a, b, "Secret"})
+	for _, field := range fields {
+		row := []string{"  " + field.File, field.Key, field.A, field.B}
+		if field.Same {
+			row = append(row, "same")
+		} else if field.Secret {
+			row = append(row, "differs")
+		} else if field.A == field.B {
+			row[3] += " (differs)"
+		}
+		rows = append(rows, row)
+	}
+	return rows
+}
+
 func runConfigDiff(stdout, stderr io.Writer, options Options, call *parsed) int {
 	asJSON := call.boolFlag("json")
 	out := diffListJSON{Clients: []diffJSON{}}
@@ -650,6 +704,25 @@ func runConfigDiff(stdout, stderr io.Writer, options Options, call *parsed) int 
 		return code
 	}
 	client := call.arg(0)
+	if len(call.positionals) == 3 {
+		diff, err := core.CompareSavedConfigs(home, client, call.arg(1), call.arg(2), call.repeated["keep"])
+		if err != nil {
+			if asJSON {
+				writeJSON(stdout, commandFailureJSON{Error: publicErrorText(err)})
+			}
+			return printCLIError(stderr, err)
+		}
+		if asJSON {
+			return writeJSON(stdout, diff)
+		}
+		rows := comparedRows("Account fields:", diff.A, diff.B, diff.AccountFields)
+		rows = append(rows, comparedRows("Other fields:", diff.A, diff.B, diff.OtherFields)...)
+		cliout.Rows(stdout, rows, nil)
+		if diff.Aligned {
+			fmt.Fprintln(stdout, "Configs are aligned apart from account fields.")
+		}
+		return 0
+	}
 	if asJSON {
 		ids := core.SwitchClientIDs()
 		if client != "" {

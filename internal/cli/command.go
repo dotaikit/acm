@@ -17,10 +17,11 @@ type posSpec struct {
 }
 
 type flagSpec struct {
-	name  string
-	alias string
-	value string
-	help  string
+	name   string
+	alias  string
+	value  string
+	help   string
+	repeat bool
 }
 
 // A group allows one flag. Names follow usage order, while diagnostics
@@ -55,6 +56,7 @@ type parsed struct {
 	node        *cmdNode
 	positionals []string
 	flags       map[string]string
+	repeated    map[string][]string
 	rest        []string
 	help        bool
 }
@@ -295,14 +297,33 @@ func buildCommands() *cmdNode {
 					{name: "list", summary: "List saved configs.", positionals: []posSpec{optionalClient}, flags: []flagSpec{jsonFlag}, run: runConfigList, example: "acm config list codex"},
 					{name: "status", summary: "Show the current config.", note: "Finishes any pending recovery before reporting the state. A named client in the busy, missing config, or error state exits 1. Listing all clients includes those states and exits 0.", positionals: []posSpec{optionalClient}, flags: []flagSpec{jsonFlag}, run: runConfigStatus, example: "acm config status codex"},
 					{name: "use", summary: "Overlay a saved config on the live files.", positionals: []posSpec{clientPos, {name: "name"}}, flags: []flagSpec{save, discard}, hiddenFlags: []flagSpec{keep, take}, groups: []flagGroup{switchChoice, editChoice}, run: runConfigUse, example: "acm config use codex work"},
-					{name: "show", summary: "Show a saved config.", positionals: []posSpec{clientPos, namePos}, flags: []flagSpec{jsonFlag}, run: runConfigShow, example: "acm config show codex work"},
+					{
+						name: "show", summary: "Show a saved config or the base it covers.",
+						usage:       "acm config show <client> <name> [--fields] [--json] | acm config show <client> --base [--json]",
+						note:        "Without a flag, show the saved summary. Fields marked account may differ between logins. Secrets are masked.",
+						positionals: []posSpec{clientPos, {name: "name"}},
+						flags: []flagSpec{
+							{name: "fields", help: "List the tracked fields set by the named config."},
+							{name: "base", help: "Show base values covered by the current config, without a name."},
+							jsonFlag,
+						},
+						groups: []flagGroup{{names: []string{"fields", "base"}}},
+						run:    runConfigShow, example: "acm config show codex work\n  acm config show codex work --fields\n  acm config show codex --base",
+					},
 					{name: "create", summary: "Create a config from an API key.", positionals: []posSpec{clientPos, {name: "name"}}, flags: []flagSpec{description, endpoint, endpointStdin, endpointFile, model, apiKey}, groups: []flagGroup{endpointSource}, run: runConfigCreate, example: "acm config create codex work --model demo"},
 					{name: "import", summary: "Import a config from the live files or a directory.", positionals: []posSpec{clientPos, namePos}, flags: []flagSpec{description, {name: "from", value: "dir", help: "Import from this directory instead of the live files."}}, run: runConfigImport, example: "acm config import codex work"},
 					{name: "export", summary: "Write a saved config's files to a directory.", note: "Writes the client's own files for 'acm config import --from'. The files hold credentials. Choose a new or empty directory under an existing parent. On Unix, the directory has mode 0700 and the files have mode 0600. On Windows, access follows the parent directory's ACL.", usage: "acm config export <client> <name> --to <dir> [--json]", positionals: []posSpec{clientPos, namePos}, flags: []flagSpec{{name: "to", value: "dir", help: "Write the files into this new or empty directory (required)."}, jsonFlag}, run: runConfigExport, example: "acm config export codex work --to ./work-codex"},
 					{name: "edit", summary: "Change a saved config.", positionals: []posSpec{clientPos, namePos}, flags: []flagSpec{description, endpoint, endpointStdin, endpointFile, model, apiKey, keep, take}, groups: []flagGroup{endpointSource, editChoice}, run: runConfigEdit, example: "acm config edit codex work --description desk"},
 					{name: "rename", summary: "Rename a saved config.", positionals: []posSpec{clientPos, {name: "old", required: true}, {name: "new", required: true}}, run: runConfigRename, example: "acm config rename codex work desk"},
 					{name: "remove", summary: "Remove a saved config.", positionals: []posSpec{clientPos, namePos}, flags: []flagSpec{yes}, run: runConfigRemove, example: "acm config remove codex work"},
-					{name: "diff", summary: "Show unsaved changes.", note: "--json writes one object to stdout, including an error field on failure. Exit 0 means the diff was read, even if there are changes. Exit 1 means a read failed or the named client is busy or has no current config. In a listing of all clients, busy clients are marked and clients with no current config are skipped. Invalid arguments exit 2.", positionals: []posSpec{optionalClient}, flags: []flagSpec{jsonFlag}, run: runConfigDiff, example: "acm config diff codex"},
+					{
+						name: "diff", summary: "Show unsaved changes or compare two saved configs.",
+						usage:       "acm config diff [client [<a> <b> [--keep <field>]...]] [--json]",
+						note:        "With two names, compare saved account and other fields without reading live files. Otherwise show unsaved changes. --json writes one object to stdout, including an error field on failure. Exit 0 means the diff was read, even if there are changes. Exit 1 means a read failed or the named client is busy or has no current config for a live diff. In a listing of all clients, busy clients are marked and clients with no current config are skipped. Invalid arguments exit 2.",
+						positionals: []posSpec{optionalClient, {name: "a"}, {name: "b"}},
+						flags:       []flagSpec{{name: "keep", value: "field", repeat: true, help: "Treat a key path as an account field for this comparison only (repeatable)."}, jsonFlag},
+						run:         runConfigDiff, example: "acm config diff codex\n  acm config diff codex work relay --keep model",
+					},
 					{name: "save", summary: "Write unsaved changes into the config or the base.", positionals: []posSpec{clientPos}, flags: []flagSpec{{name: "to", value: "config|base|all", help: "Save into the config, the base, or both."}, yes}, run: runConfigSave, example: "acm config save codex --to config"},
 					{name: "discard", summary: "Put the live files back to the last written values.", positionals: []posSpec{clientPos}, flags: []flagSpec{yes}, run: runConfigDiscard, example: "acm config discard codex"},
 					{name: "backups", summary: "List switch backups and removed configs.", note: "Newest first. acm keeps the newest 20 switch backups per client; removed configs are kept. To restore, copy files back by hand.", positionals: []posSpec{optionalClient}, flags: []flagSpec{jsonFlag}, run: runConfigBackups, example: "acm config backups codex"},
@@ -407,7 +428,12 @@ func parseAt(node *cmdNode, args []string) (*parsed, error) {
 				}
 				continue
 			}
-			if _, exists := call.flags[name]; exists {
+			if node.flagSpec(name).repeat {
+				if call.repeated == nil {
+					call.repeated = map[string][]string{}
+				}
+				call.repeated[name] = append(call.repeated[name], value)
+			} else if _, exists := call.flags[name]; exists {
 				if flagError == nil {
 					flagError = &parseError{node: node, what: fmt.Sprintf("flag --%s was given twice", name)}
 				}
@@ -470,7 +496,7 @@ func takeFlag(node *cmdNode, args []string, index int) (name, value string, extr
 		return name, inline, 0, nil
 	}
 	if index+1 >= len(args) || args[index+1] == "--" ||
-		(name == "to" && node.name == "export" && isFlagToken(args[index+1])) {
+		((name == "keep" || name == "to" && node.name == "export") && isFlagToken(args[index+1])) {
 		return "", "", 0, &parseError{node: node, what: fmt.Sprintf("flag --%s needs a value", name)}
 	}
 	return name, args[index+1], 1, nil
@@ -547,6 +573,19 @@ func validateParsed(call *parsed) error {
 	}
 	if !repeat && len(call.positionals) > limit {
 		return &parseError{node: node, what: fmt.Sprintf("unexpected argument %q", call.positionals[limit])}
+	}
+	switch node.commandPath() {
+	case "acm config show":
+		if call.boolFlag("base") && len(call.positionals) != 1 {
+			return &parseError{node: node, what: "--base cannot be used with <name>"}
+		}
+		if !call.boolFlag("base") && call.arg(1) == "" {
+			return &parseError{node: node, what: "missing <name>"}
+		}
+	case "acm config diff":
+		if len(call.positionals) == 2 || (len(call.repeated["keep"]) > 0 && len(call.positionals) != 3) {
+			return &parseError{node: node, what: "comparing saved configs requires <client> <a> <b>"}
+		}
 	}
 	return nil
 }
@@ -844,7 +883,7 @@ func checkArguments(call *parsed, stderr io.Writer) int {
 				fmt.Fprintln(stderr, unknownClientLine(value))
 				return 2
 			}
-		case "name", "old", "new":
+		case "name", "old", "new", "a", "b":
 			if core.ValidateScopedName("config", value) != nil {
 				fmt.Fprintln(stderr, formatErrorLine(core.InvalidConfigNameText(value)))
 				return 2

@@ -58,6 +58,7 @@ func completeWords(words []string, options Options) completionResult {
 	var positionals []string
 	var pending *flagSpec
 	helpPath := false
+	base := false
 	for i, word := range words {
 		switch {
 		case word == "--":
@@ -86,7 +87,12 @@ func completeWords(words []string, options Options) completionResult {
 					}
 					pending = flag
 				}
-				unavailable[flag.name] = true
+				if flag.name == "base" {
+					base = true
+				}
+				if !flag.repeat {
+					unavailable[flag.name] = true
+				}
 				if group != nil {
 					for _, name := range group.names {
 						unavailable[name] = true
@@ -113,6 +119,9 @@ func completeWords(words []string, options Options) completionResult {
 	if pending != nil {
 		return completeFlagValue(pending, current, "")
 	}
+	if node.commandPath() == "acm config show" && len(positionals) > 1 {
+		unavailable["base"] = true
+	}
 	if strings.HasPrefix(current, "-") {
 		if flag, value, assigned := splitFlag(node, current); assigned && flag != nil && flag.value != "" {
 			if unavailable[flag.name] {
@@ -125,6 +134,9 @@ func completeWords(words []string, options Options) completionResult {
 
 	if len(positionals) == 0 && len(unavailable) == 0 && len(node.children) > 0 {
 		return completionMatches(childCompletions(node), current)
+	}
+	if base && len(positionals) == 1 {
+		return completionMatches(flagCompletions(node, unavailable), current)
 	}
 	candidates := positionalCompletions(options, node, positionals)
 	if len(candidates) == 0 {
@@ -217,8 +229,8 @@ func positionalCompletions(options Options, node *cmdNode, args []string) []comp
 		return readCompletions(options, func(home string) ([]string, error) {
 			return core.CompletionVersions(home, client)
 		})
-	case "config use", "config show", "config edit", "config rename", "config remove", "config import", "config export":
-		if index == 1 {
+	case "config use", "config show", "config edit", "config rename", "config remove", "config import", "config export", "config diff":
+		if index == 1 || node.name == "diff" {
 			return readCompletions(options, func(home string) ([]string, error) {
 				return core.CompletionConfigNames(home, client)
 			})

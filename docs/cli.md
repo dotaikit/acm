@@ -18,14 +18,40 @@ Stderr notices use `acm: note:` for backups and other completed actions, `acm: h
 | `config status` | `clients`, with `client`, `state`, `config`, `edited`, `base_edited`, and `problem` |
 | `config list` | The status fields and each client's `configs`, with `name`, `description`, and `current` |
 | `config show` | `client`, `name`, `description`, `login`, `identity`, `endpoint`, `model`, `key_set`, `credentials`, `current` |
+| `config show --fields`, `config show --base` | `client`, `name`, `base`, `fields` |
 | `config export` | `client`, `name`, `dir`, `files` |
 | `config diff` | `clients`, with `client`, `config`, `busy`, `config_changes`, `base_changes`, and `warnings`; `error` on failure |
+| `config diff <client> <a> <b>` | `client`, `a`, `b`, `account_fields`, `other_fields`, `aligned` |
 | `config backups` | `backups`, with `client`, `time`, `reason`, and `path` |
 | `config field list` | `client` and `fields`, with `file`, `key`, `scope`, and `custom` |
 
 Upgrade checks report `up-to-date`, `installed version is newer`, `update available`, or `native reinstall available`. When the installed version is newer, `help` points to the pinned installer for the selected version. Homebrew and Scoop always use `stable` as the effective `channel`. Their `requested_channel` is the saved or one-shot selection and `release_policy` explains where previews are available. A package-manager check exits 0 with status `no formal release` and an empty `latest` when there is no signed formal release.
 
 Upgrade attempts can also report `updated`, `confirmation required`, `cancelled`, `failed`, or `recovery pending`. A result with `status` set to `updated` can still exit 1 if a post-install step failed. The `recovery` field gives the recovery directory when one remains after a failure or interrupted update. Diff changes include `file`, `key`, `label`, `from`, `to`, and `secret`. Secret changes use `changed` for both values.
+
+## Config inspection
+
+`acm config show <client> <name> --fields -j` returns the saved config's tracked fields. `acm config show <client> --base -j` returns only the base entries covered by the current config in the applied record. Both return:
+
+- `client`, `name` (strings): client and saved config name, or the current config name for the base.
+- `base` (boolean): true for `--base`.
+- `fields` (array): each entry has `file`, `key`, `value` (display strings), `account` and `secret` (booleans). A whole credential file is one `*` entry, with an identity label when available. Missing base values use `(absent)`. Secrets use `(set)`, never their contents.
+
+`acm config diff <client> <a> <b> --json` compares two saved configs, without consulting live values. It returns:
+
+- `client`, `a`, `b` (strings): client and config names in argument order.
+- `account_fields`, `other_fields` (arrays): rows with `file`, `key`, `a`, `b` (strings), `secret`, `same` (booleans). Row values are display strings, including `(absent)` for missing fields and `(set)` for secrets. Equal non-secret values are omitted. Secret rows report `same` or `differs` in text. Use the JSON `same` flag, not the display strings, to compare masked or abbreviated values.
+- `aligned` (boolean): true when no other field differs. A successful comparison exits 0 either way.
+
+Account fields include credentials, login choices and endpoints. For Codex these include `base_url`, `experimental_bearer_token`, `http_headers`, `env_key`, `requires_openai_auth` and other secret keys in **every** provider table, including those not selected.
+
+Codex compares the provider selected by each `model_provider` as `model_providers.<selected>`. Different selectors are one informational account row, since a table rename alone does not require alignment. If both selected providers use their own IDs as `name`, those labels are equivalent. Otherwise a name difference shows the stored labels. Settings such as `wire_api` still compare.
+
+Other provider tables compare by name. If one config carries an extra table that the other selects, the extra table keeps its own key path. In both text and JSON, `(by role)` on the selected side means the table was already compared under `model_providers.<selected>`, not that the table is absent.
+
+Repeat `--keep <field>` to move additional key paths into account fields for this comparison only. Use an exact path present in either config, without a filename or wildcard, e.g. `--keep model --keep 'model_providers.<selected>.wire_api'`. Unknown paths and invalid argument combinations exit 2.
+
+The three inspection forms do not write files or run recovery. A busy client, pending journal, missing or unreadable config, or missing current config for `--base` exits 1. For pending recovery run `acm config status <client>` separately first. Saved-config operations need no current config; they use the registered custom field names when present.
 
 ## Special formats
 

@@ -58,6 +58,10 @@ func IsBusy(err error) bool {
 	return errors.Is(err, errSwitchBusy)
 }
 
+func tryLockFile(path string) (io.Closer, bool, error) {
+	return openLockFile(path, true)
+}
+
 func lockSwitchClientWait(home, client string, wait time.Duration) (func(), error) {
 	if _, ok := switchSpec(client); !ok {
 		return func() {}, nil

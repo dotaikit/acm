@@ -1346,6 +1346,21 @@ acm config use codex work
 acm config status codex
 ```
 
+### Inspect and compare configs
+
+```sh
+acm config show codex work --fields
+acm config show codex --base
+acm config diff codex work relay
+acm config diff codex work relay --keep model --keep model_reasoning_effort
+```
+
+`--fields` lists the tracked fields a saved config sets. `--base` names the current config and shows the values it covers, not the live values. `(absent)` means the base had no such field. Secrets appear as `(set)`; a whole credential file can also show an identity.
+
+With two names, `diff` compares saved configs. **Account fields** are expected to vary by login. **Other fields** are the settings to check if the configs should match. For Codex, the selected provider tables compare as `model_providers.<selected>` even when the providers have different names. Repeat `--keep` with exact key paths to allow additional differences for this run. Without names, `diff` still shows unsaved changes.
+
+These three inspection forms do not change files, recover interrupted operations, or require an installed client. Use `-j` or `--json` for the [output schema](docs/cli.md#config-inspection).
+
 ## Backups
 
 acm has no separate backup command. Switches, discards, and recovery of interrupted switches back up live files when the applied record cannot rebuild their contents. This includes a first switch that replaces existing files, `acm config use --discard`, and `acm config discard` over live edits. Switches and discards that back up live edits print `acm: note: backed up to <path>` on stderr. acm also backs up refreshed credentials when it accepts a token refresh. These backups go to `~/.acm/backups/switch/<client>/<UTC timestamp>/`. acm keeps the newest 20 per client and deletes older ones after writing a new one.
@@ -1369,6 +1384,8 @@ Run `acm --help` to list commands and `acm <command> --help` for details. You ca
 | Switch configs | `acm config use codex work` | `acm config use --help` |
 | Edit a saved config | `acm config edit codex work --model demo` | `acm config edit --help` |
 | Review unsaved changes | `acm config diff codex` | `acm config diff --help` |
+| Inspect saved or base fields | `acm config show codex work --fields`, `acm config show codex --base` | `acm config show --help` |
+| Compare saved configs | `acm config diff codex work relay` | `acm config diff --help` |
 | Track extra fields | `acm config field list claude` | `acm config field --help` |
 | Find backups | `acm config backups codex` | `acm config backups --help` |
 | Check for an acm update | `acm upgrade --check` | `acm upgrade --help` |
