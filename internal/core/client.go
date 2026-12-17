@@ -20,9 +20,12 @@ var ErrNoInstalledClientToCheck = errors.New("no installed clients were availabl
 var ErrClientUpdateChanged = errors.New("client state changed during update")
 var ErrClientVersionResolution = errors.New("npm could not resolve the requested version")
 
+const ClientRegistryOlder = "latest is older than the installed version"
+
 type ClientRuntime struct {
-	LookPath    func(string) (string, error)
-	Latest      func(id string) (string, error)
+	LookPath func(string) (string, error)
+	Latest   func(id string) (string, error)
+	// An empty version requests @latest and requires a staged npm manifest.
 	Fetch       func(id, version, dest string) error
 	Run         func(path string, args []string) error
 	Probe       func(id, version, path string) error
@@ -83,7 +86,9 @@ func InstallManagedClientResult(home, id, version string, runtime ClientRuntime,
 	if !ok {
 		return result, unknownClient(id)
 	}
-	runtime.report("Checking latest versions", "", "")
+	if _, err := npmRegistry(); err != nil {
+		return result, err
+	}
 	current, err := currentManagedVersion(home, id)
 	if err != nil {
 		return result, err
@@ -98,24 +103,11 @@ func InstallManagedClientResult(home, id, version string, runtime ClientRuntime,
 		expectedPin = &pin
 		version = pin
 	}
-	if version == "" {
-		if runtime.Latest == nil {
-			return result, errors.New("latest version lookup is unavailable")
-		}
-		latest, err := runtime.Latest(id)
-		if err != nil {
-			return result, fmt.Errorf("%w. To use a known version, run 'acm client install %s --version <version>'", err, id)
-		}
-		version = latest
-	}
 	result.Target = version
-	alreadyInstalled, err := installManagedVersion(home, spec, version, runtime, "", expectedPin, reinstall)
-	if err != nil {
-		return result, err
-	}
 	result.State = "installed"
-	if alreadyInstalled {
-		result.State = "current"
+	if err := installManagedVersion(home, spec, &result, runtime, "", expectedPin, reinstall); err != nil {
+		result.State = "install failed"
+		return result, err
 	}
 	return result, nil
 }
@@ -130,7 +122,7 @@ func (runtime ClientRuntime) report(step, id, version string) {
 type ClientUpdate struct {
 	Client string
 	// State is "not installed", "current", "pinned", "latest unreadable",
-	// "invalid pin", "update" (check only), "updated", or "update failed".
+	// "invalid pin", "update" (check only), "updated", ClientRegistryOlder, or "update failed".
 	State   string
 	Current string
 	Target  string
@@ -144,11 +136,14 @@ func UpdateClients(home, id string, checkOnly bool, runtime ClientRuntime) ([]Cl
 			return nil, unknownClient(id)
 		}
 	}
+	if _, err := npmRegistry(); err != nil {
+		return nil, err
+	}
 	runtime.report("Checking latest versions", "", "")
 	var out []ClientUpdate
 	var failed error
 	checked := 0
-	unreadable := 0
+	var unreadable error
 	for _, spec := range managedClientSpecs() {
 		if id != "" && spec.ID != id {
 			continue
@@ -178,29 +173,39 @@ func UpdateClients(home, id string, checkOnly bool, runtime ClientRuntime) ([]Cl
 			}
 			if err != nil || validateManagedVersion(target) != nil {
 				out = append(out, ClientUpdate{Client: spec.ID, State: "latest unreadable", Current: current})
-				unreadable++
+				unreadable = ErrNoClientVersionChecked
+				if errors.Is(err, errNPMView) {
+					unreadable = fmt.Errorf("%w (%s: %s)", ErrNoClientVersionChecked, spec.ID, err)
+				}
 				continue
 			}
 		}
 		checked++
-		shouldMove := target != "" && target != current && (pinned != "" || versionLess(current, target))
-		if !shouldMove {
-			state := "current"
-			if pinned != "" && pinned == current {
-				state = "pinned"
+		result := ClientUpdate{Client: spec.ID, Current: current, Target: target}
+		switch {
+		case pinned == current:
+			result.State = "pinned"
+		case pinned == "" && versionLess(target, current):
+			result.State = ClientRegistryOlder
+		case pinned == "" && !versionLess(current, target):
+			result.State = "current"
+		case checkOnly:
+			result.State = "update"
+		default:
+			// The check is advisory. npm resolves @latest again during install.
+			result.Target = pinned
+			result.State = "updated"
+			err = installManagedVersion(home, spec, &result, runtime, current, &pinned, false)
+		}
+		if err != nil {
+			result.State = "update failed"
+			if result.Target == "" {
+				result.Target = target
 			}
-			out = append(out, ClientUpdate{Client: spec.ID, State: state, Current: current, Target: current})
-			continue
-		}
-		if checkOnly {
-			out = append(out, ClientUpdate{Client: spec.ID, State: "update", Current: current, Target: target})
-			continue
-		}
-		if _, err := installManagedVersion(home, spec, target, runtime, current, &pinned, false); err != nil {
 			if active, readErr := currentManagedVersion(home, spec.ID); readErr == nil {
-				current = active
+				result.Current = active
 			}
-			out = append(out, ClientUpdate{Client: spec.ID, State: "update failed", Current: current, Target: target})
+			out = append(out, result)
 			err = fmt.Errorf("update %s: %w", spec.ID, err)
 			if pinned != "" && errors.Is(err, ErrClientVersionResolution) {
 				err = fmt.Errorf("%w. The active version was kept. Run 'acm client pin %s <version>' or 'acm client unpin %s', then retry", err, spec.ID, spec.ID)
@@ -211,11 +216,11 @@ func UpdateClients(home, id string, checkOnly bool, runtime ClientRuntime) ([]Cl
 			}
 			continue
 		}
-		out = append(out, ClientUpdate{Client: spec.ID, State: "updated", Current: current, Target: target})
+		out = append(out, result)
 	}
 	if checked == 0 && failed == nil {
-		if unreadable != 0 {
-			return out, ErrNoClientVersionChecked
+		if unreadable != nil {
+			return out, unreadable
 		}
 		return out, ErrNoInstalledClientToCheck
 	}
@@ -386,33 +391,48 @@ func managedInstallTarget(home, id, version, current string) (string, error) {
 	return legacy, nil
 }
 
-func installManagedVersion(home string, spec ManagedClient, version string, runtime ClientRuntime, expectedCurrent string, expectedPin *string, reinstall bool) (bool, error) {
-	if err := validateManagedVersion(version); err != nil {
-		return false, err
+func installManagedVersion(home string, spec ManagedClient, result *ClientUpdate, runtime ClientRuntime, expectedCurrent string, expectedPin *string, reinstall bool) error {
+	version := result.Target
+	latest := version == ""
+	if !latest {
+		if err := validateManagedVersion(version); err != nil {
+			return err
+		}
 	}
 	parent := filepath.Dir(currentLink(home, spec.ID))
 	if err := makeAcmDir(home, parent); err != nil {
-		return false, err
+		return err
 	}
 	var candidate, candidateBinary string
 	keepStage := false
-	target, err := currentManagedTarget(home, spec.ID)
+	currentTarget, err := currentManagedTarget(home, spec.ID)
 	if err != nil {
-		return false, err
+		return err
 	}
-	target, err = managedInstallTarget(home, spec.ID, version, target)
-	if err != nil {
-		return false, err
+	fetch := latest || reinstall
+	if !fetch {
+		target, err := managedInstallTarget(home, spec.ID, version, currentTarget)
+		if err != nil {
+			return err
+		}
+		_, err = managedLauncher(versionDir(home, spec.ID, target), spec.Binary)
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		fetch = err != nil
 	}
-	dest := versionDir(home, spec.ID, target)
-	if _, err := managedLauncher(dest, spec.Binary); reinstall || errors.Is(err, os.ErrNotExist) {
-		runtime.report("Installing", spec.ID, version)
+	if fetch {
+		label := version
+		if latest {
+			label = "latest"
+		}
+		runtime.report("Installing", spec.ID, label)
 		if runtime.Fetch == nil {
-			return false, fmt.Errorf("%s: no release package can be written into the acm prefix", spec.ID)
+			return fmt.Errorf("%s: no release package can be written into the acm prefix", spec.ID)
 		}
 		stage, err := os.MkdirTemp(parent, ".install-")
 		if err != nil {
-			return false, err
+			return err
 		}
 		defer func() {
 			if !keepStage {
@@ -421,56 +441,77 @@ func installManagedVersion(home string, spec ManagedClient, version string, runt
 		}()
 		candidate = filepath.Join(stage, "version")
 		if err := os.Mkdir(candidate, 0o700); err != nil {
-			return false, err
+			return err
 		}
 		if err := runtime.Fetch(spec.ID, version, candidate); err != nil {
-			return false, err
+			// An older tag can be for a different platform. npm then rejects
+			// it before writing package.json, so confirm the tag with view.
+			if latest && result.Current != "" && errors.Is(err, errNPMPlatform) && runtime.Latest != nil {
+				resolved, lookupErr := runtime.Latest(spec.ID)
+				if lookupErr == nil && validateManagedVersion(resolved) == nil && versionLess(resolved, result.Current) {
+					result.Target = resolved
+					result.State = ClientRegistryOlder
+					return nil
+				}
+			}
+			return err
+		}
+		if latest {
+			version, err = stagedClientVersion(candidate, spec)
+			if err != nil {
+				return err
+			}
+			result.Target = version
 		}
 		candidateBinary, err = managedLauncher(candidate, spec.Binary)
 		if err != nil {
-			return false, fmt.Errorf("%s: invalid staged launcher: %w", spec.ID, err)
+			return fmt.Errorf("%s: invalid staged launcher: %w", spec.ID, err)
 		}
 		if err := repairManagedVersion(candidate); err != nil {
-			return false, err
+			return err
 		}
 		if err := os.Chmod(candidateBinary, 0o755); err != nil {
-			return false, err
+			return err
 		}
-	} else if err != nil {
-		return false, err
 	}
 
 	lock, err := lockClientVersion(home, spec.ID)
 	if err != nil {
-		return false, err
+		return err
 	}
 	defer lock.Close()
-	currentTarget, err := currentManagedTarget(home, spec.ID)
+	currentTarget, err = currentManagedTarget(home, spec.ID)
 	if err != nil {
-		return false, err
+		return err
 	}
 	current := managedVersionFromTarget(currentTarget)
 	if expectedCurrent != "" && current != expectedCurrent && current != version {
-		return false, fmt.Errorf("%w: %s version changed", ErrClientUpdateChanged, spec.ID)
+		return fmt.Errorf("%w: %s version changed", ErrClientUpdateChanged, spec.ID)
 	}
 	if expectedPin != nil {
 		pin, err := pinnedVersion(home, spec.ID)
 		if err != nil {
-			return false, err
+			return err
 		}
 		if pin != *expectedPin {
 			action := "install"
 			if expectedCurrent != "" {
 				action = "update"
 			}
-			return false, fmt.Errorf("%w: %s pin changed during %s", ErrClientUpdateChanged, spec.ID, action)
+			return fmt.Errorf("%w: %s pin changed during %s", ErrClientUpdateChanged, spec.ID, action)
 		}
 	}
-	target, err = managedInstallTarget(home, spec.ID, version, currentTarget)
-	if err != nil {
-		return false, err
+	// The tag or the active version may have changed while npm was running.
+	if latest && versionLess(version, current) {
+		result.Current = current
+		result.State = ClientRegistryOlder
+		return nil
 	}
-	dest = versionDir(home, spec.ID, target)
+	target, err := managedInstallTarget(home, spec.ID, version, currentTarget)
+	if err != nil {
+		return err
+	}
+	dest := versionDir(home, spec.ID, target)
 	binary, err := managedLauncher(dest, spec.Binary)
 	alreadyInstalled := err == nil && current == version && !reinstall
 	useCandidate := candidate != "" && (reinstall || errors.Is(err, os.ErrNotExist))
@@ -481,10 +522,10 @@ func installManagedVersion(home string, spec ManagedClient, version string, runt
 	if useCandidate {
 		runtime.report("Verifying", spec.ID, version)
 		if nodeErr := checkManagedNode(candidate, spec.ID, runtime.LookPath); nodeErr != nil {
-			return false, nodeErr
+			return nodeErr
 		}
 		if err := probe(spec.ID, version, candidateBinary); err != nil {
-			return false, err
+			return err
 		}
 	} else if err == nil {
 		if !alreadyInstalled && candidate == "" {
@@ -492,33 +533,33 @@ func installManagedVersion(home string, spec ManagedClient, version string, runt
 		}
 		runtime.report("Verifying", spec.ID, version)
 		if nodeErr := checkManagedNode(dest, spec.ID, runtime.LookPath); nodeErr != nil {
-			return false, nodeErr
+			return nodeErr
 		}
 		if err := repairManagedVersion(dest); err != nil {
-			return false, err
+			return err
 		}
 		if err := os.Chmod(binary, 0o755); err != nil {
-			return false, err
+			return err
 		}
 		if err := probe(spec.ID, version, binary); err != nil {
-			return false, err
+			return err
 		}
 	}
 	if !alreadyInstalled {
 		runtime.report("Activating", spec.ID, version)
 	}
 	if useCandidate && target == currentTarget {
-		return false, publishActiveReinstall(home, spec, version, candidate, currentTarget, runtime.publishStep)
+		return publishActiveReinstall(home, spec, version, candidate, currentTarget, runtime.publishStep)
 	}
 	if useCandidate {
 		if err := syncManagedPackage(candidate); err != nil {
-			return false, err
+			return err
 		}
 		// Move an incomplete directory made by an older acm aside so it can
 		// be restored if publication fails.
 		previous := filepath.Join(filepath.Dir(candidate), "incomplete")
 		if err := os.Rename(dest, previous); err != nil && !errors.Is(err, os.ErrNotExist) {
-			return false, err
+			return err
 		}
 		publishErr := os.Rename(candidate, dest)
 		if publishErr == nil {
@@ -526,33 +567,36 @@ func installManagedVersion(home string, spec ManagedClient, version string, runt
 			if publishErr != nil {
 				if moveErr := os.Rename(dest, candidate); moveErr != nil {
 					keepStage = true
-					return false, fmt.Errorf("could not move the invalid publication aside; inspect %q: %w", previous, errors.Join(publishErr, moveErr))
+					return fmt.Errorf("could not move the invalid publication aside; inspect %q: %w", previous, errors.Join(publishErr, moveErr))
 				}
 			}
 		}
 		if publishErr != nil {
 			if restoreErr := os.Rename(previous, dest); restoreErr != nil && !errors.Is(restoreErr, os.ErrNotExist) {
 				keepStage = true
-				return false, fmt.Errorf("could not publish staged version or restore the incomplete version saved in %q: %w", previous, errors.Join(publishErr, restoreErr))
+				return fmt.Errorf("could not publish staged version or restore the incomplete version saved in %q: %w", previous, errors.Join(publishErr, restoreErr))
 			}
-			return false, publishErr
+			return publishErr
 		}
 	} else {
 		if err != nil {
-			return false, err
+			return err
 		}
 		if !alreadyInstalled {
 			if err := syncManagedPackage(dest); err != nil {
-				return false, err
+				return err
 			}
 		}
 	}
 	if !alreadyInstalled {
 		if err := syncUpgradeDirectory(parent); err != nil {
-			return false, err
+			return err
 		}
 	}
-	return alreadyInstalled, activateManagedVersion(home, spec, target, nil)
+	if alreadyInstalled {
+		result.State = "current"
+	}
+	return activateManagedVersion(home, spec, target, nil)
 }
 
 func publishActiveReinstall(home string, spec ManagedClient, version, candidate, previous string, step func(string)) error {

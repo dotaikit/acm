@@ -7,10 +7,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -20,6 +21,8 @@ const MetadataTimeout = 15 * time.Second
 const npmInstallTimeout = 5 * time.Minute
 
 var ErrNPMInstall = errors.New("npm install failed")
+var errNPMView = errors.New("npm view failed")
+var errNPMPlatform = fmt.Errorf("%w (EBADPLATFORM)", ErrNPMInstall)
 
 // NPMRegistryError records a network failure reported by npm without exposing its diagnostics.
 type NPMRegistryError struct {
@@ -30,10 +33,55 @@ type NPMRegistryError struct {
 func (e *NPMRegistryError) Error() string { return e.cause.Error() }
 func (e *NPMRegistryError) Unwrap() error { return e.cause }
 
+const npmRegistryEnv = "ACM_NPM_REGISTRY"
+
+func npmRegistry() (string, error) {
+	value := os.Getenv(npmRegistryEnv)
+	if value == "" {
+		return "", nil
+	}
+	u, err := url.Parse(value)
+	if err == nil && u.Hostname() != "" && (u.Scheme == "https" || u.Scheme == "http") && !strings.ContainsAny(value, " \t\n\r") {
+		if u.Port() == "" {
+			return value, nil
+		}
+		if _, err := strconv.ParseUint(u.Port(), 10, 16); err == nil {
+			return value, nil
+		}
+	}
+	return "", fail(1, npmRegistryEnv+" must be an absolute http or https URL", nothingChanged, "Correct or unset "+npmRegistryEnv+" and retry")
+}
+
+// NPMRegistryLabel describes the effective choice without exposing credentials.
+func NPMRegistryLabel() string {
+	value, err := npmRegistry()
+	if err != nil {
+		return ""
+	}
+	if value == "" {
+		return "npm configured registry"
+	}
+	u, _ := url.Parse(value)
+	u.User, u.RawQuery, u.ForceQuery, u.Fragment = nil, "", false, ""
+	return RedactURLs(u.String())
+}
+
 func ManagedClientLatestContext(ctx context.Context, id string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, MetadataTimeout)
 	defer cancel()
-	return latestManagedVersion(ctx, http.DefaultClient, id)
+	pkg, ok := npmPackage(id)
+	if !ok {
+		return "", fmt.Errorf("%s: unknown client", id)
+	}
+	var output clientVersionOutput
+	if err := runNPM(ctx, []string{"npm", "view", pkg + "@latest", "version"}, &output); err != nil {
+		return "", err
+	}
+	version := strings.TrimSpace(output.String())
+	if validateManagedVersion(version) != nil {
+		return "", fmt.Errorf("%s latest has no exact version", pkg)
+	}
+	return version, nil
 }
 
 func FetchManagedClient(id, version, dest string) error {
@@ -46,20 +94,14 @@ func FetchManagedClientContext(ctx context.Context, id, version, dest string) er
 	return fetchManagedArchiveWithContext(ctx, id, version, dest)
 }
 
-func latestManagedVersion(ctx context.Context, client *http.Client, id string) (string, error) {
-	pkg, ok := npmPackage(id)
-	if !ok {
-		return "", fmt.Errorf("%s: unknown client", id)
-	}
-	return npmLatest(ctx, client, pkg)
-}
-
 func NPMPrefixArgs(id, version, dest string) ([]string, error) {
 	pkg, ok := npmPackage(id)
 	if !ok {
 		return nil, fmt.Errorf("%s: not an npm-prefix install", id)
 	}
-	if err := validateManagedVersion(version); err != nil {
+	if version == "" {
+		version = "latest"
+	} else if err := validateManagedVersion(version); err != nil {
 		return nil, err
 	}
 	return []string{"npm", "install", "--prefix", dest, "--no-fund", "--no-audit", pkg + "@" + version}, nil
@@ -75,7 +117,29 @@ func fetchManagedArchiveWithContext(ctx context.Context, id, version, dest strin
 	if err != nil {
 		return err
 	}
+	if err := runNPM(ctx, args, nil); err != nil {
+		return err
+	}
+	return linkNPMBin(dest, id)
+}
+
+func runNPM(ctx context.Context, args []string, stdout io.Writer) error {
+	registry, err := npmRegistry()
+	if err != nil {
+		return err
+	}
+	requested := args[len(args)-1]
+	failure := ErrNPMInstall
+	if args[1] == "view" {
+		requested = args[2]
+		failure = errNPMView
+	}
+	if registry != "" {
+		args = append(args, "--registry", registry)
+	}
 	command := exec.CommandContext(ctx, args[0], args[1:]...)
+	command.Stdout = stdout
+	command.WaitDelay = 100 * time.Millisecond
 	if command.Err != nil {
 		return command.Err
 	}
@@ -115,35 +179,45 @@ func fetchManagedArchiveWithContext(ctx context.Context, id, version, dest strin
 		}
 		switch ctx.Err() {
 		case context.DeadlineExceeded:
-			return fmt.Errorf("%w: deadline reached: %w", ErrNPMInstall, ctx.Err())
+			return fmt.Errorf("%w: deadline reached: %w", failure, ctx.Err())
 		case context.Canceled:
-			return fmt.Errorf("%w: %w", ErrNPMInstall, ctx.Err())
+			return fmt.Errorf("%w: %w", failure, ctx.Err())
 		}
 		var exit *exec.ExitError
 		if errors.As(err, &exit) {
-			return npmInstallError(diagnostics, args[len(args)-1], fmt.Errorf("%w: %s", ErrNPMInstall, exit.ProcessState))
+			return npmCommandError(diagnostics, requested, fmt.Errorf("%w: %s", failure, exit.ProcessState))
 		}
-		return fmt.Errorf("%w: could not start npm", ErrNPMInstall)
+		return fmt.Errorf("%w: could not start npm", failure)
 	}
-	return linkNPMBin(dest, id)
+	return nil
 }
 
-func npmInstallError(diagnostics *os.File, requested string, failure error) error {
+func npmCommandError(diagnostics *os.File, requested string, failure error) error {
 	if _, err := diagnostics.Seek(0, io.SeekStart); err != nil {
 		return failure
 	}
 	lines := bufio.NewScanner(io.LimitReader(diagnostics, 64<<10))
 	code, missingVersion, missingPackage := "", false, false
 	var registryErr *NPMRegistryError
+	var cause string
 	for lines.Scan() {
 		line := strings.TrimSpace(lines.Text())
 		message := strings.TrimPrefix(strings.TrimPrefix(line, "npm error "), "npm ERR! ")
 		if message != line {
 			switch message {
-			case "code ENETUNREACH", "code EHOSTUNREACH", "code ECONNREFUSED", "code ECONNRESET", "code ENOTFOUND", "code EAI_AGAIN":
-				registryErr = &NPMRegistryError{cause: failure}
-			case "code ETIMEDOUT", "code ESOCKETTIMEDOUT", "code ERR_SOCKET_TIMEOUT":
-				registryErr = &NPMRegistryError{Timeout: true, cause: failure}
+			case "code EBADPLATFORM":
+				if errors.Is(failure, ErrNPMInstall) {
+					return errNPMPlatform
+				}
+			case "code ENETUNREACH", "code EHOSTUNREACH", "code ECONNREFUSED", "code ECONNRESET", "code ENOTFOUND", "code EAI_AGAIN",
+				"code ETIMEDOUT", "code ESOCKETTIMEDOUT", "code ERR_SOCKET_TIMEOUT":
+				registryErr = &NPMRegistryError{
+					Timeout: message == "code ETIMEDOUT" || message == "code ESOCKETTIMEDOUT" || message == "code ERR_SOCKET_TIMEOUT",
+					cause:   fmt.Errorf("%w (%s)", failure, strings.TrimPrefix(message, "code ")),
+				}
+			case "code EPIPE", "code ECONNABORTED", "code EPROTO", "code ERR_TLS_CERT_ALTNAME_INVALID",
+				"code CERT_HAS_EXPIRED", "code UNABLE_TO_GET_ISSUER_CERT_LOCALLY", "code SELF_SIGNED_CERT_IN_CHAIN", "code DEPTH_ZERO_SELF_SIGNED_CERT":
+				cause = strings.TrimPrefix(message, "code ")
 			}
 		}
 		switch message {
@@ -155,8 +229,16 @@ func npmInstallError(diagnostics *os.File, requested string, failure error) erro
 			missingPackage = true
 		}
 	}
-	if (code == "ETARGET" && missingVersion) || (code == "E404" && missingPackage) {
-		return ErrClientVersionResolution
+	if code != "" {
+		// Only suggest changing a pin when npm named the requested package,
+		// since a missing dependency can also cause E404 or ETARGET.
+		if (code == "ETARGET" && missingVersion) || (code == "E404" && missingPackage) {
+			failure = ErrClientVersionResolution
+		}
+		return fmt.Errorf("%w (%s from %s). Retry once with ACM_NPM_REGISTRY=<url>", failure, code, NPMRegistryLabel())
+	}
+	if cause != "" {
+		return fmt.Errorf("%w (%s)", failure, cause)
 	}
 	if registryErr != nil {
 		return registryErr
@@ -164,41 +246,21 @@ func npmInstallError(diagnostics *os.File, requested string, failure error) erro
 	return failure
 }
 
-func npmLatest(ctx context.Context, client *http.Client, pkg string) (string, error) {
-	url := "https://registry.npmjs.org/" + strings.ReplaceAll(pkg, "/", "%2f") + "/latest"
-	body, err := getBody(ctx, client, url)
+// stagedClientVersion reads the package npm actually selected for @latest.
+// Keep manifest resolution inside the stage, just like launcher resolution.
+func stagedClientVersion(dir string, spec ManagedClient) (string, error) {
+	path, err := managedLauncher(dir, filepath.Join("node_modules", filepath.FromSlash(spec.npmPackage), "package.json"))
 	if err != nil {
-		return "", err
+		return "", fmt.Errorf("%s: cannot read the staged package.json: %w", spec.ID, err)
 	}
-	var payload struct {
+	data, err := os.ReadFile(path)
+	var manifest struct {
 		Version string `json:"version"`
 	}
-	if err := json.Unmarshal(body, &payload); err != nil {
-		return "", err
+	if err != nil || json.Unmarshal(data, &manifest) != nil || validateManagedVersion(manifest.Version) != nil {
+		return "", fmt.Errorf("%s: staged package.json must contain an exact SemVer version", spec.ID)
 	}
-	if err := validateManagedVersion(payload.Version); err != nil {
-		return "", fmt.Errorf("%s latest has no exact version", pkg)
-	}
-	return payload.Version, nil
-}
-
-func getBody(ctx context.Context, client *http.Client, url string) ([]byte, error) {
-	if client == nil {
-		client = http.DefaultClient
-	}
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
-	if err != nil {
-		return nil, err
-	}
-	response, err := client.Do(request)
-	if err != nil {
-		return nil, err
-	}
-	defer response.Body.Close()
-	if response.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("GET %s returned %s", url, response.Status)
-	}
-	return io.ReadAll(io.LimitReader(response.Body, 1<<20))
+	return manifest.Version, nil
 }
 
 func linkNPMBin(dest, id string) error {

@@ -51,8 +51,10 @@ func measureUpgrade(acm cli, root, versionText, version string, signedFixture bo
 	releasePath := "/repos/" + core.DefaultReleaseOwner + "/" + core.DefaultReleaseRepo + "/releases"
 	canary := "redaction-canary"
 	manifest := releasetest.Manifest(version, strings.Repeat("0", 64), asset)
-	release := fmt.Sprintf(`{"draft":false,"tag_name":%q,"prerelease":false,"assets":[{"name":%q,"browser_download_url":%q},{"name":"checksums.txt","browser_download_url":%q},{"name":"checksums.txt.sig","browser_download_url":%q},{"name":"checksums.txt.sshsig","browser_download_url":"https://github.com/checksums.txt.sshsig"}]}`,
-		"v"+version, asset, "https://"+releaseAssetHost+"/artifact?fixture="+canary, "https://"+releaseAssetHost+"/checksums.txt?fixture="+canary, "https://"+releaseAssetHost+"/checksums.txt.sig?fixture="+canary)
+	assets := releasePath + "/assets/"
+	base := "https://" + releaseHost + assets
+	release := fmt.Sprintf(`{"draft":false,"tag_name":%q,"prerelease":false,"assets":[{"name":%q,"url":%q},{"name":"checksums.txt","url":%q},{"name":"checksums.txt.sig","url":%q},{"name":"checksums.txt.sshsig","url":%q}]}`,
+		"v"+version, asset, base+"1", base+"2", base+"3", base+"4")
 	var stall atomic.Value
 	stall.Store("")
 	env, closeServer := localHTTPSFixture(acm.proxy, root, releaseHost, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -75,6 +77,13 @@ func measureUpgrade(acm cli, root, versionText, version string, signedFixture bo
 				return
 			}
 			fmt.Fprint(w, release)
+		case assets + "1", assets + "2", assets + "3":
+			if r.Host != releaseHost || r.Header.Get("Accept") != "application/octet-stream" {
+				http.Error(w, "expected API download", http.StatusNotAcceptable)
+				return
+			}
+			name := map[string]string{"1": "artifact", "2": "checksums.txt", "3": "checksums.txt.sig"}[strings.TrimPrefix(r.URL.Path, assets)]
+			http.Redirect(w, r, "https://"+releaseAssetHost+"/"+name+"?fixture="+canary, http.StatusFound)
 		case "/checksums.txt":
 			if fault == "checksum body" {
 				stallBody(w, r, false)

@@ -8,8 +8,6 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-	"net/http"
-	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -24,14 +22,9 @@ import (
 func TestClientUpdateCheckWithNetworkDisabled(t *testing.T) {
 	home := t.TempDir()
 	installClientUpdateFixture(t, home)
-	// Even an online test runner must never contact the registry.
-	proxy, err := url.Parse("http://127.0.0.1:1")
-	if err != nil {
-		t.Fatal(err)
-	}
-	previous := http.DefaultClient
-	http.DefaultClient = &http.Client{Transport: &http.Transport{Proxy: http.ProxyURL(proxy)}}
-	t.Cleanup(func() { http.DefaultClient = previous })
+	bin := t.TempDir()
+	t.Setenv("PATH", bin)
+	mustWriteFile(t, filepath.Join(bin, "npm"), "#!/bin/sh\necho 'npm error code ENETUNREACH' >&2\nexit 1\n", 0o755)
 	options := Options{Home: home}
 	for _, mode := range []string{"text", "json"} {
 		args := []string{"client", "update", "--check"}
@@ -51,7 +44,7 @@ func TestClientUpdateCheckWithNetworkDisabled(t *testing.T) {
 				result.Clients[1].State != "not installed" {
 				t.Fatalf("result %s, decode error %v", stdout.String(), err)
 			}
-		} else if !strings.Contains(stdout.String(), "codex   1.0.0            latest unreadable\n") {
+		} else if !strings.Contains(stdout.String(), "codex   1.0.0            latest unreadable") {
 			t.Fatalf("text result %q", stdout.String())
 		}
 	}
@@ -147,13 +140,15 @@ func TestOverlappingClientInstallsKeepPublishedVersion(t *testing.T) {
 	bin := t.TempDir()
 	t.Setenv("PATH", bin+":/usr/bin:/bin")
 	t.Setenv("NPM_FIXTURE_HOME", home)
+	mustWriteFile(t, filepath.Join(bin, "node"), "#!/bin/sh\necho v24.0.0\n", 0o755)
 	mustWriteFile(t, filepath.Join(bin, "npm"), "#!/bin/sh\nset -eu\n"+
 		"if mkdir \"$NPM_FIXTURE_HOME/first\" 2>/dev/null; then\n"+
 		"  touch \"$NPM_FIXTURE_HOME/ready\"\n"+
 		"  while [ ! -e \"$NPM_FIXTURE_HOME/release\" ]; do sleep 0.02; done\n"+
 		"  exit 42\n"+
 		"fi\n"+
-		"mkdir -p \"$3/bin\"\n"+
+		"mkdir -p \"$3/bin\" \"$3/node_modules/@openai/codex\"\n"+
+		"echo '{\"version\":\"2.0.0\"}' > \"$3/node_modules/@openai/codex/package.json\"\n"+
 		"printf '#!/bin/sh\\nprintf \"fixture client 2.0.0\\\\n\"\\n' > \"$3/bin/codex\"\n"+
 		"chmod +x \"$3/bin/codex\"\n", 0o755)
 	options := Options{Home: home, Client: core.ClientRuntime{Probe: fixtureVersionProbe,
@@ -218,9 +213,7 @@ func TestClientUpdateReportsOfflineAndMixedBatches(t *testing.T) {
 		}
 		return "", errors.New("fixture lookup failed")
 	}
-	options.Client.Fetch = func(id, version, dest string) error {
-		return os.WriteFile(filepath.Join(dest, id), []byte("#!/bin/sh\nexit 0\n"), 0o755)
-	}
+	options.Client.Fetch = latestFixtureFetch(t, "2.0.0")
 	var stdout, stderr bytes.Buffer
 	if code := RunWithOptions([]string{"client", "update", "--json"}, &stdout, &stderr, options); code != 0 ||
 		!strings.Contains(stdout.String(), "latest unreadable") || !strings.Contains(stdout.String(), "updated") {
@@ -273,6 +266,7 @@ func TestClientUpdateReportsActiveVersionWhenLauncherWritesFail(t *testing.T) {
 				_ = os.Chmod(blockedDir, 0o700)
 				core.Version = oldVersion
 			})
+			fetch := latestFixtureFetch(t, "2.0.0")
 			options := Options{Home: home, Client: core.ClientRuntime{
 				Probe:  fixtureVersionProbe,
 				Latest: func(string) (string, error) { return "2.0.0", nil },
@@ -283,7 +277,7 @@ func TestClientUpdateReportsActiveVersionWhenLauncherWritesFail(t *testing.T) {
 					if err := os.Chmod(blockedDir, 0o500); err != nil {
 						return err
 					}
-					return writeFixtureClient(id, version, dest)
+					return fetch(id, version, dest)
 				},
 			}}
 			var stdout, stderr bytes.Buffer
@@ -322,7 +316,8 @@ func TestClientUpdateHonorsPinWrittenDuringNPMStaging(t *testing.T) {
 set -eu
 touch "$NPM_READY"
 while [ ! -f "$NPM_RELEASE" ]; do sleep .02; done
-mkdir -p "$3/bin"
+mkdir -p "$3/bin" "$3/node_modules/@openai/codex"
+echo '{"version":"2.0.0"}' > "$3/node_modules/@openai/codex/package.json"
 printf '#!/bin/sh\nexit 0\n' > "$3/bin/codex"
 `, 0o755)
 			if unpin {
@@ -544,6 +539,7 @@ func TestClientUpdateReportsBadPinAndContinuesBatch(t *testing.T) {
 		}
 	}
 	mustWriteFile(t, filepath.Join(home, ".acm", "clients", "claude", "pin"), "latest\n", 0o600)
+	fetch := latestFixtureFetch(t, "2.0.0")
 	options := Options{Home: home, Client: core.ClientRuntime{
 		Probe:  fixtureVersionProbe,
 		Latest: func(string) (string, error) { return "2.0.0", nil },
@@ -551,7 +547,7 @@ func TestClientUpdateReportsBadPinAndContinuesBatch(t *testing.T) {
 			if id == "codex" {
 				return errors.New("fixture publication failure")
 			}
-			return writeFixtureClient(id, version, dest)
+			return fetch(id, version, dest)
 		},
 	}}
 	var stdout, stderr bytes.Buffer
@@ -570,7 +566,7 @@ func TestClientUpdateSelectsStableAfterUnpinningPrerelease(t *testing.T) {
 	home := t.TempDir()
 	options := Options{Home: home, Client: core.ClientRuntime{
 		Probe:  fixtureVersionProbe,
-		Latest: func(string) (string, error) { return "1.2.3", nil }, Fetch: writeFixtureClient,
+		Latest: func(string) (string, error) { return "1.2.3", nil }, Fetch: latestFixtureFetch(t, "1.2.3"),
 	}}
 	if _, err := core.InstallManagedClient(home, "codex", "1.2.3-rc.1", options.Client); err != nil {
 		t.Fatal(err)
@@ -622,8 +618,27 @@ func TestClientUpdateRejectsSelectorFromRegistry(t *testing.T) {
 	}
 }
 
+func latestFixtureFetch(t *testing.T, latest string) func(string, string, string) error {
+	t.Helper()
+	bin := t.TempDir()
+	mustWriteFile(t, filepath.Join(bin, "node"), "#!/bin/sh\necho v24.0.0\n", 0o755)
+	t.Setenv("PATH", bin+":/usr/bin:/bin")
+	return func(id, version, dest string) error {
+		if version == "" {
+			version = latest
+			args, err := core.NPMPrefixArgs(id, version, dest)
+			if err != nil {
+				return err
+			}
+			pkg := strings.TrimSuffix(args[len(args)-1], "@"+version)
+			mustWriteFile(t, filepath.Join(dest, "node_modules", pkg, "package.json"), `{"version":"`+version+`"}`, 0o600)
+		}
+		return writeFixtureClient(id, version, dest)
+	}
+}
+
 func writeFixtureClient(id, version, dest string) error {
-	return os.WriteFile(filepath.Join(dest, id), []byte("#!/bin/sh\nprintf 'fixture client "+version+"\\n'\n"), 0o755)
+	return os.WriteFile(filepath.Join(dest, id), []byte("#!/bin/sh\nprintf '"+id+" "+version+"\\n'\n"), 0o755)
 }
 
 func assertOldClientActive(t *testing.T, home string) {

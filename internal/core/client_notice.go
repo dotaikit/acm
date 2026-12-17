@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"net/http"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -66,7 +65,10 @@ func unpinnedClientVersion(home, id string) (string, error) {
 	return current, err
 }
 
-func refreshLockedClientNotice(home, id string, client *http.Client, timeout time.Duration) {
+func refreshLockedClientNotice(home, id string, timeout time.Duration) {
+	if _, err := npmRegistry(); err != nil {
+		return
+	}
 	current, err := unpinnedClientVersion(home, id)
 	if err != nil || current == "" {
 		return
@@ -77,7 +79,7 @@ func refreshLockedClientNotice(home, id string, client *http.Client, timeout tim
 
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
-	latest, err := latestManagedVersion(ctx, client, id)
+	latest, err := ManagedClientLatestContext(ctx, id)
 	ttl := updateNoticeFresh
 	if err != nil || !validNoticeVersion(latest) {
 		latest = ""

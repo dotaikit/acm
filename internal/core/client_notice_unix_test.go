@@ -4,53 +4,71 @@ package core
 
 import (
 	"encoding/json"
-	"errors"
 	"fmt"
-	"io"
-	"net/http"
-	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
 )
 
-type noticeTransport func(*http.Request) (*http.Response, error)
+func fakeNoticeNPM(t *testing.T, home, script string) {
+	t.Helper()
+	t.Setenv("HOME", home)
+	t.Setenv("PATH", home+":/usr/bin:/bin")
+	t.Setenv("ACM_NPM_REGISTRY", "https://registry.example")
+	t.Setenv("npm_config_userconfig", "fixture-config")
+	body := `#!/bin/sh
+set -eu
+[ "$*" = "view @openai/codex@latest version --registry https://registry.example" ]
+[ "$npm_config_userconfig" = fixture-config ]
+echo view >> "$HOME/calls"
+` + script
+	if err := os.WriteFile(filepath.Join(home, "npm"), []byte(body), 0o755); err != nil {
+		t.Fatal(err)
+	}
+}
 
-func (f noticeTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+func noticeCalls(home string) int {
+	data, _ := os.ReadFile(filepath.Join(home, "calls"))
+	return strings.Count(string(data), "view\n")
+}
 
-func refreshClientNotice(home, id string, client *http.Client, timeout time.Duration) {
+func waitNoticeFile(t *testing.T, path string) {
+	t.Helper()
+	for deadline := time.Now().Add(2 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		if _, err := os.Stat(path); err == nil {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for %s", path)
+		}
+	}
+}
+
+func refreshClientNotice(home, id string, timeout time.Duration) {
 	lock := lockNoticeRefresh(updateNoticePath(home, id) + ".lock")
 	if lock != nil {
 		defer lock.Close()
-		refreshLockedClientNotice(home, id, client, timeout)
+		refreshLockedClientNotice(home, id, timeout)
 	}
 }
 
 func TestClientPromptReportsNewerVersionWithoutInstalling(t *testing.T) {
 	home := t.TempDir()
-	client := &http.Client{}
-	var calls atomic.Int32
-	entered := make(chan struct{})
-	cancelled := make(chan struct{})
-	client.Transport = noticeTransport(func(r *http.Request) (*http.Response, error) {
-		switch calls.Add(1) {
-		case 1:
-			close(entered)
-			<-r.Context().Done()
-			close(cancelled)
-			return nil, r.Context().Err()
-		case 2:
-			return nil, errors.New("source offline")
-		default:
-			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"version":"0.2.0"}`))}, nil
-		}
-	})
+	fakeNoticeNPM(t, home, `
+if [ ! -e "$HOME/first" ]; then
+    touch "$HOME/first"
+    exec sleep 60
+elif [ ! -e "$HOME/second" ]; then
+    touch "$HOME/second"
+    exit 1
+fi
+echo 0.2.0
+`)
 	installNoticeClient(t, home)
 	expectPrompt := func(want string, wantRefresh bool) {
 		t.Helper()
@@ -73,27 +91,26 @@ func TestClientPromptReportsNewerVersionWithoutInstalling(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		refreshClientNotice(home, "codex", client, 200*time.Millisecond)
+		refreshClientNotice(home, "codex", 200*time.Millisecond)
 	}()
-	<-entered
+	waitNoticeFile(t, filepath.Join(home, "first"))
 	expectPrompt("", true)
-	refreshClientNotice(home, "codex", client, time.Second)
+	refreshClientNotice(home, "codex", time.Second)
 	<-done
-	<-cancelled
 	expectPrompt("", false)
-	refreshClientNotice(home, "codex", client, time.Second)
-	if got := calls.Load(); got != 1 {
+	refreshClientNotice(home, "codex", time.Second)
+	if got := noticeCalls(home); got != 1 {
 		t.Fatalf("queries after overlapping attempts and cached failure = %d", got)
 	}
 	expire()
 	expectPrompt("", true)
-	refreshClientNotice(home, "codex", client, time.Second)
+	refreshClientNotice(home, "codex", time.Second)
 	expectPrompt("", false)
 	expire()
-	refreshClientNotice(home, "codex", client, time.Second)
+	refreshClientNotice(home, "codex", time.Second)
 	expectPrompt("acm: codex 0.1.0 has a newer version 0.2.0. Run acm client update.", false)
-	refreshClientNotice(home, "codex", client, time.Second)
-	if got := calls.Load(); got != 3 {
+	refreshClientNotice(home, "codex", time.Second)
+	if got := noticeCalls(home); got != 3 {
 		t.Fatalf("queries after recovery and fresh launch = %d", got)
 	}
 	if _, err := os.Stat(filepath.Join(home, ".acm", "clients", "codex", "0.2.0")); !os.IsNotExist(err) {
@@ -174,11 +191,7 @@ func TestNoticeRejectsInvalidVersionAndLockFile(t *testing.T) {
 	if text, refresh, err := ClientPrompt(home, "codex"); text != "" || !refresh || err != nil {
 		t.Fatal("invalid cached version was treated as usable")
 	}
-	var calls int
-	client := &http.Client{Transport: noticeTransport(func(r *http.Request) (*http.Response, error) {
-		calls++
-		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"version":"0.2.0\u001b[2J"}`))}, nil
-	})}
+	fakeNoticeNPM(t, home, `printf '0.2.0\\033[2J\\n'`)
 	for _, kind := range []string{"symlink", "fifo"} {
 		lock := path + ".lock"
 		if kind == "symlink" {
@@ -188,17 +201,17 @@ func TestNoticeRejectsInvalidVersionAndLockFile(t *testing.T) {
 		} else if err := syscall.Mkfifo(lock, 0o600); err != nil {
 			t.Fatal(err)
 		}
-		refreshClientNotice(home, "codex", client, time.Second)
-		if calls != 0 {
+		refreshClientNotice(home, "codex", time.Second)
+		if noticeCalls(home) != 0 {
 			t.Fatalf("queried registry with %s lock", kind)
 		}
 		if err := os.Remove(lock); err != nil {
 			t.Fatal(err)
 		}
 	}
-	refreshClientNotice(home, "codex", client, time.Second)
+	refreshClientNotice(home, "codex", time.Second)
 	notice, fresh := readUpdateNotice(home, "codex", "0.1.0")
-	if calls != 1 || !fresh || notice.Latest != "" || time.Until(notice.Until) > updateNoticeRetry {
+	if noticeCalls(home) != 1 || !fresh || notice.Latest != "" || time.Until(notice.Until) > updateNoticeRetry {
 		t.Fatal("invalid registry version was cached without failure backoff")
 	}
 	for _, version := range []string{"0.2.0", "1.2.3-rc.1+build.01", "v1.0.0"} {
@@ -221,18 +234,7 @@ func TestClientNoticeRefreshWorker(t *testing.T) {
 		t.Fatal("refresh subprocess environment differs from allowlist")
 	}
 	home := os.Getenv("HOME")
-	endpoint, err := os.ReadFile(filepath.Join(home, "registry-fixture"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	client := &http.Client{Transport: noticeTransport(func(r *http.Request) (*http.Response, error) {
-		request, err := http.NewRequestWithContext(r.Context(), r.Method, string(endpoint), nil)
-		if err != nil {
-			return nil, err
-		}
-		return (&http.Transport{}).RoundTrip(request)
-	})}
-	inheritedClientNotice(home, os.Args[len(os.Args)-1], client)
+	RefreshClientNotice(home, os.Args[len(os.Args)-1])
 }
 
 func TestClientNoticeRefreshBurstAndCleanup(t *testing.T) {
@@ -241,21 +243,16 @@ func TestClientNoticeRefreshBurstAndCleanup(t *testing.T) {
 	t.Setenv("ACM_FIXTURE_CREDENTIAL", "synthetic")
 	t.Setenv("HTTP_PROXY", "fixture-proxy")
 	t.Setenv("SSL_CERT_FILE", "fixture-ca")
-	var calls atomic.Int32
-	entered, cancelled := make(chan struct{}), make(chan struct{})
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if calls.Add(1) == 1 {
-			close(entered)
-			<-r.Context().Done()
-			close(cancelled)
-			return
-		}
-		fmt.Fprint(w, `{"version":"0.2.0"}`)
-	}))
-	defer server.Close()
-	if err := os.WriteFile(filepath.Join(home, "registry-fixture"), []byte(server.URL), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	fakeNoticeNPM(t, home, `
+if [ ! -e "$HOME/started" ]; then
+    parent=$PPID
+    touch "$HOME/started"
+    while kill -0 "$parent" 2>/dev/null; do sleep .02; done
+    touch "$HOME/stopped"
+    exit 1
+fi
+echo 0.2.0
+`)
 	path := updateNoticePath(home, "codex")
 	expired := `{"until":"2000-01-01T00:00:00Z","current":"0.1.0"}`
 	if err := os.WriteFile(path, []byte(expired), 0o600); err != nil {
@@ -295,23 +292,15 @@ func TestClientNoticeRefreshBurstAndCleanup(t *testing.T) {
 	if len(workers) != 1 {
 		t.Fatalf("20 stale launches started %d refresh subprocesses", len(workers))
 	}
-	select {
-	case <-entered:
-	case <-time.After(2 * time.Second):
-		t.Fatal("refresh subprocess did not reach registry")
-	}
+	waitNoticeFile(t, filepath.Join(home, "started"))
 	if err := workers[0].Process.Kill(); err != nil {
 		t.Fatal(err)
 	}
 	if err := workers[0].Wait(); err == nil || workers[0].ProcessState.Sys().(syscall.WaitStatus).Signal() != syscall.SIGKILL {
 		t.Fatal("unexpected result from killed refresh subprocess")
 	}
-	select {
-	case <-cancelled:
-	case <-time.After(2 * time.Second):
-		t.Fatal("worker termination did not close registry request")
-	}
-	if calls.Load() != 1 {
+	waitNoticeFile(t, filepath.Join(home, "stopped"))
+	if noticeCalls(home) != 1 {
 		t.Fatal("burst made duplicate registry requests")
 	}
 	recovery := newWorker()
@@ -322,7 +311,7 @@ func TestClientNoticeRefreshBurstAndCleanup(t *testing.T) {
 	if err := recovery.Wait(); err != nil {
 		t.Fatal(err)
 	}
-	if calls.Load() != 2 {
+	if noticeCalls(home) != 2 {
 		t.Fatal("recovery did not make exactly one registry request")
 	}
 	if text, refresh, err := ClientPrompt(home, "codex"); !strings.Contains(text, "0.2.0") || refresh || err != nil {

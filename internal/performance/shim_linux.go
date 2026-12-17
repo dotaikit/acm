@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -17,8 +18,8 @@ import (
 )
 
 const (
+	registryHost  = "registry.example"
 	shimSamples   = 100
-	registryHost  = "registry.npmjs.org"
 	fixtureClient = `#!/bin/sh
 set -eu
 [ "$PATH" = "$FIXTURE_PATH" ] || exit 6
@@ -67,6 +68,25 @@ type shimFixture struct {
 	env                                   []string
 }
 
+// runFixtureNPM is invoked via the npm symlink on the fixture PATH.
+func runFixtureNPM() {
+	if len(os.Args) != 4 || os.Args[1] != "view" || !strings.HasSuffix(os.Args[2], "@latest") || os.Args[3] != "version" {
+		os.Exit(1)
+	}
+	registry := os.Getenv("npm_config_registry")
+	if registry != "https://"+registryHost || !strings.HasPrefix(os.Getenv("HTTPS_PROXY"), "http://127.0.0.1:") {
+		os.Exit(1)
+	}
+	response, err := http.Get(registry)
+	must(err)
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		os.Exit(1)
+	}
+	_, err = io.Copy(os.Stdout, response.Body)
+	must(err)
+}
+
 func measureShims(acm cli, root string) {
 	var mode, requests, cancelled atomic.Int32
 	env, closeServer := localHTTPSFixture(acm.proxy, root, registryHost, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -78,13 +98,19 @@ func measureShims(acm cli, root string) {
 		case 2:
 			http.Error(w, "fixture unavailable", http.StatusServiceUnavailable)
 		default:
-			fmt.Fprint(w, `{"version":"2.0.0"}`)
+			fmt.Fprintln(w, "2.0.0")
 		}
 	}))
 	defer closeServer()
+	env = append(env, "npm_config_registry=https://"+registryHost)
+	bin := filepath.Join(root, "fake-npm")
+	must(os.Mkdir(bin, 0o700))
+	executable, err := os.Executable()
+	must(err)
+	must(os.Symlink(executable, filepath.Join(bin, "npm")))
 
 	managed := filepath.Join(acm.home, ".acm", "bin")
-	managedPath := managed + ":" + acm.path()
+	managedPath := managed + ":" + bin + ":" + acm.path()
 
 	for _, c := range clients {
 		shim, err := os.ReadFile(filepath.Join(managed, c.id))

@@ -348,7 +348,11 @@ func TestClientInstallNPMNetworkFailure(t *testing.T) {
 						}
 						var stdout, stderr bytes.Buffer
 						code := RunWithOptions(args, &stdout, &stderr, options)
-						want := "Checking latest versions\nInstalling gemini 2.0.0\nacm: error: " + failure.cause + ". " + install.state +
+						want := "Installing gemini 2.0.0\n"
+						if mode == "text" {
+							want += "Registry: npm configured registry\n"
+						}
+						want += "acm: error: " + failure.cause + ". " + install.state +
 							". Check npm's registry setting and network connection, then retry the install.\n"
 						if code != 1 || stderr.String() != want {
 							t.Fatalf("install = %d, stderr %q, want %q", code, &stderr, want)
@@ -400,6 +404,9 @@ func TestClientInstallRechecksPinDuringFetch(t *testing.T) {
 			runtime.Fetch = func(id, version, dest string) error {
 				if err := core.PinManagedClient(home, id, "3.0.0"); err != nil {
 					return err
+				}
+				if version == "" {
+					mustWriteFile(t, filepath.Join(dest, "node_modules/@google/gemini-cli/package.json"), `{"version":"2.0.0"}`, 0o600)
 				}
 				return fetch(id, version, dest)
 			}

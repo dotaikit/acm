@@ -31,7 +31,7 @@ func TestUpgradeSelectsNativeDarwinArm64(t *testing.T) {
 			if i > 0 {
 				fmt.Fprint(w, ",")
 			}
-			fmt.Fprintf(w, `{"name":"%s","browser_download_url":"%s/%s"}`, name, server.URL, name)
+			fmt.Fprintf(w, `{"name":"%s","url":"%s/%s"}`, name, server.URL, name)
 		}
 		fmt.Fprint(w, "]}")
 	}))

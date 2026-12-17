@@ -311,9 +311,12 @@ func TestR21NodeRequirementPreservesSelection(t *testing.T) {
 			return node, err
 		},
 		Latest: func(string) (string, error) { return "2.0.0", nil },
-		Fetch: func(id, _ string, dir string) error {
+		Fetch: func(id, version string, dir string) error {
+			if version == "" {
+				version = "2.0.0"
+			}
 			manifest := filepath.Join(dir, "node_modules", pkg, "package.json")
-			mustWrite(t, manifest, `{"engines":{"node":"^22.0.0 || >=24"}}`)
+			mustWrite(t, manifest, `{"version":"`+version+`","engines":{"node":"^22.0.0 || >=24"}}`)
 			return os.WriteFile(filepath.Join(dir, id), []byte("#!/bin/sh\nexit 0\n"), 0o755)
 		},
 	}

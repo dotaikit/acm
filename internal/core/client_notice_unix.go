@@ -3,10 +3,10 @@
 package core
 
 import (
-	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"syscall"
 )
 
@@ -41,6 +41,9 @@ func StartClientNoticeRefresh(home, id string) {
 }
 
 func startClientNoticeRefresh(home, id string, command *exec.Cmd) bool {
+	if _, err := npmRegistry(); err != nil {
+		return false
+	}
 	current, err := unpinnedClientVersion(home, id)
 	if err != nil || current == "" {
 		return false
@@ -68,10 +71,6 @@ func startClientNoticeRefresh(home, id string, command *exec.Cmd) bool {
 
 // RefreshClientNotice receives the lock as stdin from the launch subprocess.
 func RefreshClientNotice(home, id string) {
-	inheritedClientNotice(home, id, http.DefaultClient)
-}
-
-func inheritedClientNotice(home, id string, client *http.Client) {
 	if _, ok := knownManagedClient(id); !ok {
 		return
 	}
@@ -80,7 +79,7 @@ func inheritedClientNotice(home, id string, client *http.Client) {
 	expected, pathErr := os.Lstat(updateNoticePath(home, id) + ".lock")
 	if err == nil && pathErr == nil && info.Mode().IsRegular() && os.SameFile(info, expected) &&
 		syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB) == nil {
-		refreshLockedClientNotice(home, id, client, updateNoticeTimeout)
+		refreshLockedClientNotice(home, id, updateNoticeTimeout)
 	}
 }
 
@@ -88,10 +87,17 @@ func noticeRefreshEnv(home string) []string {
 	env := []string{"HOME=" + home}
 	for _, name := range []string{
 		"PATH", "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy",
-		"SSL_CERT_FILE", "SSL_CERT_DIR",
+		"ALL_PROXY", "all_proxy", "SSL_CERT_FILE", "SSL_CERT_DIR", "NODE_EXTRA_CA_CERTS",
+		npmRegistryEnv, "NPM_TOKEN", "NODE_AUTH_TOKEN",
 	} {
 		if value, ok := os.LookupEnv(name); ok {
 			env = append(env, name+"="+value)
+		}
+	}
+	for _, entry := range os.Environ() {
+		name, _, _ := strings.Cut(entry, "=")
+		if strings.HasPrefix(strings.ToLower(name), "npm_config_") {
+			env = append(env, entry)
 		}
 	}
 	return env

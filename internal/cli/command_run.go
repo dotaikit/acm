@@ -86,13 +86,20 @@ func runClientInstall(stdout, stderr io.Writer, options Options, call *parsed) i
 		writeClientUpdates(stdout, []core.ClientUpdate{result})
 	}
 	if err != nil {
+		if registry := core.NPMRegistryLabel(); !call.boolFlag("json") && registry != "" && !strings.Contains(err.Error(), registry) {
+			fmt.Fprintln(stderr, "Registry: "+registry)
+		}
 		return printCLIError(stderr, explainClientInstall(err, result))
 	}
 	if !call.boolFlag("json") {
-		if result.State == "current" {
-			printOutcome(stdout, fmt.Sprintf("%s %s is already installed", id, result.Target))
-		} else {
-			printOutcome(stdout, fmt.Sprintf("Installed %s %s", id, result.Target))
+		registry := core.NPMRegistryLabel()
+		switch result.State {
+		case "current":
+			printOutcome(stdout, fmt.Sprintf("%s %s is already installed and up to date (%s)", id, result.Target, registry))
+		case core.ClientRegistryOlder:
+			printOutcome(stdout, fmt.Sprintf("Kept %s %s. The latest version on %s (%s) is older than the installed version", id, result.Current, registry, result.Target))
+		default:
+			printOutcome(stdout, fmt.Sprintf("Installed %s %s (%s)", id, result.Target, registry))
 		}
 	}
 	return 0
@@ -128,9 +135,10 @@ func runClientUpdateCommand(stdout, stderr io.Writer, options Options, call *par
 	if call.boolFlag("json") {
 		writeClientUpdates(stdout, updates)
 	} else {
-		rows := [][]string{{"Client", "Current", "Target", "Status"}}
+		registry := core.NPMRegistryLabel()
+		rows := [][]string{{"Client", "Current", "Target", "Status", "Registry"}}
 		for _, update := range updates {
-			rows = append(rows, []string{update.Client, update.Current, update.Target, update.State})
+			rows = append(rows, []string{update.Client, update.Current, update.Target, update.State, registry})
 		}
 		if len(rows) > 1 {
 			cliout.Rows(stdout, rows, nil)
@@ -155,7 +163,7 @@ func runClientUpdateCommand(stdout, stderr io.Writer, options Options, call *par
 }
 
 func writeClientUpdates(stdout io.Writer, updates []core.ClientUpdate) {
-	out := clientUpdateListJSON{Clients: []clientUpdateJSON{}}
+	out := clientUpdateListJSON{Registry: core.NPMRegistryLabel(), Clients: []clientUpdateJSON{}}
 	for _, update := range updates {
 		out.Clients = append(out.Clients, clientUpdateJSON{update.Client, update.State, update.Current, update.Target})
 	}

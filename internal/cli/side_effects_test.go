@@ -199,20 +199,21 @@ func TestClientInstallReportsAlreadyInstalled(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			fixture.Latest = func(string) (string, error) {
-				if pinned {
-					t.Fatal("pinned install looked up the latest version")
-				}
-				return "1.2.3", nil
+			steps := "Verifying gemini 1.2.3\n"
+			if !pinned {
+				steps = "Installing gemini latest\n" + steps
 			}
-			fixture.Fetch = func(string, string, string) error {
-				t.Fatal("install fetched an already installed version")
-				return nil
+			fixture.Fetch = func(id, version, dest string) error {
+				if pinned || version != "" {
+					t.Fatal("install fetched an already installed exact version")
+				}
+				mustWriteFile(t, filepath.Join(dest, "node_modules/@google/gemini-cli/package.json"), `{"version":"1.2.3"}`, 0o600)
+				return os.WriteFile(filepath.Join(dest, id), []byte("unused"), 0o755)
 			}
 			var stdout, stderr bytes.Buffer
 			code := RunWithOptions([]string{"client", "install", "gemini"}, &stdout, &stderr, Options{Home: home, Client: fixture})
-			if code != 0 || stdout.String() != "Gemini 1.2.3 is already installed.\n" ||
-				stderr.String() != "Checking latest versions\nVerifying gemini 1.2.3\n" {
+			if code != 0 || stdout.String() != "Gemini 1.2.3 is already installed and up to date (npm configured registry).\n" ||
+				stderr.String() != steps {
 				t.Fatalf("install = %d %q %q", code, stdout.String(), stderr.String())
 			}
 		})

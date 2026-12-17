@@ -50,18 +50,23 @@ func NewServer(version string, archive []byte, checksum string, extra ...Asset) 
 	assets := append([]Asset{{name, archive}}, extra...)
 	assets = append(assets, Asset{"checksums.txt", manifest}, Asset{"checksums.txt.sig", Sign(manifest)})
 	return httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		const assetsPath = "/repos/dotaikit/acm/releases/assets/"
 		switch r.URL.Path {
 		case "/repos/dotaikit/acm/releases/latest":
 			fmt.Fprintf(w, `{"draft":false,"tag_name":%q,"prerelease":false,"assets":[`, "v"+version)
-			for _, asset := range assets {
-				fmt.Fprintf(w, `{"name":%q,"browser_download_url":%q},`, asset.Name, "https://"+r.Host+"/"+asset.Name)
+			for i, asset := range assets {
+				fmt.Fprintf(w, `{"name":%q,"url":"https://%s%s%d"},`, asset.Name, r.Host, assetsPath, i+1)
 			}
-			fmt.Fprint(w, `{"name":"checksums.txt.sshsig","browser_download_url":"https://github.com/checksums.txt.sshsig"}]}`)
+			fmt.Fprintf(w, `{"name":"checksums.txt.sshsig","url":"https://%s%s%d"}]}`, r.Host, assetsPath, len(assets)+1)
 		case "/repos/dotaikit/acm/releases":
 			fmt.Fprintf(w, `[{"draft":false,"tag_name":%q,"prerelease":false}]`, "v"+version)
 		default:
-			for _, asset := range assets {
-				if r.URL.Path == "/"+asset.Name {
+			if r.Header.Get("Accept") != "application/octet-stream" {
+				http.Error(w, "expected an asset download", http.StatusNotAcceptable)
+				return
+			}
+			for i, asset := range assets {
+				if r.URL.Path == fmt.Sprintf("%s%d", assetsPath, i+1) {
 					_, _ = w.Write(asset.Data)
 					return
 				}

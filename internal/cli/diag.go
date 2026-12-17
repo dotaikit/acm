@@ -38,17 +38,11 @@ func publicErrorText(err error) string {
 		return publicText(failure.Text)
 	}
 	text := publicText(err.Error())
-	if core.HasErrorShape(text) {
-		return text
-	}
-	if errors.Is(err, core.ErrNPMInstall) {
+	if core.HasErrorShape(text) || errors.Is(err, core.ErrNPMInstall) {
 		return text
 	}
 	if npmMissing(text) {
 		return "npm was not found. Nothing was installed. Install npm, then retry"
-	}
-	if networkFailed(text) {
-		return "the network request failed. Nothing was changed. Check the network connection, then retry, or pin a version with 'acm client pin <client> <version>'"
 	}
 	return text
 }
@@ -57,25 +51,6 @@ func npmMissing(text string) bool {
 	return strings.Contains(text, "executable file not found") && strings.Contains(text, "npm") ||
 		strings.Contains(text, "npm not found") ||
 		strings.Contains(text, "npm was not found")
-}
-
-func networkFailed(text string) bool {
-	for _, part := range []string{
-		"network request failed",
-		"network is unreachable",
-		"no such host",
-		"dial tcp",
-		"i/o timeout",
-		"connection refused",
-		"context deadline exceeded",
-		"Client.Timeout exceeded",
-		"Temporary failure in name resolution",
-	} {
-		if strings.Contains(text, part) {
-			return true
-		}
-	}
-	return false
 }
 
 func printCLIError(stderr io.Writer, err error) int {
@@ -163,8 +138,6 @@ func explainClientExec(err error, action string) error {
 			out = append(out, fmt.Errorf("%w. The active version was kept. Retry 'acm client %s'", part, action))
 		case npmMissing(text):
 			out = append(out, fmt.Errorf("npm was not found while trying to %s. Nothing was installed. Install npm, then retry", action))
-		case networkFailed(text):
-			out = append(out, fmt.Errorf("the network request failed while trying to %s. Nothing was installed. Check the network connection, then retry, or pin a version with 'acm client pin <client> <version>'", action))
 		default:
 			out = append(out, fmt.Errorf("%w. The active version was kept. Check the cause and retry 'acm client %s'. Run 'acm client list' for the active version", part, action))
 		}

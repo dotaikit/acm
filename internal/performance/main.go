@@ -55,6 +55,10 @@ type cli struct {
 }
 
 func main() {
+	if filepath.Base(os.Args[0]) == "npm" {
+		runFixtureNPM()
+		return
+	}
 	run()
 	if failed {
 		os.Exit(1)

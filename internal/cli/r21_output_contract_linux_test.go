@@ -33,8 +33,8 @@ func fixtureReleaseClient(asset string) *http.Client {
 			return nil, fmt.Errorf("unexpected release request %s", request.URL.Path)
 		}
 		body := fmt.Sprintf(`{"tag_name":"v0.2.0","draft":false,"prerelease":false,"assets":[
-		  {"name":%q,"browser_download_url":"https://github.com/v1/opaque7"},
-		  {"name":"checksums.txt","browser_download_url":"https://github.com/v1/checksums.txt"},{"name":"checksums.txt.sig","browser_download_url":"https://github.com/checksums.txt.sig"},{"name":"checksums.txt.sshsig","browser_download_url":"https://github.com/checksums.txt.sshsig"}]}`, asset)
+		  {"name":%q,"url":"https://api.github.com/repos/dotaikit/acm/releases/assets/1"},
+		  {"name":"checksums.txt","url":"https://api.github.com/repos/dotaikit/acm/releases/assets/2"},{"name":"checksums.txt.sig","url":"https://api.github.com/repos/dotaikit/acm/releases/assets/3"},{"name":"checksums.txt.sshsig","url":"https://api.github.com/repos/dotaikit/acm/releases/assets/4"}]}`, asset)
 		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body))}, nil
 	})}
 }
@@ -53,7 +53,7 @@ func TestEveryCommandOutputContract(t *testing.T) {
 		"upgrade channel":         {shape: "record", stdout: "Channel:"},
 		"client":                  {shape: "special", stdout: "client"},
 		"client list":             {shape: "table", stdout: "managed"},
-		"client install":          {args: "codex --version 2.0.0", shape: "outcome", stdout: "Installed codex 2.0.0.", stderr: "Activating"},
+		"client install":          {args: "codex --version 2.0.0", shape: "outcome", stdout: "Installed codex 2.0.0 (npm configured registry).", stderr: "Activating"},
 		"client update":           {args: "--check", shape: "table", stdout: "2.0.0", stderr: "Checking latest versions"},
 		"client remove":           {args: "codex 0.9.0", shape: "outcome", stdout: "Removed inactive package codex 0.9.0."},
 		"client pin":              {args: "codex 1.0.0", shape: "outcome", stdout: "Pinned codex to 1.0.0."},

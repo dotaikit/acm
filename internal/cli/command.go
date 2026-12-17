@@ -207,6 +207,7 @@ func commands() *cmdNode {
 }
 
 func buildCommands() *cmdNode {
+	const registryNote = "npm resolves latest using its configured registry. Set ACM_NPM_REGISTRY=https://registry.example to override it for acm only. If latest is older than the installed version, acm keeps the installed version."
 	yes := flagSpec{name: "yes", alias: "y", help: "Answer yes to the confirmation. Declining exits 0 without changing anything."}
 	jsonFlag := flagSpec{name: "json", alias: "j", help: "Print the result as JSON."}
 	description := flagSpec{name: "description", value: "text", help: "Set the config description."}
@@ -274,9 +275,9 @@ func buildCommands() *cmdNode {
 				clients: true,
 				children: []*cmdNode{
 					{name: "list", summary: "List installed clients.", note: "Give a client name to validate its active package tree.", positionals: []posSpec{optionalClient}, flags: []flagSpec{jsonFlag}, run: runClientList, example: "acm client list"},
-					{name: "install", summary: "Install a client under ~/.acm.", note: "Without an exact version or saved pin, acm looks up the latest version on the public npm registry. npm downloads packages from its configured registry. If public lookup fails, use 'acm client install <client> --version <version>' with a known version.", positionals: []posSpec{clientPos}, flags: []flagSpec{{name: "version", value: "version", help: "Install this exact version."}, {name: "reinstall", help: "Fetch a fresh copy even if the version already exists."}, jsonFlag}, run: runClientInstall, example: "acm client install codex"},
+					{name: "install", summary: "Install a client under ~/.acm.", note: "Use --version <version> or a saved pin for an exact version. Otherwise, " + registryNote, positionals: []posSpec{clientPos}, flags: []flagSpec{{name: "version", value: "version", help: "Install this exact version."}, {name: "reinstall", help: "Fetch a fresh copy even if the version already exists."}, jsonFlag}, run: runClientInstall, example: "acm client install codex"},
 					{name: "remove", summary: "Remove an inactive package directory.", note: "Use the directory name printed in the upgrade warning. This keeps the selected version and pin.", positionals: []posSpec{clientPos, {name: "version", required: true}}, run: runClientRemove, example: "acm client remove codex 1.2.3"},
-					{name: "update", summary: "Update an installed client, or every installed client.", positionals: []posSpec{optionalClient}, flags: []flagSpec{{name: "check", help: "Only check for newer versions."}, jsonFlag}, run: runClientUpdateCommand, example: "acm client update --check"},
+					{name: "update", summary: "Update an installed client, or every installed client.", note: "Saved pins select exact versions. " + registryNote, positionals: []posSpec{optionalClient}, flags: []flagSpec{{name: "check", help: "Only check for newer versions."}, jsonFlag}, run: runClientUpdateCommand, example: "acm client update --check"},
 					{name: "pin", summary: "Pin a client to a version.", positionals: []posSpec{clientPos, {name: "version", required: true}}, run: runClientPin, example: "acm client pin codex 1.2.3"},
 					{name: "unpin", summary: "Remove a client's pin.", positionals: []posSpec{clientPos}, run: runClientUnpin, example: "acm client unpin codex"},
 					{name: "run", summary: "Run the managed client binary.", positionals: []posSpec{clientPos}, passthrough: true, run: runClientRun, example: "acm client run codex -- --version"},

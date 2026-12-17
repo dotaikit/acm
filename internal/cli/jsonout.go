@@ -146,7 +146,8 @@ type clientInfoJSON struct {
 }
 
 type clientUpdateListJSON struct {
-	Clients []clientUpdateJSON `json:"clients"`
+	Registry string             `json:"registry"`
+	Clients  []clientUpdateJSON `json:"clients"`
 }
 
 type clientUpdateJSON struct {

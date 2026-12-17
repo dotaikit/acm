@@ -28,7 +28,7 @@ func TestUpgradeStableCheckReportsVersionOlderThanLocalPre(t *testing.T) {
 	core.Version = "0.2.0-pre.2"
 	t.Cleanup(func() { core.Version = saved })
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		fmt.Fprint(w, `{"tag_name":"v0.1.0","draft":false,"prerelease":false,"assets":[{"name":"checksums.txt.sig","browser_download_url":"https://github.com/checksums.txt.sig"},{"name":"checksums.txt.sshsig","browser_download_url":"https://github.com/checksums.txt.sshsig"}]}`)
+		fmt.Fprint(w, `{"tag_name":"v0.1.0","draft":false,"prerelease":false,"assets":[{"name":"checksums.txt.sig","url":"https://api.github.com/repos/dotaikit/acm/releases/assets/3"},{"name":"checksums.txt.sshsig","url":"https://api.github.com/repos/dotaikit/acm/releases/assets/4"}]}`)
 	}))
 	defer server.Close()
 	options := Options{Home: t.TempDir(), Upgrade: UpgradeOptions{
@@ -131,7 +131,7 @@ func TestWindowsUpToDateUpgradeSucceeds(t *testing.T) {
 	core.Version = "0.1.0"
 	defer func() { core.Version = savedVersion }()
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		fmt.Fprint(w, `{"draft":false,"tag_name":"v0.1.0","prerelease":false,"assets":[{"name":"checksums.txt.sig","browser_download_url":"https://github.com/checksums.txt.sig"},{"name":"checksums.txt.sshsig","browser_download_url":"https://github.com/checksums.txt.sshsig"}]}`)
+		fmt.Fprint(w, `{"draft":false,"tag_name":"v0.1.0","prerelease":false,"assets":[{"name":"checksums.txt.sig","url":"https://api.github.com/repos/dotaikit/acm/releases/assets/3"},{"name":"checksums.txt.sshsig","url":"https://api.github.com/repos/dotaikit/acm/releases/assets/4"}]}`)
 	}))
 	defer server.Close()
 	var stdout, stderr bytes.Buffer
@@ -199,7 +199,7 @@ func TestUpgradeRefusesCompetingInstallDuringPrompt(t *testing.T) {
 func TestWindowsUpgradeReportsUnsupportedWithoutConfirmation(t *testing.T) {
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasSuffix(r.URL.Path, "/latest") {
-			fmt.Fprint(w, `{"draft":false,"tag_name":"v0.2.0","prerelease":false,"assets":[{"name":"acm_0.2.0_windows_amd64.zip","browser_download_url":"https://github.com/acm.zip"},{"name":"checksums.txt","browser_download_url":"https://github.com/checksums.txt"},{"name":"checksums.txt.sig","browser_download_url":"https://github.com/checksums.txt.sig"},{"name":"checksums.txt.sshsig","browser_download_url":"https://github.com/checksums.txt.sshsig"}]}`)
+			fmt.Fprint(w, `{"draft":false,"tag_name":"v0.2.0","prerelease":false,"assets":[{"name":"acm_0.2.0_windows_amd64.zip","url":"https://api.github.com/repos/dotaikit/acm/releases/assets/1"},{"name":"checksums.txt","url":"https://api.github.com/repos/dotaikit/acm/releases/assets/2"},{"name":"checksums.txt.sig","url":"https://api.github.com/repos/dotaikit/acm/releases/assets/3"},{"name":"checksums.txt.sshsig","url":"https://api.github.com/repos/dotaikit/acm/releases/assets/4"}]}`)
 		} else {
 			fmt.Fprint(w, "[]")
 		}
@@ -236,7 +236,7 @@ func TestRunUpgradeInstallsConfirmedReleaseWithoutRequery(t *testing.T) {
 				http.Error(w, "latest release changed", http.StatusGone)
 				return
 			}
-			fmt.Fprintf(w, `{"draft":false,"tag_name":"v%s","prerelease":false,"assets":[{"name":%q,"browser_download_url":%q},{"name":"checksums.txt","browser_download_url":%q},{"name":"checksums.txt.sig","browser_download_url":%q},{"name":"checksums.txt.sshsig","browser_download_url":"https://github.com/checksums.txt.sshsig"}]}`,
+			fmt.Fprintf(w, `{"draft":false,"tag_name":"v%s","prerelease":false,"assets":[{"name":%q,"url":%q},{"name":"checksums.txt","url":%q},{"name":"checksums.txt.sig","url":%q},{"name":"checksums.txt.sshsig","url":"https://api.github.com/repos/dotaikit/acm/releases/assets/4"}]}`,
 				version, asset, "https://"+r.Host+"/archive", "https://"+r.Host+"/checksum", "https://"+r.Host+"/checksum.sig")
 		case "/archive":
 			_, _ = w.Write(archive)
@@ -301,7 +301,7 @@ func TestRunUpgradeFailureStagesPreserveBinaryAndRedactURLs(t *testing.T) {
 						http.Error(w, canary, http.StatusBadGateway)
 						return
 					}
-					fmt.Fprintf(w, `{"draft":false,"tag_name":"v0.2.0","prerelease":false,"assets":[{"name":%q,"browser_download_url":%q},{"name":"checksums.txt","browser_download_url":%q},{"name":"checksums.txt.sig","browser_download_url":%q},{"name":"checksums.txt.sshsig","browser_download_url":"https://github.com/checksums.txt.sshsig"}]}`,
+					fmt.Fprintf(w, `{"draft":false,"tag_name":"v0.2.0","prerelease":false,"assets":[{"name":%q,"url":%q},{"name":"checksums.txt","url":%q},{"name":"checksums.txt.sig","url":%q},{"name":"checksums.txt.sshsig","url":"https://api.github.com/repos/dotaikit/acm/releases/assets/4"}]}`,
 						asset, "https://"+r.Host+"/archive?canary="+canary, "https://"+r.Host+"/checksum?canary="+canary, "https://"+r.Host+"/checksum.sig")
 				case "/checksum":
 					if tc.stage == "checksum download" {
@@ -390,7 +390,7 @@ func TestRunUpgradeChannelRepairAndNetworkRetry(t *testing.T) {
 	result = upgradeJSON{}
 	if code := RunWithOptions([]string{"upgrade", "--check", "--pre", "--json"}, &stdout, &stderr, options); code != 1 ||
 		json.Unmarshal(stdout.Bytes(), &result) != nil || result.Status != "failed" || result.Channel != "pre" || !measuredPhase(result.Timings, "release_lookup") ||
-		stderr.String() != "acm: error: release query failed: fetch releases: network request failed for api.github.com. Current version kept. Check the network connection, then retry 'acm upgrade --check --pre'.\n" {
+		stderr.String() != "acm: error: release query failed: fetch releases: network request failed for api.github.com: fixture transport error. Current version kept. Check the network connection, then retry 'acm upgrade --check --pre'.\n" {
 		t.Fatalf("network error, exit %d, stderr %q", code, stderr.String())
 	}
 }
@@ -417,7 +417,7 @@ func TestUpgradeJSONReportsRecoveryCreatedDuringConfirmation(t *testing.T) {
 			return
 		}
 		origin := "https://" + r.Host
-		fmt.Fprintf(w, `{"draft":false,"tag_name":"v0.2.0","prerelease":false,"assets":[{"name":"checksums.txt","browser_download_url":%q},{"name":"checksums.txt.sig","browser_download_url":"https://github.com/checksums.txt.sig"},{"name":"checksums.txt.sshsig","browser_download_url":"https://github.com/checksums.txt.sshsig"},{"name":"acm_0.2.0_linux_amd64.tar.gz","browser_download_url":%q}]}`,
+		fmt.Fprintf(w, `{"draft":false,"tag_name":"v0.2.0","prerelease":false,"assets":[{"name":"checksums.txt","url":%q},{"name":"checksums.txt.sig","url":"https://api.github.com/repos/dotaikit/acm/releases/assets/3"},{"name":"checksums.txt.sshsig","url":"https://api.github.com/repos/dotaikit/acm/releases/assets/4"},{"name":"acm_0.2.0_linux_amd64.tar.gz","url":%q}]}`,
 			origin+"/checksums.txt", origin+"/archive")
 	}))
 	defer server.Close()
@@ -514,7 +514,7 @@ func TestPackageManagedPreviewRequestsUseFormalChannel(t *testing.T) {
 						switch r.URL.Path {
 						case "/repos/dotaikit/acm/releases/latest":
 							formalRequests.Add(1)
-							fmt.Fprintln(w, `{"tag_name":"v0.2.0","draft":false,"prerelease":false,"assets":[{"name":"checksums.txt.sig","browser_download_url":"https://github.com/checksums.txt.sig"},{"name":"checksums.txt.sshsig","browser_download_url":"https://github.com/checksums.txt.sshsig"}]}`)
+							fmt.Fprintln(w, `{"tag_name":"v0.2.0","draft":false,"prerelease":false,"assets":[{"name":"checksums.txt.sig","url":"https://api.github.com/repos/dotaikit/acm/releases/assets/3"},{"name":"checksums.txt.sshsig","url":"https://api.github.com/repos/dotaikit/acm/releases/assets/4"}]}`)
 						default:
 							t.Errorf("unexpected request: %s", r.URL)
 							http.NotFound(w, r)

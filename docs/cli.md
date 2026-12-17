@@ -14,7 +14,7 @@ Stderr notices use `acm: note:` for backups and other completed actions, `acm: h
 | `doctor` | `checks`, with `name`, `status`, and `detail` |
 | `upgrade` | `current`, `channel`, `latest`, `status`, `asset`, `managed_by`, `upgrade_command`, `executable`, `shims`, `rollback`, `recovery`, `timings_ms`. Optional fields include `requested_channel` and `release_policy` for package-manager installations, `error` on failure, and `help` for usage or recovery guidance. |
 | `client list` | `clients`, with `client`, `installed`, `version`, `path`, and an optional `problem` |
-| `client install`, `client update` | `clients`, with `client`, `state`, `current`, and `target` |
+| `client install`, `client update` | `registry` (the `ACM_NPM_REGISTRY` override or `npm configured registry`) and `clients`, with `client`, `state`, `current`, and `target` |
 | `config status` | `clients`, with `client`, `state`, `config`, `edited`, `base_edited`, and `problem` |
 | `config list` | The status fields and each client's `configs`, with `name`, `description`, and `current` |
 | `config show` | `client`, `name`, `description`, `login`, `identity`, `endpoint`, `model`, `key_set`, `credentials`, `current` |
@@ -58,7 +58,7 @@ Unless specified below, 0 means success, including a cancelled prompt or a no-op
 | `upgrade channel` | Follow the general rule. |
 | `client list` | 1 if the named client's package cannot be validated. An all-client listing reports per-client problems in its rows. |
 | `client install`, `client remove`, `client pin`, `client unpin`, `client migrate` | Follow the general rule. |
-| `client update` | 1 if an update fails or no installed client could be checked. A valid pin counts as a check. A mixed batch can exit 0 with `latest unreadable` rows alongside successful checks or updates. Inspect each row to determine its outcome. |
+| `client update` | 1 if an update fails or no installed client could be checked. A valid pin counts as a check. A `latest is older than the installed version` row keeps the installed version and counts as a successful check. A mixed batch can exit 0 with `latest unreadable` rows alongside successful checks or updates. Inspect each row to determine its outcome. |
 | `client run` | Uses the child's exit status. A missing launcher exits 127 and a launcher that cannot execute exits 126. |
 | `client shell` | Follow the general rule. |
 | `config list` | 1 if the named client is busy. An all-client listing reports per-client problems under their headings and exits 0. |

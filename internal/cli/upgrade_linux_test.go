@@ -64,7 +64,7 @@ func testUpgradeReleaseRequests(t *testing.T, channel, mode string) {
 			}
 			releaseReads.Add(1)
 			base := "https://" + r.Host + "/"
-			release := fmt.Sprintf(`{"draft":false,"tag_name":%q,"prerelease":%t,"assets":[{"name":%q,"browser_download_url":%q},{"name":"checksums.txt","browser_download_url":%q},{"name":"checksums.txt.sig","browser_download_url":%q},{"name":"checksums.txt.sshsig","browser_download_url":%q}]}`,
+			release := fmt.Sprintf(`{"draft":false,"tag_name":%q,"prerelease":%t,"assets":[{"name":%q,"url":%q},{"name":"checksums.txt","url":%q},{"name":"checksums.txt.sig","url":%q},{"name":"checksums.txt.sshsig","url":%q}]}`,
 				"v"+version, channel == "pre", asset, base+asset, base+"checksums.txt", base+"checksums.txt.sig", base+"checksums.txt.sshsig")
 			if r.URL.Path == repo+"/releases" {
 				release = "[" + release + "]"
@@ -527,7 +527,7 @@ func upgradeDownloadFixture(t *testing.T, manifest []byte, serve func(http.Respo
 		case "/repos/dotaikit/acm/releases":
 			fmt.Fprint(w, "[]")
 		case "/repos/dotaikit/acm/releases/latest":
-			fmt.Fprintf(w, `{"draft":false,"tag_name":"v0.2.0","prerelease":false,"assets":[{"name":%q,"browser_download_url":%q},{"name":"checksums.txt","browser_download_url":%q},{"name":"checksums.txt.sig","browser_download_url":%q},{"name":"checksums.txt.sshsig","browser_download_url":"https://github.com/checksums.txt.sshsig"}]}`,
+			fmt.Fprintf(w, `{"draft":false,"tag_name":"v0.2.0","prerelease":false,"assets":[{"name":%q,"url":%q},{"name":"checksums.txt","url":%q},{"name":"checksums.txt.sig","url":%q},{"name":"checksums.txt.sshsig","url":"https://api.github.com/repos/dotaikit/acm/releases/assets/4"}]}`,
 				fixtureUpgradeAsset, "https://"+r.Host+"/archive", "https://"+r.Host+"/checksum", "https://"+r.Host+"/checksum.sig")
 		case "/archive":
 			serve(w, r, false)

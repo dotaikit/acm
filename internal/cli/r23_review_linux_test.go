@@ -180,20 +180,14 @@ func TestR23MigrateDeclineLeavesShimsAlone(t *testing.T) {
 	}
 }
 
-func TestR23ClientInstallNamesExactVersionWorkaround(t *testing.T) {
-	var stdout, stderr bytes.Buffer
-	home := t.TempDir()
-	options := Options{Home: home, Client: core.ClientRuntime{Latest: func(string) (string, error) {
-		return "", errors.New("fixture public registry unavailable")
-	}}}
-	if code := RunWithOptions([]string{"client", "install", "gemini"}, &stdout, &stderr, options); code != 1 ||
-		!strings.Contains(stderr.String(), "acm client install gemini --version <version>") {
-		t.Fatalf("install diagnostic = %d %q", code, &stderr)
-	}
-	code, help, stderrText := run3(t, home, false, "", "client", "install", "-h")
-	if code != 0 || stderrText != "" || !strings.Contains(help, "public npm registry") ||
-		!strings.Contains(help, "configured registry") || !strings.Contains(help, "--version <version>") {
-		t.Fatalf("install help = %d %q %q", code, help, stderrText)
+func TestClientRegistryHelp(t *testing.T) {
+	for _, action := range []string{"install", "update"} {
+		code, help, stderr := run3(t, t.TempDir(), false, "", "client", action, "-h")
+		if code != 0 || stderr != "" || !strings.Contains(help, "ACM_NPM_REGISTRY") ||
+			!strings.Contains(help, "configured registry") || !strings.Contains(help, "older") ||
+			action == "install" && !strings.Contains(help, "--version <version>") {
+			t.Fatalf("%s help = %d %q %q", action, code, help, stderr)
+		}
 	}
 }
 
@@ -304,13 +298,14 @@ func TestR23InstallAndUpdateProgressResults(t *testing.T) {
 	for _, format := range []string{"", "-j"} {
 		home := t.TempDir()
 		var stdout, stderr bytes.Buffer
+		fetch := latestFixtureFetch(t, "2.0.0")
 		options := Options{Home: home, Client: core.ClientRuntime{
 			Latest: func(string) (string, error) { return "2.0.0", nil },
 			Fetch: func(id, version, dest string) error {
 				if !strings.Contains(stderr.String(), "Installing "+id+" "+version) {
 					t.Error("install step did not precede the fetch")
 				}
-				return os.WriteFile(filepath.Join(dest, id), []byte(fmt.Sprintf("#!/bin/sh\nprintf '%%s\\n' %q\n", version)), 0o755)
+				return fetch(id, version, dest)
 			},
 		}}
 		for _, args := range [][]string{{"client", "install", "codex", "--version", "1.0.0"}, {"client", "update"}} {
@@ -324,7 +319,11 @@ func TestR23InstallAndUpdateProgressResults(t *testing.T) {
 			stdout.Reset()
 			stderr.Reset()
 			code := RunWithOptions(args, &stdout, &stderr, options)
-			want := fmt.Sprintf("Checking latest versions\nInstalling codex %s\nVerifying codex %s\nActivating codex %s\n", target, target, target)
+			first := "Installing codex 1.0.0"
+			if args[1] == "update" {
+				first = "Checking latest versions\nInstalling codex latest"
+			}
+			want := fmt.Sprintf("%s\nVerifying codex %s\nActivating codex %s\n", first, target, target)
 			if code != 0 || stderr.String() != want {
 				t.Fatalf("progress for %v = %d %q", args, code, &stderr)
 			}

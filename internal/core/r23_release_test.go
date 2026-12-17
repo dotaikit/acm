@@ -48,7 +48,7 @@ func TestReleaseRedirectsStayOnAllowedOrigins(t *testing.T) {
 							http.Redirect(w, r, destination.URL, http.StatusFound)
 							return
 						}
-						fmt.Fprintf(w, `{"tag_name":"v2.0.0","draft":false,"prerelease":false,"assets":[{"name":%q,"browser_download_url":%q},{"name":"checksums.txt","browser_download_url":%q},{"name":"checksums.txt.sig","browser_download_url":%q},{"name":"checksums.txt.sshsig","browser_download_url":"https://github.com/checksums.txt.sshsig"}]}`,
+						fmt.Fprintf(w, `{"tag_name":"v2.0.0","draft":false,"prerelease":false,"assets":[{"name":%q,"url":%q},{"name":"checksums.txt","url":%q},{"name":"checksums.txt.sig","url":%q},{"name":"checksums.txt.sshsig","url":"https://api.github.com/repos/dotaikit/acm/releases/assets/4"}]}`,
 							asset, "https://"+r.Host+"/archive", "https://"+r.Host+"/checksum", "https://"+r.Host+"/checksum.sig")
 					}
 				}))

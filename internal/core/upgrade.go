@@ -134,9 +134,9 @@ type releaseInfo struct {
 }
 
 type releaseAsset struct {
-	Name               string `json:"name"`
-	Size               int64  `json:"size"`
-	BrowserDownloadURL string `json:"browser_download_url"`
+	Name string `json:"name"`
+	Size int64  `json:"size"`
+	URL  string `json:"url"`
 }
 
 func CheckUpgrade(ctx context.Context, options UpgradeOptions) (UpgradeResult, error) {
@@ -716,9 +716,47 @@ func safeUpgradeNetworkError(ctx context.Context, err error, target *url.URL, cl
 	case errors.As(err, &network) && network.Timeout():
 		return upgradeNetworkError("request timed out" + host)
 	default:
-		return upgradeNetworkError("network request failed" + host)
+		return upgradeNetworkError("network request failed" + host + ": " + upgradeNetworkCause(err))
 	}
 }
+
+// Do not format transport errors directly. A url.Error may contain the
+// signed redirect URL, and even its cause can include request data.
+func upgradeNetworkCause(err error) string {
+	var operation *net.OpError
+	var errno syscall.Errno
+	var dns *net.DNSError
+	var op string
+	if errors.As(err, &operation) && safeNetworkWords.MatchString(operation.Op) {
+		op = operation.Op + ": "
+	}
+	switch {
+	case errors.As(err, &errno):
+		return op + errno.Error()
+	case errors.As(err, &dns):
+		if safeNetworkWords.MatchString(dns.Err) {
+			return op + "DNS: " + dns.Err
+		}
+		return op + "DNS lookup failed"
+	}
+	for errors.Unwrap(err) != nil {
+		err = errors.Unwrap(err)
+	}
+	text, _, _ := strings.Cut(err.Error(), "?")
+	if match := urlInOutput.FindStringIndex(text); match != nil {
+		text = strings.TrimSpace(text[:match[0]])
+		text = strings.TrimSuffix(text, " with")
+	}
+	if safeNetworkWords.MatchString(text) {
+		return op + text
+	}
+	if op != "" {
+		return operation.Op + " failed"
+	}
+	return "transport error"
+}
+
+var safeNetworkWords = regexp.MustCompile(`^[A-Za-z][A-Za-z -]{0,79}$`)
 
 func ReadUpdateChannel(home string) (string, error) {
 	if home == "" {
@@ -1032,13 +1070,13 @@ func assetSize(release releaseInfo, name string) int64 {
 func findAssetURL(release releaseInfo, name string) (string, error) {
 	for _, asset := range release.Assets {
 		if asset.Name == name {
-			if asset.BrowserDownloadURL == "" {
+			if asset.URL == "" {
 				return "", fmt.Errorf("asset %s has no download URL", name)
 			}
-			if !isHTTPSAssetURL(asset.BrowserDownloadURL) {
+			if !isHTTPSAssetURL(asset.URL) {
 				return "", errUpgradeAssetHTTPS
 			}
-			return asset.BrowserDownloadURL, nil
+			return asset.URL, nil
 		}
 	}
 	return "", fmt.Errorf("release asset %s not found", name)
@@ -1053,25 +1091,34 @@ func isHTTPSAssetURL(raw string) bool {
 	return err == nil && validReleaseHTTPSURL(parsed)
 }
 
+var githubAssetPath = regexp.MustCompile(`^/repos/[^/]+/[^/]+/releases/assets/[0-9]+$`)
+
 func releaseAssetURL(location, apiBase string) (*url.URL, error) {
 	target, err := url.Parse(location)
 	if err != nil || !validReleaseHTTPSURL(target) {
 		return nil, errUpgradeAssetHTTPS
 	}
-	host := strings.ToLower(target.Hostname())
+	if !allowedAssetOrigin(target, apiBase) {
+		return nil, errUpgradeAssetOrigin
+	}
+	// Only redirects may go directly to a storage host.
+	if !net.ParseIP(target.Hostname()).IsLoopback() &&
+		(!strings.EqualFold(target.Hostname(), "api.github.com") || !githubAssetPath.MatchString(target.EscapedPath())) {
+		return nil, errUpgradeAssetOrigin
+	}
+	return target, nil
+}
+
+func allowedAssetOrigin(target *url.URL, apiBase string) bool {
 	if releaseHTTPSPort(target) == "443" {
-		switch host {
-		case "github.com", "release-assets.githubusercontent.com", "objects.githubusercontent.com":
-			return target, nil
+		switch strings.ToLower(target.Hostname()) {
+		case "api.github.com", "release-assets.githubusercontent.com", "objects.githubusercontent.com":
+			return true
 		}
 	}
 	// The injected API origin can host releases for loopback fixtures.
 	api, err := url.Parse(apiBase)
-	ip := net.ParseIP(host)
-	if err == nil && ip.IsLoopback() && sameHTTPSOrigin(target, api) {
-		return target, nil
-	}
-	return nil, errUpgradeAssetOrigin
+	return err == nil && net.ParseIP(target.Hostname()).IsLoopback() && sameHTTPSOrigin(target, api)
 }
 
 // downloadUpgradeAsset copies one release file to dest. A monitor
@@ -1152,9 +1199,15 @@ func startUpgradeDownload(ctx context.Context, client *http.Client, assetURL, ap
 		return nil, errors.New("invalid request")
 	}
 	request.Header.Set("User-Agent", "acm")
+	request.Header.Set("Accept", "application/octet-stream")
 	assetClient := releaseHTTPClient(client, func(target *url.URL) error {
-		_, err := releaseAssetURL(target.String(), apiBase)
-		return err
+		if !validReleaseHTTPSURL(target) {
+			return errUpgradeAssetHTTPS
+		}
+		if !allowedAssetOrigin(target, apiBase) {
+			return errUpgradeAssetOrigin
+		}
+		return nil
 	})
 	response, err := assetClient.Do(request)
 	if err != nil {

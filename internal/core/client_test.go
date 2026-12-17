@@ -11,23 +11,40 @@ import (
 
 func fixtureVersionProbe(_, _, _ string) error { return nil }
 
+func fixtureNode(t *testing.T) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "node")
+	if err := os.WriteFile(path, []byte("#!/bin/sh\necho v24.0.0\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
 func TestManagedClientInstallStaysInsideAcmPrefix(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("managed client installation requires Unix launch shims")
 	}
 	home := t.TempDir()
+	node := fixtureNode(t)
 	system := filepath.Join(home, "system", "codex")
 	mustWrite(t, system, "system\n")
 	runtime := ClientRuntime{
 		Probe: fixtureVersionProbe,
 		LookPath: func(name string) (string, error) {
+			if name == "node" {
+				return node, nil
+			}
 			if name == "codex" {
 				return system, nil
 			}
 			return "", os.ErrNotExist
 		},
-		Latest: func(id string) (string, error) { return "0.2.0", nil },
 		Fetch: func(id, version, dest string) error {
+			if version != "" {
+				t.Fatal("unpinned install selected an exact version before fetching")
+			}
+			version = "0.2.0"
+			mustWrite(t, filepath.Join(dest, "node_modules/@openai/codex/package.json"), `{"version":"0.2.0"}`)
 			return os.WriteFile(filepath.Join(dest, id), []byte("#!/bin/sh\necho "+version+"\n"), 0o755)
 		},
 	}
@@ -79,8 +96,10 @@ func TestManagedClientUpdateKeepsOldVersionAndRespectsPin(t *testing.T) {
 		t.Skip("managed client updates require Unix launch shims and selectors")
 	}
 	home := t.TempDir()
+	node := fixtureNode(t)
 	runtime := ClientRuntime{
-		Probe: fixtureVersionProbe,
+		Probe:    fixtureVersionProbe,
+		LookPath: func(string) (string, error) { return node, nil },
 		Latest: func(id string) (string, error) {
 			if id == "codex" {
 				return "0.2.0", nil
@@ -88,6 +107,10 @@ func TestManagedClientUpdateKeepsOldVersionAndRespectsPin(t *testing.T) {
 			return "", os.ErrNotExist
 		},
 		Fetch: func(id, version, dest string) error {
+			if version == "" {
+				version = "0.2.0"
+				mustWrite(t, filepath.Join(dest, "node_modules/@openai/codex/package.json"), `{"version":"0.2.0"}`)
+			}
 			return os.WriteFile(filepath.Join(dest, id), []byte(version), 0o755)
 		},
 	}

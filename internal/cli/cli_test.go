@@ -195,7 +195,7 @@ func TestUpgradeChannelFlagDoesNotSave(t *testing.T) {
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/repos/dotaikit/acm/releases":
-			fmt.Fprint(w, `[{"draft":false,"tag_name":"v0.1.0-pre.4","prerelease":true,"assets":[{"name":"acm_0.1.0-pre.4_linux_amd64.tar.gz","browser_download_url":"https://github.com/acm"},{"name":"checksums.txt","browser_download_url":"https://github.com/checksums.txt"},{"name":"checksums.txt.sig","browser_download_url":"https://github.com/checksums.txt.sig"},{"name":"checksums.txt.sshsig","browser_download_url":"https://github.com/checksums.txt.sshsig"}]}]`)
+			fmt.Fprint(w, `[{"draft":false,"tag_name":"v0.1.0-pre.4","prerelease":true,"assets":[{"name":"acm_0.1.0-pre.4_linux_amd64.tar.gz","url":"https://api.github.com/repos/dotaikit/acm/releases/assets/1"},{"name":"checksums.txt","url":"https://api.github.com/repos/dotaikit/acm/releases/assets/2"},{"name":"checksums.txt.sig","url":"https://api.github.com/repos/dotaikit/acm/releases/assets/3"},{"name":"checksums.txt.sshsig","url":"https://api.github.com/repos/dotaikit/acm/releases/assets/4"}]}]`)
 		case "/repos/dotaikit/acm/releases/latest":
 			http.NotFound(w, r)
 		default:

@@ -6,11 +6,25 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 )
 
 func main() {
 	root := os.Args[1]
+	const assetsPath = "/repos/dotaikit/acm/releases/assets/"
+	const prefix = "/dotaikit/acm/releases/download/"
+	versions := []string{"0.1.0", "0.2.0", "0.3.0-pre.1", "0.4.0-pre.1", "0.5.0-pre.1"}
+	paths := make(map[string]string)
+	urls := make(map[string]string)
+	for _, version := range versions {
+		for _, name := range []string{"acm_" + version + "_linux_amd64.tar.gz", "checksums.txt", "checksums.txt.sig", "checksums.txt.sshsig"} {
+			path := prefix + "v" + version + "/" + name
+			api := assetsPath + strconv.Itoa(len(paths)+1)
+			paths[api] = path
+			urls[path] = "https://api.github.com" + api
+		}
+	}
 	release := func(version string, draft, signed bool) map[string]any {
 		archive := "acm_" + version + "_linux_amd64.tar.gz"
 		base := "https://github.com/dotaikit/acm/releases/download/v" + version + "/"
@@ -28,6 +42,9 @@ func main() {
 				assets = append(assets, map[string]any{"name": name, "browser_download_url": base + name})
 			}
 		}
+		for _, asset := range assets {
+			asset["url"] = urls[prefix+"v"+version+"/"+asset["name"].(string)]
+		}
 		return map[string]any{
 			"tag_name": "v" + version, "draft": draft, "prerelease": strings.Contains(version, "-pre."), "assets": assets,
 		}
@@ -35,7 +52,13 @@ func main() {
 	http.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		mode, _ := os.ReadFile(filepath.Join(root, "mode"))
 		log.Printf("fixture HTTPS %s %s", r.Method, r.URL.RequestURI())
-		const prefix = "/dotaikit/acm/releases/download/"
+		if path, ok := paths[r.URL.Path]; ok {
+			if r.Host != "api.github.com" || r.Header.Get("Accept") != "application/octet-stream" {
+				http.Error(w, "expected API asset request", http.StatusNotAcceptable)
+				return
+			}
+			r.URL.Path = path
+		}
 		switch {
 		case r.URL.Path == "/repos/dotaikit/acm/releases/latest":
 			if string(mode) == "no-formal" {
